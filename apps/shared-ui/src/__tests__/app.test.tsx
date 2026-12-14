@@ -27,4 +27,67 @@ describe("Coval shared-ui App", () => {
       expect(screen.getByText(/已从 Windows 回复：收到，马上发你/)).toBeInTheDocument();
     });
   });
+
+  it("supports Phase 2 Phone Drive VFS mount & conflict-safe write", async () => {
+    const bridge = new DemoWebBridge();
+    render(<App bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /手机文件 \/ 盘符/ })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /手机文件 \/ 盘符/ }));
+    await screen.findByText(/手机文件盘符挂载/);
+
+    fireEvent.click(screen.getByRole("button", { name: /一键挂载/ }));
+    await waitFor(() => {
+      expect(screen.getByText(/已挂载 · 本地环回 WebDAV/)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /📁 Documents/ }));
+    await screen.findByRole("button", { name: /📄 phase2-notes.md/ });
+
+    fireEvent.change(screen.getByLabelText("VFS 文件内容"), {
+      target: { value: "Concurrent update" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "写入手机目录" }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/已自动另存为冲突安全副本/)).toBeInTheDocument();
+    });
+  });
+
+  it("supports Phase 2 OTP copy, contact search, SMS send, and call alert banner", async () => {
+    const bridge = new DemoWebBridge();
+    render(<App bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "关闭来电提醒" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /短信与来电/ }));
+    await screen.findByText(/验证码一键提取/);
+
+    fireEvent.click(screen.getByRole("button", { name: /一键复制验证码 849201/ }));
+    await waitFor(() => {
+      expect(screen.getByText(/已复制验证码 849201 到剪贴板/)).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText("搜索联系人"), { target: { value: "周屿" } });
+    expect(screen.getByText("周屿")).toBeInTheDocument();
+    expect(screen.queryByText("产品设计组")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "发短信" }));
+    fireEvent.change(screen.getByLabelText("短信正文"), { target: { value: "会议延期十分钟" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送短信" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("会议延期十分钟")).toBeInTheDocument();
+    });
+  });
 });

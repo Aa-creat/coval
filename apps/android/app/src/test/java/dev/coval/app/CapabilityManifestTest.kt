@@ -44,5 +44,14 @@ class CapabilityManifestTest {
         assertEquals(CapabilityTier.TIER_1_UNPRIVILEGED, fallback.tier)
         assertTrue(fallback.shareHub)
         assertTrue(fallback.notifications)
+        assertFalse(fallback.smsCalls)
+
+        val optInComms = CapabilityEvaluator.evaluate(
+            perms.copy(smsAccess = true, contactsAccess = true),
+            tier2AgentConnected = false,
+            "Pixel 9",
+            "Android 15",
+        )
+        assertTrue(optInComms.smsCalls)
     }
 }

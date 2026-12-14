@@ -29,4 +29,38 @@ describe("DemoWebBridge state transitions", () => {
     const target = afterReply.notifications.find((n) => n.key === "notif-wechat-1");
     expect(target?.repliedText).toBe("马上到");
   });
+
+  it("supports Phase 2 VFS listing, conflict-safe writes, and loopback WebDAV fallback mount", async () => {
+    const bridge = new DemoWebBridge();
+    const rootEntries = await bridge.vfsListDir("");
+    expect(rootEntries.some((e) => e.name === "Documents" && e.isDir)).toBe(true);
+
+    const conflictWrite = await bridge.vfsWriteText(
+      "Documents/phase2-notes.md",
+      "updated content",
+      null,
+      "rename",
+    );
+    expect(conflictWrite.conflictRenamed).toBe(true);
+    expect(conflictWrite.resolvedPath).toBe("Documents/phase2-notes (conflict 1).md");
+
+    const mounted = await bridge.vfsToggleMount(true);
+    expect(mounted.vfsMount.active).toBe(true);
+    expect(mounted.vfsMount.backend).toBe("loopback_web_dav");
+    expect(mounted.vfsMount.webdavUrl).toContain("http://127.0.0.1:");
+  });
+
+  it("copies OTP codes to clipboard, sends SMS, and dismisses incoming call alerts", async () => {
+    const bridge = new DemoWebBridge();
+    const afterOtp = await bridge.copyOtpCode("849201");
+    expect(afterOtp.clipboard[0].text).toBe("849201");
+    expect(afterOtp.clipboard[0].source).toBe("验证码一键提取");
+
+    const afterSms = await bridge.sendSms("+8613800138000", "好的，马上看");
+    expect(afterSms.smsMessages[0].body).toBe("好的，马上看");
+    expect(afterSms.smsMessages[0].contactName).toBe("林然");
+
+    const afterDismiss = await bridge.dismissCallAlert("call-1");
+    expect(afterDismiss.activeCall).toBeNull();
+  });
 });

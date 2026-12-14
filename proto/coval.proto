@@ -176,6 +176,140 @@ message Heartbeat {
   bool is_pong = 3;
 }
 
+enum VfsConflictPolicy {
+  VFS_CONFLICT_FAIL = 0;
+  VFS_CONFLICT_RENAME = 1;
+  VFS_CONFLICT_OVERWRITE = 2;
+}
+
+enum VfsStatusCode {
+  VFS_OK = 0;
+  VFS_NOT_FOUND = 1;
+  VFS_ALREADY_EXISTS = 2;
+  VFS_CONFLICT = 3;
+  VFS_INVALID_PATH = 4;
+  VFS_PERMISSION_DENIED = 5;
+  VFS_IO_ERROR = 6;
+}
+
+message VfsEntry {
+  string path = 1;
+  string name = 2;
+  bool is_dir = 3;
+  uint64 size_bytes = 4;
+  int64 modified_at_ms = 5;
+  string mime_type = 6;
+  string etag = 7;
+}
+
+message VfsListDirRequest {
+  string path = 1;
+}
+
+message VfsStatRequest {
+  string path = 1;
+}
+
+message VfsReadChunkRequest {
+  string path = 1;
+  uint64 offset = 2;
+  uint32 length = 3;
+}
+
+message VfsWriteChunkRequest {
+  string path = 1;
+  uint64 offset = 2;
+  bytes data = 3;
+  bool truncate = 4;
+  string expected_etag = 5;
+  VfsConflictPolicy conflict_policy = 6;
+}
+
+message VfsCreateDirRequest {
+  string path = 1;
+}
+
+message VfsDeleteRequest {
+  string path = 1;
+  bool recursive = 2;
+}
+
+message VfsRenameRequest {
+  string from_path = 1;
+  string to_path = 2;
+  VfsConflictPolicy conflict_policy = 3;
+}
+
+message VfsRequest {
+  string request_id = 1;
+  oneof op {
+    VfsListDirRequest list_dir = 10;
+    VfsStatRequest stat = 11;
+    VfsReadChunkRequest read_chunk = 12;
+    VfsWriteChunkRequest write_chunk = 13;
+    VfsCreateDirRequest create_dir = 14;
+    VfsDeleteRequest delete = 15;
+    VfsRenameRequest rename = 16;
+  }
+}
+
+message VfsResponse {
+  string request_id = 1;
+  VfsStatusCode status = 2;
+  string error_message = 3;
+  repeated VfsEntry entries = 4;
+  VfsEntry entry = 5;
+  bytes data = 6;
+  bool eof = 7;
+  string resolved_path = 8;
+}
+
+message SmsMessage {
+  string id = 1;
+  string address = 2;
+  string contact_name = 3;
+  string body = 4;
+  int64 timestamp_ms = 5;
+  bool incoming = 6;
+  string otp_code = 7;
+}
+
+message SmsSync {
+  repeated SmsMessage messages = 1;
+  bool replace_all = 2;
+}
+
+message SendSmsCommand {
+  string command_id = 1;
+  string address = 2;
+  string body = 3;
+}
+
+message ContactSummary {
+  string id = 1;
+  string display_name = 2;
+  repeated string phone_numbers = 3;
+}
+
+message ContactsSync {
+  repeated ContactSummary contacts = 1;
+}
+
+enum CallAlertState {
+  CALL_STATE_UNSPECIFIED = 0;
+  CALL_STATE_RINGING = 1;
+  CALL_STATE_ANSWERED = 2;
+  CALL_STATE_ENDED = 3;
+}
+
+message CallAlertEvent {
+  string call_id = 1;
+  string phone_number = 2;
+  string contact_name = 3;
+  CallAlertState state = 4;
+  int64 timestamp_ms = 5;
+}
+
 message Envelope {
   uint32 protocol_version = 1;
   uint64 seq = 2;
@@ -195,5 +329,11 @@ message Envelope {
     NotificationEvent notification_event = 25;
     NotificationActionCommand notification_action_command = 26;
     Heartbeat heartbeat = 27;
+    VfsRequest vfs_request = 30;
+    VfsResponse vfs_response = 31;
+    SmsSync sms_sync = 32;
+    SendSmsCommand send_sms_command = 33;
+    ContactsSync contacts_sync = 34;
+    CallAlertEvent call_alert_event = 35;
   }
 }

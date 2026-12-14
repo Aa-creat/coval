@@ -1,8 +1,17 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { createCovalBridge } from "./bridge";
 import type { CovalBridge, CovalStatusSnapshot, IdentityInfo } from "./bridge/types";
+import { CommsTab } from "./components/CommsTab";
+import { DriveTab } from "./components/DriveTab";
 
-type NavTab = "overview" | "sharehub" | "clipboard" | "notifications" | "capabilities";
+type NavTab =
+  | "overview"
+  | "drive"
+  | "sharehub"
+  | "clipboard"
+  | "notifications"
+  | "comms"
+  | "capabilities";
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -89,6 +98,14 @@ export function App({ bridge: customBridge }: AppProps) {
           </button>
           <button
             type="button"
+            className={`nav-btn ${tab === "drive" ? "active" : ""}`}
+            onClick={() => setTab("drive")}
+          >
+            <span>手机文件 / 盘符</span>
+            <span>{snapshot.vfsMount.active ? "已挂" : "P:"}</span>
+          </button>
+          <button
+            type="button"
             className={`nav-btn ${tab === "sharehub" ? "active" : ""}`}
             onClick={() => setTab("sharehub")}
           >
@@ -113,6 +130,14 @@ export function App({ bridge: customBridge }: AppProps) {
           </button>
           <button
             type="button"
+            className={`nav-btn ${tab === "comms" ? "active" : ""}`}
+            onClick={() => setTab("comms")}
+          >
+            <span>短信与来电</span>
+            <span>{snapshot.smsMessages.length}</span>
+          </button>
+          <button
+            type="button"
             className={`nav-btn ${tab === "capabilities" ? "active" : ""}`}
             onClick={() => setTab("capabilities")}
           >
@@ -123,7 +148,8 @@ export function App({ bridge: customBridge }: AppProps) {
 
         <div className="sidebar-footer">
           <div>
-            运行模式：<strong>{snapshot.runtimeMode === "tauri" ? "Windows 原生" : "Web 预览"}</strong>
+            运行模式：
+            <strong>{snapshot.runtimeMode === "tauri" ? "Windows 原生" : "Web 预览"}</strong>
           </div>
           <div>传输加密：X25519MLKEM768</div>
           <div>身份签名：ML-DSA-65 + Ed25519</div>
@@ -157,6 +183,44 @@ export function App({ bridge: customBridge }: AppProps) {
             </button>
           </div>
         </header>
+
+        {snapshot.activeCall && snapshot.activeCall.state === "ringing" && (
+          <div className="call-banner" role="alert">
+            <div>
+              <strong>
+                手机来电：{snapshot.activeCall.contactName} ({snapshot.activeCall.phoneNumber})
+              </strong>
+              <div className="muted">{snapshot.activeCall.timestampLabel} · 可一键快速短信回复或关闭桌面提醒</div>
+            </div>
+            <div className="badges">
+              <button
+                type="button"
+                className="btn"
+                onClick={async () => {
+                  if (!snapshot.activeCall) return;
+                  const afterSms = await bridge.sendSms(
+                    snapshot.activeCall.phoneNumber,
+                    "我现在不方便接听，稍后回电。",
+                  );
+                  const afterDismiss = await bridge.dismissCallAlert(snapshot.activeCall.callId);
+                  setSnapshot({ ...afterDismiss, smsMessages: afterSms.smsMessages });
+                }}
+              >
+                短信回复稍后回电
+              </button>
+              <button
+                type="button"
+                className="btn danger"
+                onClick={async () => {
+                  if (!snapshot.activeCall) return;
+                  setSnapshot(await bridge.dismissCallAlert(snapshot.activeCall.callId));
+                }}
+              >
+                关闭来电提醒
+              </button>
+            </div>
+          </div>
+        )}
 
         {tab === "overview" && (
           <section className="grid-2">
@@ -204,7 +268,9 @@ export function App({ bridge: customBridge }: AppProps) {
                       <button
                         type="button"
                         className="btn danger"
-                        onClick={async () => setSnapshot(await bridge.revokeTrustedDevice(d.fingerprint))}
+                        onClick={async () =>
+                          setSnapshot(await bridge.revokeTrustedDevice(d.fingerprint))
+                        }
                       >
                         移除信任
                       </button>
@@ -215,6 +281,15 @@ export function App({ bridge: customBridge }: AppProps) {
               </div>
             </div>
           </section>
+        )}
+
+        {tab === "drive" && (
+          <DriveTab
+            bridge={bridge}
+            snapshot={snapshot}
+            onSnapshotChange={setSnapshot}
+            formatBytes={formatBytes}
+          />
         )}
 
         {tab === "sharehub" && (
@@ -274,7 +349,9 @@ export function App({ bridge: customBridge }: AppProps) {
                   <div key={item.id} className="row-item">
                     <div className="row-between">
                       <strong>{item.name}</strong>
-                      <span className="pill">{item.direction === "phone_to_pc" ? "手机 → PC" : "PC → 手机"}</span>
+                      <span className="pill">
+                        {item.direction === "phone_to_pc" ? "手机 → PC" : "PC → 手机"}
+                      </span>
                     </div>
                     <div className="muted">{item.preview}</div>
                     <div className="muted">
@@ -290,17 +367,26 @@ export function App({ bridge: customBridge }: AppProps) {
         {tab === "clipboard" && (
           <section className="card">
             <div className="card-title">
-              <span>跨设备剪贴板与截图同步</span>
-              <button
-                type="button"
-                className="btn"
-                onClick={async () => setSnapshot(await bridge.toggleClipboardPaused())}
-              >
-                {snapshot.clipboardPaused ? "恢复同步" : "暂停剪贴板"}
-              </button>
+              <span>跨设备剪贴板与截图自动同步</span>
+              <div className="badges">
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={async () => setSnapshot(await bridge.toggleScreenshotAutoSync())}
+                >
+                  {snapshot.screenshotAutoSync ? "截图自动推 PC：开" : "截图自动推 PC：关"}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={async () => setSnapshot(await bridge.toggleClipboardPaused())}
+                >
+                  {snapshot.clipboardPaused ? "恢复同步" : "暂停剪贴板"}
+                </button>
+              </div>
             </div>
             <div className="muted">
-              Tier 1 下：Windows → 手机实时静默写入；手机 → Windows 可通过 Share Hub、快捷设置磁贴、桥接输入法或截图监听自动推送。
+              Tier 1 下：Windows → 手机实时静默写入；手机 → Windows 可通过 Share Hub、快捷设置磁贴、桥接输入法或 Android `MediaStore` 截图监听自动零点击推送。
             </div>
             <form className="row-between" onSubmit={handleSendClipboard}>
               <input
@@ -342,7 +428,9 @@ export function App({ bridge: customBridge }: AppProps) {
                       <button
                         type="button"
                         className="btn"
-                        onClick={async () => setSnapshot(await bridge.dismissNotification(n.key))}
+                        onClick={async () =>
+                          setSnapshot(await bridge.dismissNotification(n.key))
+                        }
                       >
                         消除
                       </button>
@@ -378,6 +466,10 @@ export function App({ bridge: customBridge }: AppProps) {
           </section>
         )}
 
+        {tab === "comms" && (
+          <CommsTab bridge={bridge} snapshot={snapshot} onSnapshotChange={setSnapshot} />
+        )}
+
         {tab === "capabilities" && (
           <section className="card">
             <div className="card-title">
@@ -396,9 +488,19 @@ export function App({ bridge: customBridge }: AppProps) {
               </thead>
               <tbody>
                 <tr>
-                  <td>Share Hub & 文件互传</td>
+                  <td>手机文件盘符 (VFS)</td>
+                  <td>{snapshot.capabilities.vfs ? "Phase 2 已就绪" : "关闭"}</td>
+                  <td>`core-vfs` 128 KiB 预读 + 冲突安全写，WinFsp `P:\` 优先 / 环回 WebDAV 零驱动回退</td>
+                </tr>
+                <tr>
+                  <td>Share Hub & 截图监听</td>
                   <td>{snapshot.capabilities.shareHub ? "完整可用" : "关闭"}</td>
-                  <td>Standard `MANAGE_EXTERNAL_STORAGE` + QUIC 独立流（Phase 2 接 WinFsp `P:\`）</td>
+                  <td>QUIC 独立流防阻塞 + Android `MediaStore` ContentObserver 零点击推 PC</td>
+                </tr>
+                <tr>
+                  <td>短信 / 验证码 / 来电提醒</td>
+                  <td>{snapshot.capabilities.smsCalls ? "已开启 (Opt-in)" : "未开启"}</td>
+                  <td>通知流零权限提取验证码；短信收发/联系人/来电提醒采用显式 Opt-in 权限</td>
                 </tr>
                 <tr>
                   <td>通知同步与回复</td>
@@ -407,7 +509,11 @@ export function App({ bridge: customBridge }: AppProps) {
                 </tr>
                 <tr>
                   <td>剪贴板读取策略</td>
-                  <td>{snapshot.capabilities.clipboardBgRead ? "全后台静默 (Tier 2)" : "快捷磁贴 / 悬浮条 / 桥接输入法 (Tier 1)"}</td>
+                  <td>
+                    {snapshot.capabilities.clipboardBgRead
+                      ? "全后台静默 (Tier 2)"
+                      : "快捷磁贴 / 悬浮条 / 桥接输入法 (Tier 1)"}
+                  </td>
                   <td>遵守 Android 10+ 后台剪贴板沙盒约束</td>
                 </tr>
                 <tr>
@@ -422,7 +528,9 @@ export function App({ bridge: customBridge }: AppProps) {
                 </tr>
                 <tr>
                   <td>桌面微件与热点控制</td>
-                  <td>{snapshot.capabilities.widgetsMode} / {snapshot.capabilities.tetheringMode}</td>
+                  <td>
+                    {snapshot.capabilities.widgetsMode} / {snapshot.capabilities.tetheringMode}
+                  </td>
                   <td>Tier 1 卡片与系统设置跳转；Tier 2 解锁 `AppWidgetHost` 与直接开关热点</td>
                 </tr>
               </tbody>

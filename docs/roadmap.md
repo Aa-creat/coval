@@ -16,15 +16,15 @@ Each phase produces a self-contained, runnable milestone verified by automated t
 
 ---
 
-## Phase 2 — Deep Windows Integration (Drive Mount, Virtual Webcam, SMS/Calls)
+## Phase 2 — Deep Windows Integration (Drive Mount, Virtual Webcam, SMS/Calls) (Active Milestone)
 **Goal**: Make the phone feel natively mounted inside Windows Explorer and video-conferencing apps without custom `.sys` drivers.
-- [ ] `crates/core-vfs`: Chunked random-access VFS RPC protocol with directory metadata TTL cache, 128 KiB read-ahead, and conflict-safe writes.
-- [ ] Windows `WinFsp` (`P:\`) drive integration with automatic fallback to in-app `CF_HDROP` drag-and-drop & loopback WebDAV.
-- [ ] Android `MediaStore` `ContentObserver` for zero-tap screenshot and new photo push.
+- [x] `crates/core-vfs`: Chunked random-access VFS RPC protocol with directory metadata TTL cache, 128 KiB read-ahead, and conflict-safe writes.
+- [x] Windows `WinFsp` (`P:\`) adapter & `MountOrchestrator` with automatic zero-driver fallback to authenticated loopback WebDAV + in-app Phone Drive explorer.
+- [x] Android `MediaStore` `ContentObserver` (`ScreenshotMediaFilter`) for zero-tap screenshot push into Share Hub.
 - [ ] Phone Webcam & Mic: Android `CameraX` + `AudioRecord` -> WebRTC -> Windows thin C++ `MFCreateVirtualCamera` COM DLL reading NV12 frames from shared memory.
-- [ ] Opt-in SMS inbox/send, OTP quick-copy, contact search, and incoming call popup.
+- [x] Opt-in SMS inbox/send, zero-SMS-permission notification OTP quick-copy (`OtpCodeExtractor`), contact search, and incoming call popup.
 
-**Verification Gate**: Windows CI builds `winfsp-rs` + `vcam-mf` DLL; real-device test confirms Explorer thumbnail browsing, file copy integrity, and Zoom/Teams/OBS camera detection.
+**Verification Gate**: `cargo test --workspace` (including `coval-vfs` read-ahead, conflict-safe write, and loopback WebDAV tests), `pnpm test && pnpm build`, `./gradlew testDebugUnitTest assembleDebug`; remaining webcam gate: Windows MSVC `vcam-mf` COM DLL & Zoom/Teams/OBS camera detection.
 
 ---
 

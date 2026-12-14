@@ -33,5 +33,7 @@ class PermissionDoctorTest {
         val readyReport = PermissionDoctor.buildReport(readyPerms, OemRomKind.AOSP, android13PlusSideload = true)
         assertTrue(readyReport.tier1CoreReady)
         assertFalse(readyReport.needsRestrictedSettingsGuide)
+        assertTrue(readyReport.items.any { it.id == "sms_opt_in" && !it.granted })
+        assertTrue(readyReport.items.any { it.id == "call_alert_opt_in" && !it.granted })
     }
 }

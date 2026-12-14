@@ -35,6 +35,9 @@ data class PermissionSnapshot(
     val systemOverlay: Boolean,
     val accessibilityEnabled: Boolean = false,
     val bridgeImeEnabled: Boolean = false,
+    val smsAccess: Boolean = false,
+    val contactsAccess: Boolean = false,
+    val phoneStateAccess: Boolean = false,
 )
 
 data class CapabilityManifest(
@@ -95,7 +98,7 @@ object CapabilityEvaluator {
                 InputInjectMode.NONE
             },
             webcam = true,
-            smsCalls = false,
+            smsCalls = perms.smsAccess || perms.phoneStateAccess,
             widgetsMode = WidgetsMode.BUILT_IN_CARDS,
             tetheringMode = TetheringMode.SETTINGS_SHORTCUT,
             deviceName = deviceName,

@@ -4,6 +4,7 @@ members = [
     "crates/core-proto",
     "crates/core-crypto",
     "crates/core-transport",
+    "crates/core-vfs",
     "crates/core-ffi",
 ]
 exclude = [

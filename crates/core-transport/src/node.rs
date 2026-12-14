@@ -5,9 +5,10 @@ use crate::transfer::{receive_file_stream, send_file_bytes_stream, ReceivedFile}
 use crate::TransportError;
 use coval_crypto::{DeviceFingerprint, HybridIdentity, TrustedDeviceStore};
 use coval_proto::{
-    envelope::Payload, CapabilityDelta, CapabilityManifest, CapabilityState, ClipboardSync,
-    Envelope, FileTransferAck, Heartbeat, NotificationActionCommand, NotificationEvent,
-    ShareHubSync, PROTOCOL_VERSION,
+    envelope::Payload, CallAlertEvent, CapabilityDelta, CapabilityManifest, CapabilityState,
+    ClipboardSync, ContactsSync, Envelope, FileTransferAck, Heartbeat, NotificationActionCommand,
+    NotificationEvent, SendSmsCommand, ShareHubSync, SmsSync, VfsRequest, VfsResponse,
+    PROTOCOL_VERSION,
 };
 use quinn::{Connection, Endpoint};
 use sha2::{Digest, Sha256};
@@ -54,6 +55,30 @@ pub enum CovalEvent {
     FileReceived {
         from: DeviceFingerprint,
         file: ReceivedFile,
+    },
+    VfsRequestReceived {
+        from: DeviceFingerprint,
+        request: VfsRequest,
+    },
+    VfsResponseReceived {
+        from: DeviceFingerprint,
+        response: VfsResponse,
+    },
+    SmsReceived {
+        from: DeviceFingerprint,
+        sync: SmsSync,
+    },
+    SendSmsRequested {
+        from: DeviceFingerprint,
+        command: SendSmsCommand,
+    },
+    ContactsReceived {
+        from: DeviceFingerprint,
+        sync: ContactsSync,
+    },
+    CallAlertReceived {
+        from: DeviceFingerprint,
+        event: CallAlertEvent,
     },
 }
 
@@ -156,6 +181,78 @@ impl PeerHandle {
             protocol_version: PROTOCOL_VERSION,
             seq: self.next_seq(),
             payload: Some(Payload::ShareHubSync(sync)),
+        };
+        self.ctrl_tx
+            .send(env)
+            .await
+            .map_err(|_| TransportError::Protocol("control channel closed".into()))
+    }
+
+    pub async fn send_vfs_request(&self, request: VfsRequest) -> Result<(), TransportError> {
+        let env = Envelope {
+            protocol_version: PROTOCOL_VERSION,
+            seq: self.next_seq(),
+            payload: Some(Payload::VfsRequest(request)),
+        };
+        self.ctrl_tx
+            .send(env)
+            .await
+            .map_err(|_| TransportError::Protocol("control channel closed".into()))
+    }
+
+    pub async fn send_vfs_response(&self, response: VfsResponse) -> Result<(), TransportError> {
+        let env = Envelope {
+            protocol_version: PROTOCOL_VERSION,
+            seq: self.next_seq(),
+            payload: Some(Payload::VfsResponse(response)),
+        };
+        self.ctrl_tx
+            .send(env)
+            .await
+            .map_err(|_| TransportError::Protocol("control channel closed".into()))
+    }
+
+    pub async fn send_sms_sync(&self, sync: SmsSync) -> Result<(), TransportError> {
+        let env = Envelope {
+            protocol_version: PROTOCOL_VERSION,
+            seq: self.next_seq(),
+            payload: Some(Payload::SmsSync(sync)),
+        };
+        self.ctrl_tx
+            .send(env)
+            .await
+            .map_err(|_| TransportError::Protocol("control channel closed".into()))
+    }
+
+    pub async fn send_sms_command(&self, command: SendSmsCommand) -> Result<(), TransportError> {
+        let env = Envelope {
+            protocol_version: PROTOCOL_VERSION,
+            seq: self.next_seq(),
+            payload: Some(Payload::SendSmsCommand(command)),
+        };
+        self.ctrl_tx
+            .send(env)
+            .await
+            .map_err(|_| TransportError::Protocol("control channel closed".into()))
+    }
+
+    pub async fn send_contacts_sync(&self, sync: ContactsSync) -> Result<(), TransportError> {
+        let env = Envelope {
+            protocol_version: PROTOCOL_VERSION,
+            seq: self.next_seq(),
+            payload: Some(Payload::ContactsSync(sync)),
+        };
+        self.ctrl_tx
+            .send(env)
+            .await
+            .map_err(|_| TransportError::Protocol("control channel closed".into()))
+    }
+
+    pub async fn send_call_alert(&self, event: CallAlertEvent) -> Result<(), TransportError> {
+        let env = Envelope {
+            protocol_version: PROTOCOL_VERSION,
+            seq: self.next_seq(),
+            payload: Some(Payload::CallAlertEvent(event)),
         };
         self.ctrl_tx
             .send(env)
@@ -429,6 +526,42 @@ impl CovalNode {
                         let _ = events_tx.send(CovalEvent::ShareHubReceived {
                             from: peer_fp,
                             sync,
+                        });
+                    }
+                    Some(Payload::VfsRequest(request)) => {
+                        let _ = events_tx.send(CovalEvent::VfsRequestReceived {
+                            from: peer_fp,
+                            request,
+                        });
+                    }
+                    Some(Payload::VfsResponse(response)) => {
+                        let _ = events_tx.send(CovalEvent::VfsResponseReceived {
+                            from: peer_fp,
+                            response,
+                        });
+                    }
+                    Some(Payload::SmsSync(sync)) => {
+                        let _ = events_tx.send(CovalEvent::SmsReceived {
+                            from: peer_fp,
+                            sync,
+                        });
+                    }
+                    Some(Payload::SendSmsCommand(command)) => {
+                        let _ = events_tx.send(CovalEvent::SendSmsRequested {
+                            from: peer_fp,
+                            command,
+                        });
+                    }
+                    Some(Payload::ContactsSync(sync)) => {
+                        let _ = events_tx.send(CovalEvent::ContactsReceived {
+                            from: peer_fp,
+                            sync,
+                        });
+                    }
+                    Some(Payload::CallAlertEvent(event)) => {
+                        let _ = events_tx.send(CovalEvent::CallAlertReceived {
+                            from: peer_fp,
+                            event,
                         });
                     }
                     Some(Payload::Heartbeat(hb)) if !hb.is_pong => {

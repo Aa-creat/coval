@@ -6,6 +6,8 @@ import android.content.Intent
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import dev.coval.app.sync.DetectedOtp
+import dev.coval.app.sync.OtpCodeExtractor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,6 +20,7 @@ data class SyncedNotificationItem(
     val body: String,
     val postedAtMs: Long,
     val supportsInlineReply: Boolean,
+    val detectedOtp: String? = null,
 )
 
 class CovalNotificationListenerService : NotificationListenerService() {
@@ -82,6 +85,16 @@ class CovalNotificationListenerService : NotificationListenerService() {
             replyActions[sbn.key] = inlineAction
         }
 
+        val otp = OtpCodeExtractor.extract("$title $body")
+        if (otp != null) {
+            _latestOtp.value = DetectedOtp(
+                code = otp,
+                sourceLabel = title.ifBlank { sbn.packageName },
+                snippet = body.ifBlank { title },
+                detectedAtMs = sbn.postTime,
+            )
+        }
+
         val item = SyncedNotificationItem(
             key = sbn.key,
             packageName = sbn.packageName,
@@ -89,6 +102,7 @@ class CovalNotificationListenerService : NotificationListenerService() {
             body = body,
             postedAtMs = sbn.postTime,
             supportsInlineReply = inlineAction != null,
+            detectedOtp = otp,
         )
         val filtered = _recentNotifications.value.filterNot { it.key == item.key }
         _recentNotifications.value = (listOf(item) + filtered).take(30)
@@ -103,6 +117,13 @@ class CovalNotificationListenerService : NotificationListenerService() {
         private val _recentNotifications = MutableStateFlow<List<SyncedNotificationItem>>(emptyList())
         val recentNotifications: StateFlow<List<SyncedNotificationItem>> =
             _recentNotifications.asStateFlow()
+
+        private val _latestOtp = MutableStateFlow<DetectedOtp?>(null)
+        val latestOtp: StateFlow<DetectedOtp?> = _latestOtp.asStateFlow()
+
+        fun clearLatestOtp() {
+            _latestOtp.value = null
+        }
 
         fun replyFromDesktop(key: String, text: String): Boolean {
             return instanceRef?.get()?.sendInlineReply(key, text) ?: false

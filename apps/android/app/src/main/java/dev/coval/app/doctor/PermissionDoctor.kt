@@ -79,6 +79,18 @@ object PermissionDoctor {
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val batteryUnrestricted = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
         val overlay = Settings.canDrawOverlays(context)
+        val smsAccess = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_SMS,
+        ) == PackageManager.PERMISSION_GRANTED
+        val contactsAccess = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CONTACTS,
+        ) == PackageManager.PERMISSION_GRANTED
+        val phoneStateAccess = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_PHONE_STATE,
+        ) == PackageManager.PERMISSION_GRANTED
 
         val snapshot = PermissionSnapshot(
             postNotifications = postNotif,
@@ -86,6 +98,9 @@ object PermissionDoctor {
             allFilesAccess = allFiles,
             batteryUnrestricted = batteryUnrestricted,
             systemOverlay = overlay,
+            smsAccess = smsAccess,
+            contactsAccess = contactsAccess,
+            phoneStateAccess = phoneStateAccess,
         )
         val rom = detectOemRom(Build.MANUFACTURER, Build.BRAND, Build.DISPLAY)
         val isSideloadSensitive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
@@ -141,6 +156,30 @@ object PermissionDoctor {
                 granted = snapshot.systemOverlay,
                 severity = if (snapshot.systemOverlay) CheckSeverity.OK else CheckSeverity.RECOMMENDED,
                 actionHint = "在“显示在其他应用上层”中允许 Coval",
+            ),
+            DoctorCheckItem(
+                id = "sms_opt_in",
+                title = "短信读写权限 (可选 · Phase 2)",
+                description = "显式按需授权：用于电脑收发完整短信历史；不开启也可通过通知流提取验证码。",
+                granted = snapshot.smsAccess,
+                severity = if (snapshot.smsAccess) CheckSeverity.OK else CheckSeverity.RECOMMENDED,
+                actionHint = "在“通讯”页按需开启短信同步",
+            ),
+            DoctorCheckItem(
+                id = "contacts_opt_in",
+                title = "联系人读取权限 (可选 · Phase 2)",
+                description = "显式按需授权：在电脑端显示短信与来电对应的联系人姓名并支持检索。",
+                granted = snapshot.contactsAccess,
+                severity = if (snapshot.contactsAccess) CheckSeverity.OK else CheckSeverity.RECOMMENDED,
+                actionHint = "在“通讯”页按需开启联系人查询",
+            ),
+            DoctorCheckItem(
+                id = "call_alert_opt_in",
+                title = "通话状态权限 (可选 · 来电提醒)",
+                description = "显式按需授权：手机响铃时在 Windows 桌面弹出低延迟来电横幅。",
+                granted = snapshot.phoneStateAccess,
+                severity = if (snapshot.phoneStateAccess) CheckSeverity.OK else CheckSeverity.RECOMMENDED,
+                actionHint = "在“通讯”页按需开启来电提醒",
             ),
         )
 

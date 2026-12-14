@@ -1,6 +1,7 @@
 package dev.coval.app.ui
 
 import android.Manifest
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -11,23 +12,30 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.coval.app.comms.CallAlertTracker
+import dev.coval.app.comms.ContactItem
+import dev.coval.app.comms.SmsContactManager
+import dev.coval.app.comms.SmsInboxItem
 import dev.coval.app.doctor.DoctorReport
 import dev.coval.app.doctor.PermissionDoctor
 import dev.coval.app.model.CapabilityEvaluator
 import dev.coval.app.service.ClipboardQuickTileService
 import dev.coval.app.service.CovalForegroundService
+import dev.coval.app.service.CovalNotificationListenerService
 import dev.coval.app.sync.ClipboardSyncCoordinator
 import dev.coval.app.sync.ShareHubRepository
 
 class MainActivity : ComponentActivity() {
     private val clipboardCoordinator = ClipboardSyncCoordinator()
     private var doctorState by mutableStateOf<DoctorReport?>(null)
+    private var smsItemsState by mutableStateOf<List<SmsInboxItem>>(emptyList())
+    private var contactItemsState by mutableStateOf<List<ContactItem>>(emptyList())
 
     private val requestNotifLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -35,16 +43,29 @@ class MainActivity : ComponentActivity() {
         refreshDoctor()
     }
 
+    private val requestCommsPermissionsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        refreshDoctor()
+        refreshOptInComms()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         refreshDoctor()
+        refreshOptInComms()
         handleTileExtra(intent)
 
         setContent {
-            MaterialTheme {
+            CovalTheme {
                 val running by CovalForegroundService.running.collectAsState()
                 val peers by CovalForegroundService.discoveredPeers.collectAsState()
+                val screenshotAutoSync by CovalForegroundService.screenshotAutoSyncEnabled.collectAsState()
+                val autoSyncedScreenshots by CovalForegroundService.autoSyncedScreenshots.collectAsState()
                 val hubItems by ShareHubRepository.shared.items.collectAsState()
+                val latestOtp by CovalNotificationListenerService.latestOtp.collectAsState()
+                val activeCall by CallAlertTracker.activeCall.collectAsState()
                 val report = doctorState ?: PermissionDoctor.inspect(this)
                 val manifest = CapabilityEvaluator.evaluate(
                     perms = report.snapshot,
@@ -59,6 +80,12 @@ class MainActivity : ComponentActivity() {
                     shareHubItems = hubItems,
                     doctorReport = report,
                     manifest = manifest,
+                    screenshotAutoSync = screenshotAutoSync,
+                    autoSyncedScreenshots = autoSyncedScreenshots,
+                    latestOtp = latestOtp,
+                    smsItems = smsItemsState,
+                    contacts = contactItemsState,
+                    activeCall = activeCall,
                     onToggleService = {
                         if (running) {
                             CovalForegroundService.stop(this)
@@ -66,11 +93,38 @@ class MainActivity : ComponentActivity() {
                             CovalForegroundService.start(this)
                         }
                     },
+                    onToggleScreenshotAutoSync = { enabled ->
+                        CovalForegroundService.setScreenshotAutoSync(this, enabled)
+                    },
                     onStageQuickText = { text ->
                         ShareHubRepository.shared.stageText(text, "手机快速暂存")
                     },
                     onPushClipboardNow = {
                         pushCurrentClipboard()
+                    },
+                    onCopyOtp = { code ->
+                        copyOtpToClipboard(code)
+                    },
+                    onRequestOptInCommsPermissions = {
+                        requestOptInCommsPermissions()
+                    },
+                    onSearchContacts = { query ->
+                        contactItemsState = SmsContactManager.searchContacts(this, query)
+                    },
+                    onSendSms = { address, body ->
+                        val ok = SmsContactManager.sendSms(this, address, body)
+                        Toast.makeText(
+                            this,
+                            if (ok) "短信已交由系统发送" else "请先开启短信发送权限或检查号码",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        if (ok) refreshOptInComms()
+                    },
+                    onSimulateCallAlert = {
+                        CallAlertTracker.onIncomingCall("+8613800138000", "林然")
+                    },
+                    onDismissCallAlert = { callId ->
+                        CallAlertTracker.dismiss(callId)
                     },
                     onOpenDoctorAction = { checkId ->
                         openSystemPermissionScreen(checkId)
@@ -83,6 +137,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshDoctor()
+        refreshOptInComms()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -116,23 +171,53 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun copyOtpToClipboard(code: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("Coval OTP", code))
+        clipboardCoordinator.recordLocalPush(code)
+        ShareHubRepository.shared.stageText(code, "验证码 $code")
+        Toast.makeText(this, "验证码 $code 已复制并同步中转站", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun requestOptInCommsPermissions() {
+        requestCommsPermissionsLauncher.launch(
+            arrayOf(
+                Manifest.permission.READ_SMS,
+                Manifest.permission.SEND_SMS,
+                Manifest.permission.READ_CONTACTS,
+                Manifest.permission.READ_PHONE_STATE,
+            ),
+        )
+    }
+
     private fun refreshDoctor() {
         doctorState = PermissionDoctor.inspect(this)
     }
 
+    private fun refreshOptInComms() {
+        smsItemsState = SmsContactManager.loadRecentSms(this)
+        contactItemsState = SmsContactManager.searchContacts(this, "")
+    }
+
     private fun openSystemPermissionScreen(checkId: String) {
-        val intent = when (checkId) {
-            "all_files" -> Intent(
-                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                Uri.parse("package:$packageName"),
-            )
-            "notif_listener" -> Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+        when (checkId) {
+            "sms_opt_in", "contacts_opt_in", "call_alert_opt_in" -> {
+                requestOptInCommsPermissions()
+                return
+            }
             "post_notif" -> {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     requestNotifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }
                 return
             }
+        }
+        val intent = when (checkId) {
+            "all_files" -> Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:$packageName"),
+            )
+            "notif_listener" -> Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
             "battery" -> Intent(
                 Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                 Uri.parse("package:$packageName"),

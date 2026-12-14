@@ -11,6 +11,7 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.os.IBinder
+import dev.coval.app.sync.MediaStorePhotoObserver
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,6 +25,7 @@ data class DiscoveredDesktopPeer(
 class CovalForegroundService : Service() {
     private var nsdManager: NsdManager? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
+    private var photoObserver: MediaStorePhotoObserver? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -39,15 +41,24 @@ class CovalForegroundService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
         startLanDiscovery()
+        if (_screenshotAutoSyncEnabled.value) {
+            startScreenshotObserver()
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         _running.value = true
+        if (_screenshotAutoSyncEnabled.value && photoObserver == null) {
+            startScreenshotObserver()
+        } else if (!_screenshotAutoSyncEnabled.value && photoObserver != null) {
+            stopScreenshotObserver()
+        }
         return START_STICKY
     }
 
     override fun onDestroy() {
         _running.value = false
+        stopScreenshotObserver()
         stopLanDiscovery()
         super.onDestroy()
     }
@@ -103,6 +114,23 @@ class CovalForegroundService : Service() {
         discoveryListener = null
     }
 
+    private fun startScreenshotObserver() {
+        if (photoObserver != null) return
+        val observer = MediaStorePhotoObserver(
+            context = applicationContext,
+            onAutoStaged = {
+                _autoSyncedScreenshots.value = _autoSyncedScreenshots.value + 1
+            },
+        )
+        observer.register()
+        photoObserver = observer
+    }
+
+    private fun stopScreenshotObserver() {
+        photoObserver?.unregister()
+        photoObserver = null
+    }
+
     private fun createNotificationChannel() {
         val manager = getSystemService(NotificationManager::class.java) ?: return
         val channel = NotificationChannel(
@@ -131,6 +159,19 @@ class CovalForegroundService : Service() {
 
         private val _discoveredPeers = MutableStateFlow<List<DiscoveredDesktopPeer>>(emptyList())
         val discoveredPeers: StateFlow<List<DiscoveredDesktopPeer>> = _discoveredPeers.asStateFlow()
+
+        private val _screenshotAutoSyncEnabled = MutableStateFlow(true)
+        val screenshotAutoSyncEnabled: StateFlow<Boolean> = _screenshotAutoSyncEnabled.asStateFlow()
+
+        private val _autoSyncedScreenshots = MutableStateFlow(0)
+        val autoSyncedScreenshots: StateFlow<Int> = _autoSyncedScreenshots.asStateFlow()
+
+        fun setScreenshotAutoSync(context: Context, enabled: Boolean) {
+            _screenshotAutoSyncEnabled.value = enabled
+            if (_running.value) {
+                start(context)
+            }
+        }
 
         fun start(context: Context) {
             val intent = Intent(context, CovalForegroundService::class.java)

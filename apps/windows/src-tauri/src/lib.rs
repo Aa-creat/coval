@@ -61,6 +61,17 @@ pub fn run() {
             commands::dismiss_notification,
             commands::revoke_device,
             commands::simulate_tier_toggle,
+            commands::vfs_list_dir,
+            commands::vfs_create_dir,
+            commands::vfs_read_text,
+            commands::vfs_write_text,
+            commands::vfs_delete,
+            commands::vfs_toggle_mount,
+            commands::toggle_screenshot_auto_sync,
+            commands::send_sms,
+            commands::copy_otp_code,
+            commands::dismiss_call_alert,
+            commands::simulate_incoming_call,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Coval desktop application");

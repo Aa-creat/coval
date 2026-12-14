@@ -15,6 +15,7 @@ tauri-build = { version = "2", features = [] }
 coval-proto = { path = "../../../crates/core-proto" }
 coval-crypto = { path = "../../../crates/core-crypto" }
 coval-transport = { path = "../../../crates/core-transport" }
+coval-vfs = { path = "../../../crates/core-vfs" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tauri = { version = "2", features = ["tray-icon"] }

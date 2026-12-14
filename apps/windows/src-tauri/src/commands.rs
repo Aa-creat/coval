@@ -1,6 +1,7 @@
 use coval_crypto::{HybridIdentity, QrPairingPayload, TrustedDevice, TrustedDeviceStore};
-use coval_proto::CapabilityManifest;
+use coval_proto::{CapabilityManifest, VfsEntry};
 use coval_transport::{CovalNode, CovalNodeConfig, DiscoveredPeer, LanDiscovery};
+use coval_vfs::{CacheStats, ConflictPolicy, LocalRootVfs, MountOrchestrator, MountStatus};
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -94,6 +95,67 @@ pub struct TransferProgressDto {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct VfsEntryDto {
+    pub path: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub size_bytes: u64,
+    pub modified_at_ms: i64,
+    pub mime_type: String,
+    pub etag: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VfsWriteResultDto {
+    pub entry: VfsEntryDto,
+    pub resolved_path: String,
+    pub conflict_renamed: bool,
+    pub cache_stats: CacheStats,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VfsReadTextResultDto {
+    pub path: String,
+    pub content: String,
+    pub size_bytes: u64,
+    pub etag: String,
+    pub cache_stats: CacheStats,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmsMessageDto {
+    pub id: String,
+    pub address: String,
+    pub contact_name: String,
+    pub body: String,
+    pub timestamp_label: String,
+    pub incoming: bool,
+    pub otp_code: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactSummaryDto {
+    pub id: String,
+    pub display_name: String,
+    pub phone_numbers: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallAlertDto {
+    pub call_id: String,
+    pub phone_number: String,
+    pub contact_name: String,
+    pub state: String,
+    pub timestamp_label: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CovalStatusSnapshotDto {
     pub runtime_mode: String,
     pub connected: bool,
@@ -108,6 +170,12 @@ pub struct CovalStatusSnapshotDto {
     pub notifications: Vec<PhoneNotificationDto>,
     pub transfers: Vec<TransferProgressDto>,
     pub sas_code_preview: String,
+    pub vfs_mount: MountStatus,
+    pub vfs_cache_stats: CacheStats,
+    pub screenshot_auto_sync: bool,
+    pub sms_messages: Vec<SmsMessageDto>,
+    pub contacts: Vec<ContactSummaryDto>,
+    pub active_call: Option<CallAlertDto>,
 }
 
 pub struct CovalDesktopState {
@@ -115,6 +183,8 @@ pub struct CovalDesktopState {
     pub trust_store: Arc<RwLock<TrustedDeviceStore>>,
     pub node: Mutex<Option<Arc<CovalNode>>>,
     pub discovery: Mutex<Option<LanDiscovery>>,
+    pub vfs: Arc<LocalRootVfs>,
+    pub mount: tokio::sync::Mutex<MountOrchestrator>,
     pub snapshot: Mutex<CovalStatusSnapshotDto>,
     pub data_dir: PathBuf,
 }
@@ -128,6 +198,14 @@ impl CovalDesktopState {
             TrustedDeviceStore::load_or_create(data_dir.join("trust.json"))
                 .map_err(|e| e.to_string())?,
         ));
+
+        let vfs_root = data_dir.join("phone-vfs");
+        let vfs = Arc::new(LocalRootVfs::new(&vfs_root).map_err(|e| e.to_string())?);
+        seed_default_vfs_layout(&vfs);
+        let mount_orch = MountOrchestrator::new(Arc::clone(&vfs));
+        let initial_mount = mount_orch.status();
+        let initial_cache_stats = vfs.cache_stats();
+
         let manifest = CapabilityManifest::tier1_default("Windows PC", "Windows 11");
         let snapshot = CovalStatusSnapshotDto {
             runtime_mode: "tauri".into(),
@@ -143,6 +221,12 @@ impl CovalDesktopState {
             notifications: Vec::new(),
             transfers: Vec::new(),
             sas_code_preview: "------".into(),
+            vfs_mount: initial_mount,
+            vfs_cache_stats: initial_cache_stats,
+            screenshot_auto_sync: true,
+            sms_messages: Vec::new(),
+            contacts: Vec::new(),
+            active_call: None,
         };
 
         Ok(Self {
@@ -150,9 +234,47 @@ impl CovalDesktopState {
             trust_store,
             node: Mutex::new(None),
             discovery: Mutex::new(None),
+            vfs,
+            mount: tokio::sync::Mutex::new(mount_orch),
             snapshot: Mutex::new(snapshot),
             data_dir,
         })
+    }
+}
+
+fn seed_default_vfs_layout(vfs: &LocalRootVfs) {
+    let _ = vfs.create_dir("DCIM/Screenshots");
+    let _ = vfs.create_dir("Documents");
+    let _ = vfs.create_dir("Download");
+    if vfs.stat("Documents/README-Coval.txt").is_err() {
+        let _ = vfs.write_chunk(
+            "Documents/README-Coval.txt",
+            0,
+            b"Coval Phase 2 VFS Sandbox\nSupports chunked read-ahead, TTL metadata cache, and conflict-safe writes.\n",
+            true,
+            None,
+            ConflictPolicy::Overwrite,
+        );
+    }
+}
+
+fn vfs_entry_to_dto(e: VfsEntry) -> VfsEntryDto {
+    VfsEntryDto {
+        path: e.path,
+        name: e.name,
+        is_dir: e.is_dir,
+        size_bytes: e.size_bytes,
+        modified_at_ms: e.modified_at_ms,
+        mime_type: e.mime_type,
+        etag: e.etag,
+    }
+}
+
+fn parse_conflict_policy(raw: &str) -> ConflictPolicy {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "fail" => ConflictPolicy::Fail,
+        "overwrite" => ConflictPolicy::Overwrite,
+        _ => ConflictPolicy::Rename,
     }
 }
 
@@ -224,6 +346,7 @@ pub fn get_status(state: State<'_, Arc<CovalDesktopState>>) -> Result<CovalStatu
         .clone();
     snap.trusted_devices = list_trusted_devices_inner(&state)?;
     snap.peers = list_peers_inner(&state);
+    snap.vfs_cache_stats = state.vfs.cache_stats();
     Ok(snap)
 }
 
@@ -231,7 +354,8 @@ pub fn get_status(state: State<'_, Arc<CovalDesktopState>>) -> Result<CovalStatu
 pub async fn start_lan_service(
     state: State<'_, Arc<CovalDesktopState>>,
 ) -> Result<CovalStatusSnapshotDto, String> {
-    let bind_addr: SocketAddr = "0.0.0.0:0".parse().map_err(|e: std::net::AddrParseError| e.to_string())?;
+    let bind_addr: SocketAddr =
+        "0.0.0.0:0".parse().map_err(|e: std::net::AddrParseError| e.to_string())?;
     let node = CovalNode::start(
         CovalNodeConfig {
             bind_addr,
@@ -434,6 +558,205 @@ pub fn simulate_tier_toggle(
             CapabilityManifest::tier1_default("Android Device", "Android 15")
         };
         snap.capabilities = manifest_to_dto(&manifest);
+    }
+    get_status(state)
+}
+
+#[tauri::command]
+pub fn vfs_list_dir(
+    state: State<'_, Arc<CovalDesktopState>>,
+    path: String,
+) -> Result<Vec<VfsEntryDto>, String> {
+    let entries = state.vfs.list_dir(&path).map_err(|e| e.to_string())?;
+    Ok(entries.into_iter().map(vfs_entry_to_dto).collect())
+}
+
+#[tauri::command]
+pub fn vfs_create_dir(
+    state: State<'_, Arc<CovalDesktopState>>,
+    path: String,
+) -> Result<VfsEntryDto, String> {
+    let entry = state.vfs.create_dir(&path).map_err(|e| e.to_string())?;
+    Ok(vfs_entry_to_dto(entry))
+}
+
+#[tauri::command]
+pub fn vfs_read_text(
+    state: State<'_, Arc<CovalDesktopState>>,
+    path: String,
+) -> Result<VfsReadTextResultDto, String> {
+    let entry = state.vfs.stat(&path).map_err(|e| e.to_string())?;
+    let bytes = state.vfs.read_all(&path).map_err(|e| e.to_string())?;
+    let content = String::from_utf8_lossy(&bytes).into_owned();
+    Ok(VfsReadTextResultDto {
+        path: entry.path,
+        content,
+        size_bytes: entry.size_bytes,
+        etag: entry.etag,
+        cache_stats: state.vfs.cache_stats(),
+    })
+}
+
+#[tauri::command]
+pub fn vfs_write_text(
+    state: State<'_, Arc<CovalDesktopState>>,
+    path: String,
+    content: String,
+    expected_etag: Option<String>,
+    conflict_policy: String,
+) -> Result<VfsWriteResultDto, String> {
+    let policy = parse_conflict_policy(&conflict_policy);
+    let (entry, resolved_path) = state
+        .vfs
+        .write_chunk(
+            &path,
+            0,
+            content.as_bytes(),
+            true,
+            expected_etag.as_deref(),
+            policy,
+        )
+        .map_err(|e| e.to_string())?;
+    let norm_requested = coval_vfs::normalize_vfs_path(&path).unwrap_or_default();
+    let conflict_renamed = resolved_path != norm_requested;
+    Ok(VfsWriteResultDto {
+        entry: vfs_entry_to_dto(entry),
+        resolved_path,
+        conflict_renamed,
+        cache_stats: state.vfs.cache_stats(),
+    })
+}
+
+#[tauri::command]
+pub fn vfs_delete(
+    state: State<'_, Arc<CovalDesktopState>>,
+    path: String,
+) -> Result<(), String> {
+    state.vfs.delete(&path, true).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn vfs_toggle_mount(
+    state: State<'_, Arc<CovalDesktopState>>,
+    prefer_winfsp: bool,
+) -> Result<CovalStatusSnapshotDto, String> {
+    let next_status = {
+        let mut orch = state.mount.lock().await;
+        if orch.status().active {
+            orch.unmount()
+        } else {
+            orch.mount_auto(prefer_winfsp)
+                .await
+                .map_err(|e| e.to_string())?
+        }
+    };
+    {
+        let mut snap = state.snapshot.lock().map_err(|_| "snap lock".to_string())?;
+        snap.vfs_mount = next_status;
+    }
+    get_status(state)
+}
+
+#[tauri::command]
+pub fn toggle_screenshot_auto_sync(
+    state: State<'_, Arc<CovalDesktopState>>,
+) -> Result<CovalStatusSnapshotDto, String> {
+    {
+        let mut snap = state.snapshot.lock().map_err(|_| "snap lock".to_string())?;
+        snap.screenshot_auto_sync = !snap.screenshot_auto_sync;
+    }
+    get_status(state)
+}
+
+#[tauri::command]
+pub fn send_sms(
+    state: State<'_, Arc<CovalDesktopState>>,
+    address: String,
+    body: String,
+) -> Result<CovalStatusSnapshotDto, String> {
+    let trimmed_addr = address.trim().to_string();
+    let trimmed_body = body.trim().to_string();
+    if trimmed_addr.is_empty() || trimmed_body.is_empty() {
+        return Err("address and body must not be empty".into());
+    }
+    {
+        let mut snap = state.snapshot.lock().map_err(|_| "snap lock".to_string())?;
+        let contact_name = snap
+            .contacts
+            .iter()
+            .find(|c| c.phone_numbers.iter().any(|p| p == &trimmed_addr))
+            .map(|c| c.display_name.clone())
+            .unwrap_or_else(|| trimmed_addr.clone());
+        let id = format!("sms-{}", snap.sms_messages.len() + 1);
+        snap.sms_messages.insert(
+            0,
+            SmsMessageDto {
+                id,
+                address: trimmed_addr,
+                contact_name,
+                body: trimmed_body,
+                timestamp_label: "刚刚".into(),
+                incoming: false,
+                otp_code: None,
+            },
+        );
+    }
+    get_status(state)
+}
+
+#[tauri::command]
+pub fn copy_otp_code(
+    state: State<'_, Arc<CovalDesktopState>>,
+    code: String,
+) -> Result<CovalStatusSnapshotDto, String> {
+    {
+        let mut snap = state.snapshot.lock().map_err(|_| "snap lock".to_string())?;
+        snap.clipboard.insert(
+            0,
+            ClipboardEntryDto {
+                id: format!("clip-otp-{}", snap.clipboard.len() + 1),
+                text: code,
+                source: "验证码一键提取".into(),
+                timestamp_label: "刚刚".into(),
+            },
+        );
+    }
+    get_status(state)
+}
+
+#[tauri::command]
+pub fn dismiss_call_alert(
+    state: State<'_, Arc<CovalDesktopState>>,
+    call_id: String,
+) -> Result<CovalStatusSnapshotDto, String> {
+    {
+        let mut snap = state.snapshot.lock().map_err(|_| "snap lock".to_string())?;
+        if snap
+            .active_call
+            .as_ref()
+            .is_some_and(|c| c.call_id == call_id)
+        {
+            snap.active_call = None;
+        }
+    }
+    get_status(state)
+}
+
+#[tauri::command]
+pub fn simulate_incoming_call(
+    state: State<'_, Arc<CovalDesktopState>>,
+    contact_name: String,
+    phone_number: String,
+) -> Result<CovalStatusSnapshotDto, String> {
+    {
+        let mut snap = state.snapshot.lock().map_err(|_| "snap lock".to_string())?;
+        snap.active_call = Some(CallAlertDto {
+            call_id: format!("call-{}", snap.sms_messages.len() + 100),
+            phone_number,
+            contact_name,
+            state: "ringing".into(),
+            timestamp_label: "响铃中".into(),
+        });
     }
     get_status(state)
 }
