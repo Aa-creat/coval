@@ -246,7 +246,7 @@ pub async fn start_lan_service(
     .map_err(|e| e.to_string())?;
     let port = node.local_addr().map_err(|e| e.to_string())?.port();
 
-    let mut disc = LanDiscovery::new().map_err(|e| e.to_string())?;
+    let disc = LanDiscovery::new().map_err(|e| e.to_string())?;
     let short_fp = state.identity.fingerprint().to_hex();
     let _ = disc.start_browsing(short_fp.chars().take(16).collect());
 

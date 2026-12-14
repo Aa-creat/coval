@@ -62,10 +62,8 @@ impl PqSessionCipher {
         aad: &[u8],
         ciphertext: &[u8],
     ) -> Result<Vec<u8>, CryptoError> {
-        if let Some(prev) = self.rx_highest {
-            if seq <= prev {
-                return Err(CryptoError::ReplayDetected { seq });
-            }
+        if self.rx_highest.is_some_and(|prev| seq <= prev) {
+            return Err(CryptoError::ReplayDetected { seq });
         }
         let nonce = build_nonce(self.rx_dir_byte, seq);
         let pt = self

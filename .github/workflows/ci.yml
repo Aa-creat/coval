@@ -13,6 +13,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -26,11 +28,12 @@ jobs:
       - name: Verify PQC crates present and ring excluded
         shell: bash
         run: |
-          TREE=$(cargo tree -p coval-crypto -p coval-transport)
-          echo "$TREE" | grep -q "fips203"
-          echo "$TREE" | grep -q "fips204"
-          echo "$TREE" | grep -q "aws-lc-rs"
-          if echo "$TREE" | grep -qE "^[├└│ ]+ring v"; then
+          set -euo pipefail
+          TREE=$(cargo tree --prefix none -p coval-crypto -p coval-transport | tr -d '\r')
+          echo "$TREE" | grep -qE '^fips203 v'
+          echo "$TREE" | grep -qE '^fips204 v'
+          echo "$TREE" | grep -qE '^aws-lc-rs v'
+          if echo "$TREE" | grep -qE '^ring v'; then
             echo "ERROR: classical-only ring crate unexpectedly present in PQC tree!"
             exit 1
           fi
@@ -56,6 +59,8 @@ jobs:
 
   windows-tauri:
     runs-on: windows-latest
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -64,14 +69,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/shared-ui/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: apps/windows/src-tauri
+          workspaces: "apps/windows/src-tauri -> target"
+          shared-key: windows-tauri
+      - name: Install shared frontend dependencies
+        run: pnpm --dir apps/shared-ui install --frozen-lockfile
       - name: Build shared frontend dist
-        run: |
-          pnpm --dir apps/shared-ui install --frozen-lockfile
-          pnpm --dir apps/shared-ui build
+        run: pnpm --dir apps/shared-ui build
       - name: Check Windows Tauri v2 backend
         run: cargo check --manifest-path apps/windows/src-tauri/Cargo.toml
 
@@ -84,6 +92,14 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
+      - name: Accept Android SDK licenses
+        run: |
+          SDKMANAGER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          fi
       - name: Run Android unit tests and build debug APK
         working-directory: apps/android
-        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon testDebugUnitTest assembleDebug

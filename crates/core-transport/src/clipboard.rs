@@ -19,10 +19,12 @@ impl ClipboardDedupGuard {
 
     pub fn should_apply_remote(&mut self, sha256: [u8; 32], now: Instant) -> bool {
         self.prune(now);
-        if let Some(prev) = self.seen.get(&sha256) {
-            if now.duration_since(*prev) < self.ttl {
-                return false;
-            }
+        if self
+            .seen
+            .get(&sha256)
+            .is_some_and(|prev| now.duration_since(*prev) < self.ttl)
+        {
+            return false;
         }
         self.seen.insert(sha256, now);
         true
