@@ -429,10 +429,11 @@ pub fn send_clipboard(
 ) -> Result<CovalStatusSnapshotDto, String> {
     {
         let mut snap = state.snapshot.lock().map_err(|_| "snap lock".to_string())?;
+        let id = format!("clip-{}", snap.clipboard.len() + 1);
         snap.clipboard.insert(
             0,
             ClipboardEntryDto {
-                id: format!("clip-{}", snap.clipboard.len() + 1),
+                id,
                 text,
                 source: "Windows".into(),
                 timestamp_label: "刚刚".into(),
@@ -462,10 +463,11 @@ pub fn stage_share_hub_text(
     {
         let mut snap = state.snapshot.lock().map_err(|_| "snap lock".to_string())?;
         let size_bytes = text.len() as u64;
+        let id = format!("hub-{}", snap.share_hub.len() + 1);
         snap.share_hub.insert(
             0,
             ShareHubItemDto {
-                id: format!("hub-{}", snap.share_hub.len() + 1),
+                id,
                 kind: "text".into(),
                 name,
                 mime_type: "text/plain".into(),
@@ -487,10 +489,11 @@ pub fn send_file(
 ) -> Result<CovalStatusSnapshotDto, String> {
     {
         let mut snap = state.snapshot.lock().map_err(|_| "snap lock".to_string())?;
+        let id = format!("tx-{}", snap.transfers.len() + 1);
         snap.transfers.insert(
             0,
             TransferProgressDto {
-                id: format!("tx-{}", snap.transfers.len() + 1),
+                id,
                 file_name,
                 size_bytes,
                 progress_pct: 100,
@@ -711,10 +714,11 @@ pub fn copy_otp_code(
 ) -> Result<CovalStatusSnapshotDto, String> {
     {
         let mut snap = state.snapshot.lock().map_err(|_| "snap lock".to_string())?;
+        let id = format!("clip-otp-{}", snap.clipboard.len() + 1);
         snap.clipboard.insert(
             0,
             ClipboardEntryDto {
-                id: format!("clip-otp-{}", snap.clipboard.len() + 1),
+                id,
                 text: code,
                 source: "验证码一键提取".into(),
                 timestamp_label: "刚刚".into(),
@@ -750,8 +754,9 @@ pub fn simulate_incoming_call(
 ) -> Result<CovalStatusSnapshotDto, String> {
     {
         let mut snap = state.snapshot.lock().map_err(|_| "snap lock".to_string())?;
+        let call_id = format!("call-{}", snap.sms_messages.len() + 100);
         snap.active_call = Some(CallAlertDto {
-            call_id: format!("call-{}", snap.sms_messages.len() + 100),
+            call_id,
             phone_number,
             contact_name,
             state: "ringing".into(),
