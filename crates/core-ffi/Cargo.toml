@@ -1,0 +1,16 @@
+[package]
+name = "coval-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+coval-proto = { path = "../core-proto" }
+coval-crypto = { path = "../core-crypto" }
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+hex.workspace = true

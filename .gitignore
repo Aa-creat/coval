@@ -1,0 +1,38 @@
+# Rust
+/target/
+**/target/
+Cargo.lock
+
+# Node / Web / Tauri
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+.vite/
+**/.vite/
+apps/windows/src-tauri/gen/
+
+# Android / Gradle
+.gradle/
+**/.gradle/
+build/
+**/build/
+apps/android/.idea/
+apps/android/local.properties
+*.apk
+*.ap_
+*.aab
+*.dex
+*.keystore
+*.jks
+
+# Environment & Secrets
+.env
+.env.*
+
+# OS & Editor junk
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~

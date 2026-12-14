@@ -1,0 +1,22 @@
+[package]
+name = "coval-crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fips203 = { version = "0.5.0", default-features = false, features = ["ml-kem-768", "default-rng"] }
+fips204 = { version = "0.5.0", default-features = false, features = ["ml-dsa-65", "default-rng"] }
+ed25519-dalek = { version = "2.2.0", features = ["rand_core", "zeroize"] }
+x25519-dalek = { version = "2.0.1", features = ["static_secrets"] }
+chacha20poly1305 = "0.10.1"
+sha3 = "0.10.8"
+hkdf = "0.12.4"
+rand = "0.8"
+rand_core = "0.6"
+base64.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true

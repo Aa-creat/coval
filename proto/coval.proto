@@ -1,0 +1,199 @@
+syntax = "proto3";
+
+package coval.v1;
+
+enum CapabilityTier {
+  TIER_UNSPECIFIED = 0;
+  TIER_1_UNPRIVILEGED = 1;
+  TIER_2_PRIVILEGED_AGENT = 2;
+}
+
+enum ScreenCaptureMode {
+  SCREEN_NONE = 0;
+  SCREEN_MEDIA_PROJECTION = 1;
+  SCREEN_SHELL_VIRTUAL_DISPLAY = 2;
+}
+
+enum InputInjectMode {
+  INPUT_NONE = 0;
+  INPUT_A11Y_IME = 1;
+  INPUT_SHELL_INJECT = 2;
+}
+
+enum WidgetsMode {
+  WIDGETS_BUILT_IN_CARDS = 0;
+  WIDGETS_HOST_STREAMING = 1;
+}
+
+enum TetheringMode {
+  TETHERING_SETTINGS_SHORTCUT = 0;
+  TETHERING_SHELL_DIRECT = 1;
+}
+
+message CapabilityManifest {
+  CapabilityTier tier = 1;
+  bool vfs = 2;
+  bool share_hub = 3;
+  bool clipboard_write = 4;
+  bool clipboard_bg_read = 5;
+  bool notifications = 6;
+  ScreenCaptureMode screen_mode = 7;
+  InputInjectMode input_mode = 8;
+  bool webcam = 9;
+  bool sms_calls = 10;
+  WidgetsMode widgets_mode = 11;
+  TetheringMode tethering_mode = 12;
+  string device_name = 13;
+  string os_name = 14;
+  string app_version = 15;
+}
+
+message CapabilityDelta {
+  CapabilityManifest manifest = 1;
+  string reason = 2;
+}
+
+message AuthChallenge {
+  bytes nonce = 1;
+  bytes hybrid_ed25519_pk = 2;
+  bytes hybrid_mldsa65_pk = 3;
+  string device_name = 4;
+  string os_name = 5;
+}
+
+message AuthResponse {
+  bytes nonce = 1;
+  bytes hybrid_ed25519_pk = 2;
+  bytes hybrid_mldsa65_pk = 3;
+  bytes ed25519_sig = 4;
+  bytes mldsa65_sig = 5;
+  string device_name = 6;
+  string os_name = 7;
+  CapabilityManifest manifest = 8;
+}
+
+message PairingOffer {
+  bytes initiator_nonce = 1;
+  bytes initiator_ed25519_pk = 2;
+  bytes initiator_mldsa65_pk = 3;
+  bytes x25519_ephemeral_pk = 4;
+  bytes mlkem768_encaps_key = 5;
+  string device_name = 6;
+}
+
+message PairingAnswer {
+  bytes responder_nonce = 1;
+  bytes responder_ed25519_pk = 2;
+  bytes responder_mldsa65_pk = 3;
+  bytes x25519_ephemeral_pk = 4;
+  bytes mlkem768_ciphertext = 5;
+  string device_name = 6;
+}
+
+message PairingConfirm {
+  bool accepted = 1;
+  string sas_tag = 2;
+  bytes ed25519_sig = 3;
+  bytes mldsa65_sig = 4;
+}
+
+message ShareHubItem {
+  string id = 1;
+  string kind = 2;
+  string name = 3;
+  string mime_type = 4;
+  uint64 size_bytes = 5;
+  bytes sha256 = 6;
+  string text_preview = 7;
+  int64 created_at_ms = 8;
+}
+
+message ShareHubSync {
+  repeated ShareHubItem items = 1;
+  bool replace_all = 2;
+}
+
+message FileTransferOffer {
+  string transfer_id = 1;
+  string relative_path = 2;
+  uint64 size_bytes = 3;
+  bytes sha256 = 4;
+  uint32 chunk_size = 5;
+  bool is_share_hub = 6;
+}
+
+message FileTransferChunk {
+  string transfer_id = 1;
+  uint64 offset = 2;
+  bytes data = 3;
+  bool is_last = 4;
+}
+
+message FileTransferAck {
+  string transfer_id = 1;
+  bool accepted = 2;
+  bytes verified_sha256 = 3;
+  string error_message = 4;
+}
+
+message ClipboardSync {
+  string item_id = 1;
+  string mime_type = 2;
+  string text = 3;
+  bytes binary_data = 4;
+  bytes content_sha256 = 5;
+  string source_trigger = 6;
+  int64 timestamp_ms = 7;
+}
+
+message NotificationActionDef {
+  string action_id = 1;
+  string label = 2;
+  bool supports_inline_reply = 3;
+}
+
+message NotificationEvent {
+  string key = 1;
+  string package_name = 2;
+  string app_name = 3;
+  string title = 4;
+  string body = 5;
+  int64 timestamp_ms = 6;
+  bool removed = 7;
+  repeated NotificationActionDef actions = 8;
+}
+
+message NotificationActionCommand {
+  string key = 1;
+  string action_id = 2;
+  string reply_text = 3;
+  bool dismiss = 4;
+}
+
+message Heartbeat {
+  uint64 nonce = 1;
+  int64 sent_at_ms = 2;
+  bool is_pong = 3;
+}
+
+message Envelope {
+  uint32 protocol_version = 1;
+  uint64 seq = 2;
+  oneof payload {
+    CapabilityManifest capability_manifest = 10;
+    CapabilityDelta capability_delta = 11;
+    AuthChallenge auth_challenge = 12;
+    AuthResponse auth_response = 13;
+    PairingOffer pairing_offer = 14;
+    PairingAnswer pairing_answer = 15;
+    PairingConfirm pairing_confirm = 16;
+    ShareHubSync share_hub_sync = 20;
+    FileTransferOffer file_transfer_offer = 21;
+    FileTransferChunk file_transfer_chunk = 22;
+    FileTransferAck file_transfer_ack = 23;
+    ClipboardSync clipboard_sync = 24;
+    NotificationEvent notification_event = 25;
+    NotificationActionCommand notification_action_command = 26;
+    Heartbeat heartbeat = 27;
+  }
+}
