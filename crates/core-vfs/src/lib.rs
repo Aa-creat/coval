@@ -4,7 +4,7 @@ pub mod mount;
 pub mod path;
 pub mod webdav;
 
-pub use backend::{ConflictPolicy, LocalRootVfs, DEFAULT_CHUNK_BYTES};
+pub use backend::{ConflictPolicy, LocalRootVfs, VfsBackend, DEFAULT_CHUNK_BYTES};
 pub use cache::{CacheStats, ReadAheadCache, VfsMetadataCache, DEFAULT_METADATA_TTL, READ_AHEAD_WINDOW_BYTES};
 pub use mount::{MountBackendKind, MountOrchestrator, MountStatus, WinFspAdapter};
 pub use path::{conflict_rename_path, guess_mime_type, normalize_vfs_path, parent_vfs_path};

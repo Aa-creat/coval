@@ -1,4 +1,7 @@
+pub mod bluetooth;
 pub mod commands;
+pub mod net;
+pub mod vfs_proxy;
 
 use commands::CovalDesktopState;
 use std::sync::Arc;
@@ -14,9 +17,14 @@ pub fn run() {
         CovalDesktopState::bootstrap().expect("failed to initialize Coval desktop PQC state"),
     );
 
+    let state_for_setup = Arc::clone(&state);
     tauri::Builder::default()
         .manage(state)
-        .setup(|app| {
+        .setup(move |app| {
+            let state_bg = Arc::clone(&state_for_setup);
+            tauri::async_runtime::spawn(async move {
+                let _ = commands::start_lan_service_inner(&state_bg).await;
+            });
             let show_item = MenuItem::with_id(app, "show", "打开 Coval", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
@@ -51,6 +59,10 @@ pub fn run() {
             commands::get_identity,
             commands::get_status,
             commands::start_lan_service,
+            commands::connect_peer,
+            commands::approve_pairing,
+            commands::reject_pairing,
+            commands::pick_and_send_file,
             commands::list_peers,
             commands::list_trusted_devices,
             commands::send_clipboard,

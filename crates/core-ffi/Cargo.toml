@@ -10,7 +10,13 @@ crate-type = ["rlib", "cdylib"]
 [dependencies]
 coval-proto = { path = "../core-proto" }
 coval-crypto = { path = "../core-crypto" }
+coval-transport = { path = "../core-transport" }
+coval-vfs = { path = "../core-vfs" }
+tokio.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 hex.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"

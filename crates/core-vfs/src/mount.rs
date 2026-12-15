@@ -1,4 +1,4 @@
-use crate::backend::LocalRootVfs;
+use crate::backend::VfsBackend;
 use crate::webdav::LoopbackWebDavServer;
 use crate::VfsError;
 use rand::rngs::OsRng;
@@ -72,14 +72,14 @@ impl WinFspAdapter {
 /// 1) WinFsp (`P:\`) priority when installed and requested;
 /// 2) Automatic zero-driver fallback to authenticated loopback WebDAV + in-app explorer.
 pub struct MountOrchestrator {
-    vfs: Arc<LocalRootVfs>,
+    vfs: Arc<dyn VfsBackend>,
     winfsp: WinFspAdapter,
     webdav: Option<LoopbackWebDavServer>,
     status: MountStatus,
 }
 
 impl MountOrchestrator {
-    pub fn new(vfs: Arc<LocalRootVfs>) -> Self {
+    pub fn new(vfs: Arc<dyn VfsBackend>) -> Self {
         let winfsp = WinFspAdapter::default();
         let detected = winfsp.is_runtime_installed();
         Self {

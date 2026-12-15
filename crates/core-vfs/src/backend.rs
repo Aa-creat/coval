@@ -16,6 +16,72 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_CHUNK_BYTES: usize = 64 * 1024;
 
+pub trait VfsBackend: Send + Sync {
+    fn list_dir(&self, vfs_path: &str) -> Result<Vec<VfsEntry>, VfsError>;
+    fn stat(&self, vfs_path: &str) -> Result<VfsEntry, VfsError>;
+    fn read_chunk(&self, vfs_path: &str, offset: u64, length: u32) -> Result<(Vec<u8>, bool), VfsError>;
+    fn read_all(&self, vfs_path: &str) -> Result<Vec<u8>, VfsError>;
+    fn write_chunk(
+        &self,
+        vfs_path: &str,
+        offset: u64,
+        data: &[u8],
+        truncate_after: bool,
+        expected_etag: Option<&str>,
+        policy: ConflictPolicy,
+    ) -> Result<(VfsEntry, String), VfsError>;
+    fn create_dir(&self, vfs_path: &str) -> Result<VfsEntry, VfsError>;
+    fn rename(&self, from_path: &str, to_path: &str) -> Result<VfsEntry, VfsError>;
+    fn delete(&self, vfs_path: &str, recursive: bool) -> Result<(), VfsError>;
+    fn cache_stats(&self) -> CacheStats;
+}
+
+impl VfsBackend for LocalRootVfs {
+    fn list_dir(&self, vfs_path: &str) -> Result<Vec<VfsEntry>, VfsError> {
+        LocalRootVfs::list_dir(self, vfs_path)
+    }
+
+    fn stat(&self, vfs_path: &str) -> Result<VfsEntry, VfsError> {
+        LocalRootVfs::stat(self, vfs_path)
+    }
+
+    fn read_chunk(&self, vfs_path: &str, offset: u64, length: u32) -> Result<(Vec<u8>, bool), VfsError> {
+        LocalRootVfs::read_chunk(self, vfs_path, offset, length)
+    }
+
+    fn read_all(&self, vfs_path: &str) -> Result<Vec<u8>, VfsError> {
+        LocalRootVfs::read_all(self, vfs_path)
+    }
+
+    fn write_chunk(
+        &self,
+        vfs_path: &str,
+        offset: u64,
+        data: &[u8],
+        truncate_after: bool,
+        expected_etag: Option<&str>,
+        policy: ConflictPolicy,
+    ) -> Result<(VfsEntry, String), VfsError> {
+        LocalRootVfs::write_chunk(self, vfs_path, offset, data, truncate_after, expected_etag, policy)
+    }
+
+    fn create_dir(&self, vfs_path: &str) -> Result<VfsEntry, VfsError> {
+        LocalRootVfs::create_dir(self, vfs_path)
+    }
+
+    fn rename(&self, from_path: &str, to_path: &str) -> Result<VfsEntry, VfsError> {
+        LocalRootVfs::rename(self, from_path, to_path)
+    }
+
+    fn delete(&self, vfs_path: &str, recursive: bool) -> Result<(), VfsError> {
+        LocalRootVfs::delete(self, vfs_path, recursive)
+    }
+
+    fn cache_stats(&self) -> CacheStats {
+        LocalRootVfs::cache_stats(self)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConflictPolicy {
     Fail,

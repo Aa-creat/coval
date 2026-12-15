@@ -1,4 +1,4 @@
-use crate::backend::{ConflictPolicy, LocalRootVfs};
+use crate::backend::{ConflictPolicy, VfsBackend};
 use crate::path::normalize_vfs_path;
 use crate::VfsError;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
@@ -24,7 +24,7 @@ pub struct LoopbackWebDavServer {
 
 impl LoopbackWebDavServer {
     pub async fn start(
-        vfs: Arc<LocalRootVfs>,
+        vfs: Arc<dyn VfsBackend>,
         auth_token: Option<String>,
     ) -> Result<Self, VfsError> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -93,7 +93,7 @@ struct ParsedRequest {
 
 async fn handle_connection(
     mut stream: TcpStream,
-    vfs: Arc<LocalRootVfs>,
+    vfs: Arc<dyn VfsBackend>,
     expected_token: Option<&str>,
 ) -> std::io::Result<()> {
     let Some(req) = read_http_request(&mut stream).await? else {

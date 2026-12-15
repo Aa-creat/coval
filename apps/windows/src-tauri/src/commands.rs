@@ -1,9 +1,20 @@
-use coval_crypto::{HybridIdentity, QrPairingPayload, TrustedDevice, TrustedDeviceStore};
+use crate::bluetooth::{BluetoothManager, BtFrame, BtIncomingEvent};
+use crate::net::local_ipv4_addresses;
+use crate::vfs_proxy::SwitchableVfs;
+use coval_crypto::{
+    DeviceFingerprint, HybridIdentity, QrPairingPayload, TrustedDevice, TrustedDeviceStore,
+};
 use coval_proto::{CapabilityManifest, VfsEntry};
-use coval_transport::{CovalNode, CovalNodeConfig, DiscoveredPeer, LanDiscovery};
-use coval_vfs::{CacheStats, ConflictPolicy, LocalRootVfs, MountOrchestrator, MountStatus};
+use coval_transport::{
+    AdvertiseConfig, AuthenticatedPeer, CovalEvent, CovalNode, CovalNodeConfig, DiscoveredPeer,
+    LanDiscovery, PeerHandle,
+};
+use coval_vfs::{
+    CacheStats, ConflictPolicy, LocalRootVfs, MountOrchestrator, MountStatus, VfsBackend,
+};
 use serde::{Deserialize, Serialize};
-use std::net::SocketAddr;
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use tauri::State;
@@ -17,6 +28,7 @@ pub struct IdentityInfoDto {
     pub os_name: String,
     pub pqc_suite: String,
     pub qr_uri: String,
+    pub qr_svg: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -156,11 +168,24 @@ pub struct CallAlertDto {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PendingPairingDto {
+    pub fingerprint: String,
+    pub device_name: String,
+    pub os_name: String,
+    pub sas_code: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CovalStatusSnapshotDto {
     pub runtime_mode: String,
     pub connected: bool,
+    pub transport_mode: String,
+    pub bluetooth_connected: bool,
+    pub local_ips: Vec<String>,
     pub lan_listening_port: u16,
     pub active_peer_name: Option<String>,
+    pub pending_pairing: Option<PendingPairingDto>,
     pub capabilities: CapabilityManifestDto,
     pub peers: Vec<DiscoveredPeer>,
     pub trusted_devices: Vec<TrustedDeviceDto>,
@@ -183,35 +208,62 @@ pub struct CovalDesktopState {
     pub trust_store: Arc<RwLock<TrustedDeviceStore>>,
     pub node: Mutex<Option<Arc<CovalNode>>>,
     pub discovery: Mutex<Option<LanDiscovery>>,
-    pub vfs: Arc<LocalRootVfs>,
+    pub bluetooth: Mutex<Option<Arc<BluetoothManager>>>,
+    pub bt_peers: Mutex<Vec<DiscoveredPeer>>,
+    pub pending_peers: Mutex<HashMap<String, AuthenticatedPeer>>,
+    pub vfs: Arc<SwitchableVfs>,
     pub mount: tokio::sync::Mutex<MountOrchestrator>,
     pub snapshot: Mutex<CovalStatusSnapshotDto>,
     pub data_dir: PathBuf,
+    pub download_dir: PathBuf,
+    pub last_clipboard_from_peer: Mutex<Option<String>>,
 }
 
 impl CovalDesktopState {
     pub fn bootstrap() -> Result<Self, String> {
-        let data_dir = std::env::temp_dir().join("coval-desktop");
+        let data_dir = dirs::data_local_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("coval");
         std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
-        let identity = Arc::new(HybridIdentity::generate().map_err(|e| e.to_string())?);
+        let download_dir = dirs::download_dir()
+            .unwrap_or_else(|| data_dir.join("downloads"))
+            .join("Coval");
+        std::fs::create_dir_all(&download_dir).map_err(|e| e.to_string())?;
+
+        let identity = Arc::new(
+            HybridIdentity::load_or_generate(data_dir.join("identity.json"))
+                .map_err(|e| e.to_string())?,
+        );
         let trust_store = Arc::new(RwLock::new(
             TrustedDeviceStore::load_or_create(data_dir.join("trust.json"))
                 .map_err(|e| e.to_string())?,
         ));
 
         let vfs_root = data_dir.join("phone-vfs");
-        let vfs = Arc::new(LocalRootVfs::new(&vfs_root).map_err(|e| e.to_string())?);
-        seed_default_vfs_layout(&vfs);
-        let mount_orch = MountOrchestrator::new(Arc::clone(&vfs));
+        let local_vfs = Arc::new(LocalRootVfs::new(&vfs_root).map_err(|e| e.to_string())?);
+        seed_default_vfs_layout(&local_vfs);
+        let rt_handle = tokio::runtime::Handle::try_current()
+            .unwrap_or_else(|_| tauri::async_runtime::handle().inner().clone());
+        let vfs = Arc::new(SwitchableVfs::new(local_vfs, rt_handle));
+        let mount_orch = MountOrchestrator::new(vfs.clone() as Arc<dyn VfsBackend>);
         let initial_mount = mount_orch.status();
         let initial_cache_stats = vfs.cache_stats();
+
+        let local_ips: Vec<String> = local_ipv4_addresses()
+            .into_iter()
+            .map(|ip| ip.to_string())
+            .collect();
 
         let manifest = CapabilityManifest::tier1_default("Windows PC", "Windows 11");
         let snapshot = CovalStatusSnapshotDto {
             runtime_mode: "tauri".into(),
             connected: false,
+            transport_mode: "offline".into(),
+            bluetooth_connected: false,
+            local_ips,
             lan_listening_port: 47890,
             active_peer_name: None,
+            pending_pairing: None,
             capabilities: manifest_to_dto(&manifest),
             peers: Vec::new(),
             trusted_devices: Vec::new(),
@@ -234,10 +286,15 @@ impl CovalDesktopState {
             trust_store,
             node: Mutex::new(None),
             discovery: Mutex::new(None),
+            bluetooth: Mutex::new(None),
+            bt_peers: Mutex::new(Vec::new()),
+            pending_peers: Mutex::new(HashMap::new()),
             vfs,
             mount: tokio::sync::Mutex::new(mount_orch),
             snapshot: Mutex::new(snapshot),
             data_dir,
+            download_dir,
+            last_clipboard_from_peer: Mutex::new(None),
         })
     }
 }
@@ -324,9 +381,28 @@ fn manifest_to_dto(m: &CapabilityManifest) -> CapabilityManifestDto {
 #[tauri::command]
 pub fn get_identity(state: State<'_, Arc<CovalDesktopState>>) -> Result<IdentityInfoDto, String> {
     let fp = state.identity.fingerprint();
-    let qr = QrPairingPayload::new(fp, "0.0.0.0", 47890, "Windows Workstation")
+    let ips = local_ipv4_addresses();
+    let primary_ip = ips
+        .first()
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let port = state
+        .snapshot
+        .lock()
+        .map(|s| s.lan_listening_port)
+        .unwrap_or(47890);
+    let qr = QrPairingPayload::new(fp, &primary_ip, port, "Windows Workstation")
         .to_uri()
         .map_err(|e| e.to_string())?;
+    let qr_svg = qrcode::QrCode::new(qr.as_bytes())
+        .map(|code| {
+            code.render::<qrcode::render::svg::Color>()
+                .min_dimensions(180, 180)
+                .dark_color(qrcode::render::svg::Color("#0f172a"))
+                .light_color(qrcode::render::svg::Color("#ffffff"))
+                .build()
+        })
+        .unwrap_or_default();
     Ok(IdentityInfoDto {
         fingerprint_hex: fp.to_hex(),
         short_id: fp.short_id(),
@@ -334,18 +410,41 @@ pub fn get_identity(state: State<'_, Arc<CovalDesktopState>>) -> Result<Identity
         os_name: std::env::consts::OS.into(),
         pqc_suite: "X25519MLKEM768 + ML-DSA-65 / Ed25519".into(),
         qr_uri: qr,
+        qr_svg,
     })
 }
 
 #[tauri::command]
 pub fn get_status(state: State<'_, Arc<CovalDesktopState>>) -> Result<CovalStatusSnapshotDto, String> {
+    get_status_inner(&state)
+}
+
+pub fn get_status_inner(state: &Arc<CovalDesktopState>) -> Result<CovalStatusSnapshotDto, String> {
+    let bt_connected = state
+        .bluetooth
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|b| b.is_connected()))
+        .unwrap_or(false);
     let mut snap = state
         .snapshot
         .lock()
         .map_err(|_| "snapshot lock poisoned".to_string())?
         .clone();
-    snap.trusted_devices = list_trusted_devices_inner(&state)?;
-    snap.peers = list_peers_inner(&state);
+    snap.trusted_devices = list_trusted_devices_inner(state)?;
+    snap.peers = list_peers_inner(state);
+    snap.local_ips = local_ipv4_addresses()
+        .into_iter()
+        .map(|ip| ip.to_string())
+        .collect();
+    snap.bluetooth_connected = bt_connected;
+    snap.transport_mode = if snap.connected {
+        "quic".into()
+    } else if bt_connected {
+        "bluetooth".into()
+    } else {
+        "offline".into()
+    };
     snap.vfs_cache_stats = state.vfs.cache_stats();
     Ok(snap)
 }
@@ -354,43 +453,430 @@ pub fn get_status(state: State<'_, Arc<CovalDesktopState>>) -> Result<CovalStatu
 pub async fn start_lan_service(
     state: State<'_, Arc<CovalDesktopState>>,
 ) -> Result<CovalStatusSnapshotDto, String> {
-    let bind_addr: SocketAddr =
-        "0.0.0.0:0".parse().map_err(|e: std::net::AddrParseError| e.to_string())?;
-    let node = CovalNode::start(
-        CovalNodeConfig {
-            bind_addr,
-            device_name: "Windows Workstation".into(),
-            os_name: "Windows 11".into(),
-            download_dir: state.data_dir.join("downloads"),
-            allow_pairing_tofu: true,
-        },
+    start_lan_service_inner(&state).await
+}
+
+pub async fn start_lan_service_inner(
+    state: &Arc<CovalDesktopState>,
+) -> Result<CovalStatusSnapshotDto, String> {
+    if state.node.lock().map(|g| g.is_some()).unwrap_or(false) {
+        return get_status_inner(state);
+    }
+
+    let cfg = CovalNodeConfig {
+        bind_addr: "0.0.0.0:47890"
+            .parse()
+            .map_err(|e: std::net::AddrParseError| e.to_string())?,
+        device_name: "Windows Workstation".into(),
+        os_name: "Windows 11".into(),
+        download_dir: state.download_dir.clone(),
+        allow_pairing_tofu: true,
+    };
+    let node = match CovalNode::start(
+        cfg.clone(),
         Arc::clone(&state.identity),
         Arc::clone(&state.trust_store),
-    )
-    .map_err(|e| e.to_string())?;
+    ) {
+        Ok(n) => n,
+        Err(_) => {
+            let fallback_cfg = CovalNodeConfig {
+                bind_addr: "0.0.0.0:0"
+                    .parse()
+                    .map_err(|e: std::net::AddrParseError| e.to_string())?,
+                ..cfg
+            };
+            CovalNode::start(
+                fallback_cfg,
+                Arc::clone(&state.identity),
+                Arc::clone(&state.trust_store),
+            )
+            .map_err(|e| e.to_string())?
+        }
+    };
     let port = node.local_addr().map_err(|e| e.to_string())?.port();
 
-    let disc = LanDiscovery::new().map_err(|e| e.to_string())?;
-    let short_fp = state.identity.fingerprint().to_hex();
-    let _ = disc.start_browsing(short_fp.chars().take(16).collect());
+    let local_ips = local_ipv4_addresses();
+    let short_fp: String = state.identity.fingerprint().to_hex().chars().take(16).collect();
+    let mut disc = LanDiscovery::new().map_err(|e| e.to_string())?;
+    if !local_ips.is_empty() {
+        let instance_name = format!("coval-win-{}", state.identity.fingerprint().short_id());
+        let _ = disc.advertise(AdvertiseConfig {
+            instance_name: &instance_name,
+            device_name: "Windows Workstation",
+            os_name: "Windows 11",
+            fingerprint_hex: &short_fp,
+            tier: 1,
+            port,
+            local_ips: &local_ips,
+        });
+    }
+    let _ = disc.start_browsing(short_fp.clone());
 
-    *state.node.lock().map_err(|_| "node lock".to_string())? = Some(node);
+    // Start Bluetooth RFCOMM discovery + fallback channel
+    let (bt_tx, mut bt_rx) = tokio::sync::mpsc::unbounded_channel::<BtIncomingEvent>();
+    let bt_mgr = Arc::new(BluetoothManager::start(
+        BtFrame::Beacon {
+            device_name: "Windows Workstation".into(),
+            os_name: "Windows 11".into(),
+            fingerprint: state.identity.fingerprint().to_hex(),
+            ips: local_ips.iter().map(|ip| ip.to_string()).collect(),
+            quic_port: port,
+        },
+        bt_tx,
+    ));
+
+    *state.node.lock().map_err(|_| "node lock".to_string())? = Some(Arc::clone(&node));
     *state.discovery.lock().map_err(|_| "disc lock".to_string())? = Some(disc);
+    *state.bluetooth.lock().map_err(|_| "bt lock".to_string())? = Some(bt_mgr);
 
     {
         let mut snap = state.snapshot.lock().map_err(|_| "snap lock".to_string())?;
         snap.lan_listening_port = port;
+        snap.local_ips = local_ips.iter().map(|ip| ip.to_string()).collect();
     }
-    get_status(state)
+
+    // Spawn CovalEvent consumer
+    let mut rx = node.subscribe();
+    let state_ev = Arc::clone(state);
+    let node_ev = Arc::clone(&node);
+    tauri::async_runtime::spawn(async move {
+        while let Ok(ev) = rx.recv().await {
+            match ev {
+                CovalEvent::PairingConfirmationRequired(peer) => {
+                    let fp_hex = peer.fingerprint.to_hex();
+                    if let Ok(mut pending) = state_ev.pending_peers.lock() {
+                        pending.insert(fp_hex.clone(), peer.clone());
+                    }
+                    if let Ok(mut snap) = state_ev.snapshot.lock() {
+                        snap.pending_pairing = Some(PendingPairingDto {
+                            fingerprint: fp_hex,
+                            device_name: peer.manifest.device_name,
+                            os_name: peer.manifest.os_name,
+                            sas_code: peer.sas_code.clone(),
+                        });
+                        snap.sas_code_preview = peer.sas_code;
+                    }
+                }
+                CovalEvent::PeerConnected(peer) => {
+                    if let Some(handle) = node_ev
+                        .connected_peers()
+                        .into_iter()
+                        .find(|p| p.peer.fingerprint == peer.fingerprint)
+                    {
+                        state_ev.vfs.set_active_peer(Some(handle));
+                    }
+                    if let Ok(mut snap) = state_ev.snapshot.lock() {
+                        snap.connected = true;
+                        snap.active_peer_name = Some(peer.manifest.device_name.clone());
+                        snap.sas_code_preview = peer.sas_code;
+                        snap.capabilities = manifest_to_dto(&peer.manifest);
+                    }
+                }
+                CovalEvent::PeerDisconnected(_) => {
+                    state_ev.vfs.set_active_peer(None);
+                    if let Ok(mut snap) = state_ev.snapshot.lock() {
+                        snap.connected = false;
+                        snap.active_peer_name = None;
+                    }
+                }
+                CovalEvent::ClipboardReceived { sync, .. } => {
+                    if let Ok(mut last) = state_ev.last_clipboard_from_peer.lock() {
+                        *last = Some(sync.text.clone());
+                    }
+                    if let Ok(mut cb) = arboard::Clipboard::new() {
+                        let _ = cb.set_text(sync.text.clone());
+                    }
+                    if let Ok(mut snap) = state_ev.snapshot.lock() {
+                        let id = format!("clip-{}", snap.clipboard.len() + 1);
+                        snap.clipboard.insert(
+                            0,
+                            ClipboardEntryDto {
+                                id,
+                                text: sync.text,
+                                source: "Android".into(),
+                                timestamp_label: "刚刚".into(),
+                            },
+                        );
+                    }
+                }
+                CovalEvent::FileReceived { file, .. } => {
+                    if let Ok(mut snap) = state_ev.snapshot.lock() {
+                        let id = format!("tx-{}", snap.transfers.len() + 1);
+                        snap.transfers.insert(
+                            0,
+                            TransferProgressDto {
+                                id,
+                                file_name: file.file_name,
+                                size_bytes: file.size_bytes,
+                                progress_pct: 100,
+                                sha256_short: "verified".into(),
+                                status: "completed".into(),
+                            },
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+
+    // Spawn Bluetooth incoming event consumer
+    let state_bt = Arc::clone(state);
+    tauri::async_runtime::spawn(async move {
+        while let Some(ev) = bt_rx.recv().await {
+            match ev {
+                BtIncomingEvent::PeerBeacon {
+                    device_name,
+                    os_name,
+                    fingerprint,
+                    ips,
+                    quic_port,
+                } => {
+                    let addresses: Vec<IpAddr> =
+                        ips.iter().filter_map(|s| s.parse::<IpAddr>().ok()).collect();
+                    let peer = DiscoveredPeer {
+                        instance_name: format!("bt-{fingerprint}"),
+                        device_name,
+                        os_name,
+                        fingerprint,
+                        tier: 1,
+                        addresses,
+                        port: quic_port,
+                    };
+                    if let Ok(mut list) = state_bt.bt_peers.lock() {
+                        list.retain(|p| p.fingerprint != peer.fingerprint);
+                        list.push(peer);
+                    }
+                }
+                BtIncomingEvent::ClipboardReceived(text) => {
+                    if let Ok(mut last) = state_bt.last_clipboard_from_peer.lock() {
+                        *last = Some(text.clone());
+                    }
+                    if let Ok(mut cb) = arboard::Clipboard::new() {
+                        let _ = cb.set_text(text.clone());
+                    }
+                    if let Ok(mut snap) = state_bt.snapshot.lock() {
+                        let id = format!("clip-bt-{}", snap.clipboard.len() + 1);
+                        snap.clipboard.insert(
+                            0,
+                            ClipboardEntryDto {
+                                id,
+                                text,
+                                source: "Android (蓝牙)".into(),
+                                timestamp_label: "刚刚".into(),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    });
+
+    // Spawn Windows system clipboard watcher
+    let state_cb = Arc::clone(state);
+    std::thread::Builder::new()
+        .name("coval-win-clipboard".into())
+        .spawn(move || {
+            let mut last_seen = arboard::Clipboard::new()
+                .ok()
+                .and_then(|mut c| c.get_text().ok())
+                .unwrap_or_default();
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(800));
+                let paused = state_cb
+                    .snapshot
+                    .lock()
+                    .map(|s| s.clipboard_paused)
+                    .unwrap_or(false);
+                if paused {
+                    continue;
+                }
+                let Ok(mut cb) = arboard::Clipboard::new() else {
+                    continue;
+                };
+                let Ok(current) = cb.get_text() else {
+                    continue;
+                };
+                if current.is_empty() || current == last_seen {
+                    continue;
+                }
+                last_seen = current.clone();
+                let from_peer = state_cb
+                    .last_clipboard_from_peer
+                    .lock()
+                    .ok()
+                    .and_then(|mut g| {
+                        if g.as_deref() == Some(current.as_str()) {
+                            g.take();
+                            Some(())
+                        } else {
+                            None
+                        }
+                    })
+                    .is_some();
+                if from_peer {
+                    continue;
+                }
+                let _ = send_clipboard_text_inner(&state_cb, current);
+            }
+        })
+        .ok();
+
+    get_status_inner(state)
 }
 
 fn list_peers_inner(state: &CovalDesktopState) -> Vec<DiscoveredPeer> {
-    state
+    let mut peers = state
         .discovery
         .lock()
         .ok()
         .and_then(|d| d.as_ref().map(|x| x.snapshot_peers()))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if let Ok(bt) = state.bt_peers.lock() {
+        for bp in bt.iter() {
+            if !peers.iter().any(|p| p.fingerprint == bp.fingerprint) {
+                peers.push(bp.clone());
+            }
+        }
+    }
+    peers
+}
+
+fn active_quic_peer(state: &CovalDesktopState) -> Option<PeerHandle> {
+    state
+        .node
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().and_then(|n| n.connected_peers().into_iter().next()))
+}
+
+fn send_clipboard_text_inner(state: &Arc<CovalDesktopState>, text: String) {
+    if let Some(peer) = active_quic_peer(state) {
+        let txt = text.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = peer.send_clipboard(txt).await;
+        });
+    } else if let Ok(bt) = state.bluetooth.lock() {
+        if let Some(ref mgr) = *bt {
+            mgr.send_clipboard(&text);
+        }
+    }
+    if let Ok(mut snap) = state.snapshot.lock() {
+        let id = format!("clip-{}", snap.clipboard.len() + 1);
+        snap.clipboard.insert(
+            0,
+            ClipboardEntryDto {
+                id,
+                text,
+                source: "Windows".into(),
+                timestamp_label: "刚刚".into(),
+            },
+        );
+    }
+}
+
+#[tauri::command]
+pub async fn connect_peer(
+    state: State<'_, Arc<CovalDesktopState>>,
+    host: String,
+    port: u16,
+    expected_fingerprint: Option<String>,
+) -> Result<CovalStatusSnapshotDto, String> {
+    let addr: SocketAddr = format!("{}:{}", host.trim(), port)
+        .parse()
+        .map_err(|e| format!("无效地址 {host}:{port}: {e}"))?;
+    let expected_fp = match expected_fingerprint {
+        Some(ref s) if !s.trim().is_empty() => {
+            Some(DeviceFingerprint::from_hex(s).map_err(|e| e.to_string())?)
+        }
+        _ => None,
+    };
+    let node = state
+        .node
+        .lock()
+        .map_err(|_| "node lock".to_string())?
+        .clone()
+        .ok_or("LAN 服务尚未启动")?;
+    let handle = node
+        .connect_with_pin(addr, true, expected_fp)
+        .await
+        .map_err(|e| e.to_string())?;
+    state.vfs.set_active_peer(Some(handle));
+    get_status_inner(&state)
+}
+
+#[tauri::command]
+pub fn approve_pairing(
+    state: State<'_, Arc<CovalDesktopState>>,
+    fingerprint: String,
+) -> Result<CovalStatusSnapshotDto, String> {
+    let peer = state
+        .pending_peers
+        .lock()
+        .map_err(|_| "pending lock".to_string())?
+        .remove(&fingerprint)
+        .ok_or("未找到待确认的配对请求")?;
+    let node = state
+        .node
+        .lock()
+        .map_err(|_| "node lock".to_string())?
+        .clone()
+        .ok_or("LAN 服务尚未启动")?;
+    node.approve_peer(&peer).map_err(|e| e.to_string())?;
+    if let Ok(mut snap) = state.snapshot.lock() {
+        snap.pending_pairing = None;
+    }
+    get_status_inner(&state)
+}
+
+#[tauri::command]
+pub fn reject_pairing(
+    state: State<'_, Arc<CovalDesktopState>>,
+    fingerprint: String,
+) -> Result<CovalStatusSnapshotDto, String> {
+    if let Ok(mut map) = state.pending_peers.lock() {
+        map.remove(&fingerprint);
+    }
+    if let Ok(mut snap) = state.snapshot.lock() {
+        snap.pending_pairing = None;
+    }
+    get_status_inner(&state)
+}
+
+#[tauri::command]
+pub async fn pick_and_send_file(
+    state: State<'_, Arc<CovalDesktopState>>,
+) -> Result<CovalStatusSnapshotDto, String> {
+    let Some(path) = rfd::FileDialog::new().pick_file() else {
+        return get_status_inner(&state);
+    };
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file.bin".into());
+    let bytes = tokio::fs::read(&path).await.map_err(|e| e.to_string())?;
+    let size_bytes = bytes.len() as u64;
+    let peer = active_quic_peer(&state).ok_or("当前未连接手机，无法发送文件")?;
+    let ack = peer
+        .send_file_bytes(&file_name, &bytes)
+        .await
+        .map_err(|e| e.to_string())?;
+    {
+        let mut snap = state.snapshot.lock().map_err(|_| "snap lock".to_string())?;
+        let id = format!("tx-{}", snap.transfers.len() + 1);
+        snap.transfers.insert(
+            0,
+            TransferProgressDto {
+                id,
+                file_name,
+                size_bytes,
+                progress_pct: 100,
+                sha256_short: if ack.accepted { "verified" } else { "rejected" }.into(),
+                status: if ack.accepted { "completed" } else { "failed" }.into(),
+            },
+        );
+    }
+    get_status_inner(&state)
 }
 
 fn list_trusted_devices_inner(state: &CovalDesktopState) -> Result<Vec<TrustedDeviceDto>, String> {
@@ -427,20 +913,8 @@ pub fn send_clipboard(
     state: State<'_, Arc<CovalDesktopState>>,
     text: String,
 ) -> Result<CovalStatusSnapshotDto, String> {
-    {
-        let mut snap = state.snapshot.lock().map_err(|_| "snap lock".to_string())?;
-        let id = format!("clip-{}", snap.clipboard.len() + 1);
-        snap.clipboard.insert(
-            0,
-            ClipboardEntryDto {
-                id,
-                text,
-                source: "Windows".into(),
-                timestamp_label: "刚刚".into(),
-            },
-        );
-    }
-    get_status(state)
+    send_clipboard_text_inner(&state, text);
+    get_status_inner(&state)
 }
 
 #[tauri::command]
@@ -646,11 +1120,23 @@ pub async fn vfs_toggle_mount(
     let next_status = {
         let mut orch = state.mount.lock().await;
         if orch.status().active {
+            #[cfg(windows)]
+            let _ = std::process::Command::new("net")
+                .args(["use", "P:", "/delete", "/y"])
+                .output();
             orch.unmount()
         } else {
-            orch.mount_auto(prefer_winfsp)
+            let st = orch
+                .mount_auto(prefer_winfsp)
                 .await
-                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            #[cfg(windows)]
+            if let Some(ref url) = st.webdav_url {
+                let _ = std::process::Command::new("net")
+                    .args(["use", "P:", url])
+                    .output();
+            }
+            st
         }
     };
     {

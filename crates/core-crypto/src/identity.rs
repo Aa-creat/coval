@@ -228,6 +228,32 @@ impl HybridIdentity {
         })
     }
 
+    /// Loads a persisted `HybridIdentityRecord` from `path` if it exists, or generates
+    /// a fresh identity and atomically writes it to disk.
+    pub fn load_or_generate(path: impl AsRef<std::path::Path>) -> Result<Self, CryptoError> {
+        let path = path.as_ref();
+        if path.exists() {
+            let raw = std::fs::read_to_string(path)
+                .map_err(|e| CryptoError::InvalidKey(format!("failed to read identity: {e}")))?;
+            let record: HybridIdentityRecord = serde_json::from_str(&raw)
+                .map_err(|e| CryptoError::InvalidKey(format!("invalid identity JSON: {e}")))?;
+            return Self::from_record(&record);
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| CryptoError::InvalidKey(format!("failed to create identity dir: {e}")))?;
+        }
+        let id = Self::generate()?;
+        let json = serde_json::to_string_pretty(&id.to_record())
+            .map_err(|e| CryptoError::InvalidKey(format!("failed to serialize identity: {e}")))?;
+        let tmp_path = path.with_extension("json.tmp");
+        std::fs::write(&tmp_path, json)
+            .map_err(|e| CryptoError::InvalidKey(format!("failed to write identity tmp: {e}")))?;
+        std::fs::rename(&tmp_path, path)
+            .map_err(|e| CryptoError::InvalidKey(format!("failed to rename identity: {e}")))?;
+        Ok(id)
+    }
+
     pub fn to_record(&self) -> HybridIdentityRecord {
         HybridIdentityRecord {
             ed25519_sk: self.ed_signing.to_bytes(),

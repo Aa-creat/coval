@@ -1,4 +1,7 @@
-use crate::auth::{perform_mutual_pq_auth, read_envelope, write_envelope, AuthRole, AuthenticatedPeer};
+use crate::auth::{
+    perform_mutual_pq_auth, perform_mutual_pq_auth_with_pin, read_envelope, write_envelope,
+    AuthRole, AuthenticatedPeer,
+};
 use crate::clipboard::ClipboardDedupGuard;
 use crate::tls::{build_client_config, build_server_config};
 use crate::transfer::{receive_file_stream, send_file_bytes_stream, ReceivedFile};
@@ -31,6 +34,8 @@ pub struct CovalNodeConfig {
 #[derive(Clone, Debug)]
 pub enum CovalEvent {
     PeerConnected(AuthenticatedPeer),
+    PairingConfirmationRequired(AuthenticatedPeer),
+    PeerDisconnected(DeviceFingerprint),
     CapabilityUpdated {
         fingerprint: DeviceFingerprint,
         manifest: CapabilityManifest,
@@ -90,6 +95,7 @@ pub struct PeerHandle {
     cap_state: Arc<RwLock<CapabilityState>>,
     seq: Arc<AtomicU64>,
     clipboard_guard: Arc<Mutex<ClipboardDedupGuard>>,
+    pending_vfs: Arc<Mutex<std::collections::HashMap<u64, tokio::sync::oneshot::Sender<VfsResponse>>>>,
 }
 
 impl std::fmt::Debug for PeerHandle {
@@ -198,6 +204,33 @@ impl PeerHandle {
             .send(env)
             .await
             .map_err(|_| TransportError::Protocol("control channel closed".into()))
+    }
+
+    pub async fn request_vfs(&self, mut request: VfsRequest) -> Result<VfsResponse, TransportError> {
+        if request.request_id == 0 {
+            request.request_id = self.next_seq();
+        }
+        let req_id = request.request_id;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if let Ok(mut map) = self.pending_vfs.lock() {
+            map.insert(req_id, tx);
+        }
+        if let Err(e) = self.send_vfs_request(request).await {
+            if let Ok(mut map) = self.pending_vfs.lock() {
+                map.remove(&req_id);
+            }
+            return Err(e);
+        }
+        match tokio::time::timeout(Duration::from_secs(10), rx).await {
+            Ok(Ok(resp)) => Ok(resp),
+            Ok(Err(_)) => Err(TransportError::Protocol("VFS response channel closed".into())),
+            Err(_) => {
+                if let Ok(mut map) = self.pending_vfs.lock() {
+                    map.remove(&req_id);
+                }
+                Err(TransportError::Protocol("VFS request timed out".into()))
+            }
+        }
     }
 
     pub async fn send_vfs_response(&self, response: VfsResponse) -> Result<(), TransportError> {
@@ -379,9 +412,18 @@ impl CovalNode {
         addr: SocketAddr,
         allow_pairing_tofu: bool,
     ) -> Result<PeerHandle, TransportError> {
+        self.connect_with_pin(addr, allow_pairing_tofu, None).await
+    }
+
+    pub async fn connect_with_pin(
+        &self,
+        addr: SocketAddr,
+        allow_pairing_tofu: bool,
+        expected_fp: Option<DeviceFingerprint>,
+    ) -> Result<PeerHandle, TransportError> {
         let conn = self.endpoint.connect(addr, "coval.local")?.await?;
         let (mut send, mut recv) = conn.open_bi().await?;
-        let peer = perform_mutual_pq_auth(
+        let peer = perform_mutual_pq_auth_with_pin(
             &conn,
             &mut send,
             &mut recv,
@@ -392,12 +434,38 @@ impl CovalNode {
                 trust_store: &self.trust_store,
                 allow_pairing_tofu,
             },
+            expected_fp,
         )
         .await?;
 
         let handle = self.spawn_session(conn, send, recv, peer.clone());
+        if !peer.already_trusted {
+            let _ = self
+                .events_tx
+                .send(CovalEvent::PairingConfirmationRequired(peer.clone()));
+        }
         let _ = self.events_tx.send(CovalEvent::PeerConnected(peer));
         Ok(handle)
+    }
+
+    pub fn approve_peer(&self, peer: &AuthenticatedPeer) -> Result<(), TransportError> {
+        let mut store = self
+            .trust_store
+            .write()
+            .map_err(|_| TransportError::AuthFailed("trust store write lock poisoned".into()))?;
+        if !store.is_trusted(&peer.fingerprint) {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            store.pin_device(
+                peer.manifest.device_name.clone(),
+                peer.manifest.os_name.clone(),
+                peer.public_key.clone(),
+                now_ms,
+            )?;
+        }
+        Ok(())
     }
 
     async fn accept_loop(self: Arc<Self>) {
@@ -427,6 +495,11 @@ impl CovalNode {
                 match auth_res {
                     Ok(peer) => {
                         let _handle = node.spawn_session(conn, send, recv, peer.clone());
+                        if !peer.already_trusted {
+                            let _ = node
+                                .events_tx
+                                .send(CovalEvent::PairingConfirmationRequired(peer.clone()));
+                        }
                         let _ = node.events_tx.send(CovalEvent::PeerConnected(peer));
                     }
                     Err(err) => {
@@ -448,6 +521,7 @@ impl CovalNode {
         let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<Envelope>(128);
         let cap_state = Arc::new(RwLock::new(CapabilityState::new(peer.manifest.clone())));
         let clipboard_guard = Arc::new(Mutex::new(ClipboardDedupGuard::new(Duration::from_secs(5))));
+        let pending_vfs = Arc::new(Mutex::new(std::collections::HashMap::new()));
         let handle = PeerHandle {
             peer: peer.clone(),
             conn: conn.clone(),
@@ -455,6 +529,7 @@ impl CovalNode {
             cap_state: Arc::clone(&cap_state),
             seq: Arc::new(AtomicU64::new(10)),
             clipboard_guard: Arc::clone(&clipboard_guard),
+            pending_vfs: Arc::clone(&pending_vfs),
         };
 
         if let Ok(mut list) = self.peers.write() {
@@ -535,10 +610,18 @@ impl CovalNode {
                         });
                     }
                     Some(Payload::VfsResponse(response)) => {
-                        let _ = events_tx.send(CovalEvent::VfsResponseReceived {
-                            from: peer_fp,
-                            response,
-                        });
+                        let waiter = pending_vfs
+                            .lock()
+                            .ok()
+                            .and_then(|mut map| map.remove(&response.request_id));
+                        if let Some(tx) = waiter {
+                            let _ = tx.send(response);
+                        } else {
+                            let _ = events_tx.send(CovalEvent::VfsResponseReceived {
+                                from: peer_fp,
+                                response,
+                            });
+                        }
                     }
                     Some(Payload::SmsSync(sync)) => {
                         let _ = events_tx.send(CovalEvent::SmsReceived {
@@ -580,6 +663,7 @@ impl CovalNode {
                     _ => {}
                 }
             }
+            let _ = events_tx.send(CovalEvent::PeerDisconnected(peer_fp));
         });
 
         // Dedicated data/transfer stream acceptor loop (non-blocking w.r.t. control stream)

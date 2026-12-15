@@ -32,6 +32,9 @@ export function App({ bridge: customBridge }: AppProps) {
   const [hubTitle, setHubTitle] = useState("");
   const [hubText, setHubText] = useState("");
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [manualHost, setManualHost] = useState("");
+  const [manualPort, setManualPort] = useState("47890");
+  const [connectError, setConnectError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -44,6 +47,14 @@ export function App({ bridge: customBridge }: AppProps) {
       active = false;
     };
   }, [bridge]);
+
+  useEffect(() => {
+    if (snapshot?.runtimeMode !== "tauri") return;
+    const timer = window.setInterval(() => {
+      bridge.getSnapshot().then(setSnapshot).catch(() => {});
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [bridge, snapshot?.runtimeMode]);
 
   if (!identity || !snapshot) {
     return <div className="main-area muted">正在初始化 Coval 后量子安全核心…</div>;
@@ -232,6 +243,21 @@ export function App({ bridge: customBridge }: AppProps) {
               <div className="muted">
                 {identity.deviceName} · {identity.osName}
               </div>
+              <div className="muted">
+                本机 IP：{snapshot.localIps?.length ? snapshot.localIps.join(", ") : "检测中"} · 端口{" "}
+                {snapshot.lanListeningPort} ·{" "}
+                {snapshot.transportMode === "quic"
+                  ? "PQ QUIC 已连接"
+                  : snapshot.bluetoothConnected
+                    ? "蓝牙备用在线"
+                    : "未连接"}
+              </div>
+              {identity.qrSvg && (
+                <div
+                  style={{ background: "#fff", padding: 8, borderRadius: 8, width: "fit-content" }}
+                  dangerouslySetInnerHTML={{ __html: identity.qrSvg }}
+                />
+              )}
               <div className="mono">{identity.fingerprintHex}</div>
               <div className="muted">6 位 SAS 校验码（防中间人攻击）：</div>
               <div className="sas-box">{snapshot.sasCodePreview}</div>
@@ -240,15 +266,65 @@ export function App({ bridge: customBridge }: AppProps) {
             </div>
 
             <div className="card">
+              {snapshot.pendingPairing && (
+                <div className="row-item" style={{ marginBottom: 12, border: "1px solid #3b82f6" }}>
+                  <div className="row-between">
+                    <strong>请求配对：{snapshot.pendingPairing.deviceName}</strong>
+                    <span className="pill accent">SAS: {snapshot.pendingPairing.sasCode}</span>
+                  </div>
+                  <div className="muted">请核对手机端显示的 6 位校验码是否一致</div>
+                  <div className="badges" style={{ marginTop: 8 }}>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={async () =>
+                        setSnapshot(await bridge.approvePairing(snapshot.pendingPairing!.fingerprint))
+                      }
+                    >
+                      确认信任
+                    </button>
+                    <button
+                      type="button"
+                      className="btn danger"
+                      onClick={async () =>
+                        setSnapshot(await bridge.rejectPairing(snapshot.pendingPairing!.fingerprint))
+                      }
+                    >
+                      拒绝
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="card-title">
-                <span>局域网发现设备 (_coval._udp.local.)</span>
+                <span>局域网 / 蓝牙发现设备</span>
               </div>
               <div className="row-list">
                 {snapshot.peers.map((p) => (
                   <div key={p.instanceName} className="row-item">
                     <div className="row-between">
                       <strong>{p.deviceName}</strong>
-                      <span className="pill good">Tier {p.tier}</span>
+                      <div className="badges">
+                        <span className="pill good">
+                          {p.instanceName.startsWith("bt-") ? "蓝牙" : "mDNS"} · Tier {p.tier}
+                        </span>
+                        {p.addresses.length > 0 && (
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={async () => {
+                              setConnectError(null);
+                              try {
+                                setSnapshot(await bridge.connectPeer(p.addresses[0], p.port));
+                              } catch (err) {
+                                setConnectError(String(err));
+                              }
+                            }}
+                          >
+                            连接
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <div className="muted">
                       {p.osName} · {p.addresses.join(", ")}:{p.port}
@@ -256,6 +332,43 @@ export function App({ bridge: customBridge }: AppProps) {
                   </div>
                 ))}
               </div>
+
+              <div className="card-title" style={{ marginTop: 12 }}>
+                <span>手动 IP:端口 直连（热点兜底）</span>
+              </div>
+              <form
+                className="badges"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!manualHost.trim()) return;
+                  setConnectError(null);
+                  try {
+                    setSnapshot(
+                      await bridge.connectPeer(manualHost.trim(), Number(manualPort) || 47890),
+                    );
+                  } catch (err) {
+                    setConnectError(String(err));
+                  }
+                }}
+              >
+                <input
+                  className="input"
+                  placeholder="手机 IP（如 192.168.43.1）"
+                  value={manualHost}
+                  onChange={(e) => setManualHost(e.target.value)}
+                />
+                <input
+                  className="input"
+                  style={{ width: 90 }}
+                  placeholder="端口"
+                  value={manualPort}
+                  onChange={(e) => setManualPort(e.target.value)}
+                />
+                <button type="submit" className="btn">
+                  直连
+                </button>
+              </form>
+              {connectError && <div className="muted" style={{ color: "#ef4444" }}>{connectError}</div>}
               <div className="card-title">已信任设备</div>
               <div className="row-list">
                 {snapshot.trustedDevices.map((d) => (
@@ -313,6 +426,13 @@ export function App({ bridge: customBridge }: AppProps) {
                 <div className="row-between">
                   <button type="submit" className="btn primary">
                     放入中转站
+                  </button>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={async () => setSnapshot(await bridge.pickAndSendFile())}
+                  >
+                    选择文件发送到手机
                   </button>
                   <button
                     type="button"

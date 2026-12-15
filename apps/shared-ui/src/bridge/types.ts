@@ -24,6 +24,7 @@ export interface IdentityInfo {
   osName: string;
   pqcSuite: string;
   qrUri: string;
+  qrSvg?: string;
 }
 
 export interface DiscoveredPeer {
@@ -155,11 +156,22 @@ export interface CallAlert {
   timestampLabel: string;
 }
 
+export interface PendingPairing {
+  fingerprint: string;
+  deviceName: string;
+  osName: string;
+  sasCode: string;
+}
+
 export interface CovalStatusSnapshot {
   runtimeMode: "tauri" | "web-demo";
   connected: boolean;
+  transportMode?: "quic" | "bluetooth" | "offline";
+  bluetoothConnected?: boolean;
+  localIps?: string[];
   lanListeningPort: number;
   activePeerName: string | null;
+  pendingPairing?: PendingPairing | null;
   capabilities: CapabilityManifest;
   peers: DiscoveredPeer[];
   trustedDevices: TrustedDevice[];
@@ -180,6 +192,14 @@ export interface CovalStatusSnapshot {
 export interface CovalBridge {
   getIdentity(): Promise<IdentityInfo>;
   getSnapshot(): Promise<CovalStatusSnapshot>;
+  connectPeer(
+    host: string,
+    port: number,
+    expectedFingerprint?: string,
+  ): Promise<CovalStatusSnapshot>;
+  approvePairing(fingerprint: string): Promise<CovalStatusSnapshot>;
+  rejectPairing(fingerprint: string): Promise<CovalStatusSnapshot>;
+  pickAndSendFile(): Promise<CovalStatusSnapshot>;
   sendClipboard(text: string): Promise<CovalStatusSnapshot>;
   toggleClipboardPaused(): Promise<CovalStatusSnapshot>;
   toggleScreenshotAutoSync(): Promise<CovalStatusSnapshot>;

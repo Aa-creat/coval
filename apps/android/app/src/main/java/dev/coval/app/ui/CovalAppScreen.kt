@@ -50,6 +50,7 @@ import dev.coval.app.comms.SmsInboxItem
 import dev.coval.app.doctor.DoctorReport
 import dev.coval.app.model.CapabilityManifest
 import dev.coval.app.service.DiscoveredDesktopPeer
+import dev.coval.app.service.PendingPairingRequest
 import dev.coval.app.sync.DetectedOtp
 import dev.coval.app.sync.ShareHubEntry
 
@@ -57,6 +58,17 @@ import dev.coval.app.sync.ShareHubEntry
 fun CovalAppScreen(
     serviceRunning: Boolean,
     discoveredPeers: List<DiscoveredDesktopPeer>,
+    localIps: List<String> = emptyList(),
+    localPort: Int = 47890,
+    bluetoothConnected: Boolean = false,
+    connectedPeerName: String? = null,
+    pendingPairing: PendingPairingRequest? = null,
+    connectionError: String? = null,
+    onScanQrCode: () -> Unit = {},
+    onConnectPeer: (String, Int) -> Unit = { _, _ -> },
+    onApprovePairing: (String) -> Unit = {},
+    onRejectPairing: (String) -> Unit = {},
+    onPickAndSendFile: () -> Unit = {},
     shareHubItems: List<ShareHubEntry>,
     doctorReport: DoctorReport,
     manifest: CapabilityManifest,
@@ -168,11 +180,22 @@ fun CovalAppScreen(
                 0 -> ConnectionTab(
                     serviceRunning = serviceRunning,
                     peers = discoveredPeers,
+                    localIps = localIps,
+                    localPort = localPort,
+                    bluetoothConnected = bluetoothConnected,
+                    connectedPeerName = connectedPeerName,
+                    pendingPairing = pendingPairing,
+                    connectionError = connectionError,
                     screenshotAutoSync = screenshotAutoSync,
                     autoSyncedScreenshots = autoSyncedScreenshots,
                     onToggleService = onToggleService,
                     onToggleScreenshotAutoSync = onToggleScreenshotAutoSync,
                     onPushClipboardNow = onPushClipboardNow,
+                    onScanQrCode = onScanQrCode,
+                    onConnectPeer = onConnectPeer,
+                    onApprovePairing = onApprovePairing,
+                    onRejectPairing = onRejectPairing,
+                    onPickAndSendFile = onPickAndSendFile,
                 )
                 1 -> ShareHubTab(
                     items = shareHubItems,
@@ -204,12 +227,26 @@ fun CovalAppScreen(
 private fun ConnectionTab(
     serviceRunning: Boolean,
     peers: List<DiscoveredDesktopPeer>,
+    localIps: List<String>,
+    localPort: Int,
+    bluetoothConnected: Boolean,
+    connectedPeerName: String?,
+    pendingPairing: PendingPairingRequest?,
+    connectionError: String?,
     screenshotAutoSync: Boolean,
     autoSyncedScreenshots: Int,
     onToggleService: () -> Unit,
     onToggleScreenshotAutoSync: (Boolean) -> Unit,
     onPushClipboardNow: () -> Unit,
+    onScanQrCode: () -> Unit,
+    onConnectPeer: (String, Int) -> Unit,
+    onApprovePairing: (String) -> Unit,
+    onRejectPairing: (String) -> Unit,
+    onPickAndSendFile: () -> Unit,
 ) {
+    var manualHost by remember { mutableStateOf("") }
+    var manualPort by remember { mutableStateOf("47890") }
+
     LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
@@ -274,21 +311,124 @@ private fun ConnectionTab(
         }
 
         item {
-            Text("局域网发现的 Windows 电脑 (${peers.size})", fontWeight = FontWeight.SemiBold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(onClick = onScanQrCode, modifier = Modifier.weight(1f)) {
+                    Text("扫码配对电脑")
+                }
+                OutlinedButton(onClick = onPickAndSendFile, modifier = Modifier.weight(1f)) {
+                    Text("发文件到电脑")
+                }
+            }
+        }
+
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val transportLabel = when {
+                        connectedPeerName != null -> "PQ QUIC 已连接：$connectedPeerName"
+                        bluetoothConnected -> "蓝牙备用通道在线"
+                        else -> "未连接电脑"
+                    }
+                    Text(transportLabel, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "本机 IP: ${if (localIps.isEmpty()) "未获取" else localIps.joinToString(", ")} · 端口 $localPort",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (!connectionError.isNullOrBlank()) {
+                        Text(connectionError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+
+        if (pendingPairing != null) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("请求配对：${pendingPairing.deviceName}", fontWeight = FontWeight.Bold)
+                        Text("6 位 SAS 安全校验码：${pendingPairing.sasCode}", style = MaterialTheme.typography.titleMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { onApprovePairing(pendingPairing.fingerprint) }) {
+                                Text("确认信任")
+                            }
+                            OutlinedButton(onClick = { onRejectPairing(pendingPairing.fingerprint) }) {
+                                Text("拒绝")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Text("局域网 / 蓝牙发现的 Windows 电脑 (${peers.size})", fontWeight = FontWeight.SemiBold)
         }
         if (peers.isEmpty()) {
             item {
                 Text(
-                    "正在监听 _coval._udp.local. … 请确保电脑端 Coval 在同一 Wi-Fi 下运行。",
+                    "正在监听 _coval._udp.local. 与蓝牙 RFCOMM… 若使用手机热点，可直接扫码或下方手动输入电脑 IP。",
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
         } else {
             items(peers) { peer ->
                 Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text(peer.serviceName, fontWeight = FontWeight.Medium)
-                        Text("${peer.host ?: "解析中"}:${peer.port}")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("${peer.serviceName} (${peer.source})", fontWeight = FontWeight.Medium)
+                            Text("${peer.host ?: "解析中"}:${peer.port}", style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (!peer.host.isNullOrBlank()) {
+                            Button(onClick = { onConnectPeer(peer.host, peer.port) }) {
+                                Text("连接")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("手动 IP:端口 直连（热点兜底）", fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = manualHost,
+                            onValueChange = { manualHost = it },
+                            label = { Text("电脑 IP") },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                        )
+                        OutlinedTextField(
+                            value = manualPort,
+                            onValueChange = { manualPort = it },
+                            label = { Text("端口") },
+                            modifier = Modifier.weight(0.5f),
+                            singleLine = true,
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            val h = manualHost.trim()
+                            val p = manualPort.trim().toIntOrNull() ?: 47890
+                            if (h.isNotEmpty()) onConnectPeer(h, p)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("直连电脑")
                     }
                 }
             }

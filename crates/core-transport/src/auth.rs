@@ -25,6 +25,8 @@ pub struct AuthenticatedPeer {
     pub fingerprint: DeviceFingerprint,
     pub public_key: HybridPublicKey,
     pub manifest: CapabilityManifest,
+    pub sas_code: String,
+    pub already_trusted: bool,
 }
 
 pub async fn write_envelope(send: &mut SendStream, envelope: &Envelope) -> Result<(), TransportError> {
@@ -65,6 +67,17 @@ pub async fn perform_mutual_pq_auth(
     recv: &mut RecvStream,
     role: AuthRole,
     ctx: LocalAuthContext<'_>,
+) -> Result<AuthenticatedPeer, TransportError> {
+    perform_mutual_pq_auth_with_pin(conn, send, recv, role, ctx, None).await
+}
+
+pub async fn perform_mutual_pq_auth_with_pin(
+    conn: &Connection,
+    send: &mut SendStream,
+    recv: &mut RecvStream,
+    role: AuthRole,
+    ctx: LocalAuthContext<'_>,
+    expected_fp: Option<DeviceFingerprint>,
 ) -> Result<AuthenticatedPeer, TransportError> {
     let LocalAuthContext {
         local_id,
@@ -114,6 +127,7 @@ pub async fn perform_mutual_pq_auth(
                 resp,
                 trust_store,
                 allow_pairing_tofu,
+                expected_fp,
             )?;
 
             // 3. Send Client AuthResponse bound to server's nonce
@@ -180,6 +194,7 @@ pub async fn perform_mutual_pq_auth(
                 cli_resp,
                 trust_store,
                 allow_pairing_tofu,
+                expected_fp,
             )?;
             if verified.peer.fingerprint != client_fp {
                 return Err(TransportError::AuthFailed(
@@ -233,6 +248,7 @@ fn build_auth_response(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn verify_peer_response(
     expected_role_tag: &[u8; 3],
     tls_exporter: &[u8; 32],
@@ -241,13 +257,25 @@ fn verify_peer_response(
     resp: AuthResponse,
     trust_store: &Arc<RwLock<TrustedDeviceStore>>,
     allow_pairing_tofu: bool,
+    expected_fp: Option<DeviceFingerprint>,
 ) -> Result<VerifiedResponse, TransportError> {
     let peer_nonce = peer_nonce_from_slice(&resp.nonce)?;
     let presented_pk =
         HybridPublicKey::from_raw(resp.hybrid_ed25519_pk, resp.hybrid_mldsa65_pk)?;
     let fp = presented_pk.fingerprint();
 
+    if let Some(pinned_expected) = expected_fp {
+        if fp != pinned_expected {
+            return Err(TransportError::AuthFailed(format!(
+                "QR fingerprint mismatch: expected {}, got {}",
+                pinned_expected.short_id(),
+                fp.short_id()
+            )));
+        }
+    }
+
     // Enforce trust store pin BEFORE accepting peer unless explicit pairing mode is enabled.
+    let mut already_trusted = false;
     {
         let store = trust_store
             .read()
@@ -259,7 +287,8 @@ fn verify_peer_response(
                     fp.short_id()
                 )));
             }
-        } else if !allow_pairing_tofu {
+            already_trusted = true;
+        } else if expected_fp.is_none() && !allow_pairing_tofu {
             return Err(TransportError::UntrustedPeer(fp.to_hex()));
         }
     }
@@ -275,7 +304,7 @@ fn verify_peer_response(
     );
     presented_pk.verify(QUIC_AUTH_CONTEXT, &transcript, &sig)?;
 
-    if allow_pairing_tofu {
+    if !already_trusted && expected_fp.is_some() {
         let mut store = trust_store
             .write()
             .map_err(|_| TransportError::AuthFailed("trust store write lock poisoned".into()))?;
@@ -284,10 +313,17 @@ fn verify_peer_response(
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis() as i64)
                 .unwrap_or(0);
-            store.pin_device(resp.device_name.clone(), resp.os_name.clone(), presented_pk.clone(), now_ms)?;
+            store.pin_device(
+                resp.device_name.clone(),
+                resp.os_name.clone(),
+                presented_pk.clone(),
+                now_ms,
+            )?;
         }
+        already_trusted = true;
     }
 
+    let sas_code = compute_sas_code(tls_exporter, local_fp, fp);
     let manifest = resp.manifest.unwrap_or_else(|| {
         CapabilityManifest::tier1_default(resp.device_name.clone(), resp.os_name.clone())
     });
@@ -297,9 +333,28 @@ fn verify_peer_response(
             fingerprint: fp,
             public_key: presented_pk,
             manifest,
+            sas_code,
+            already_trusted,
         },
         nonce: resp.nonce,
     })
+}
+
+fn compute_sas_code(
+    tls_exporter: &[u8; 32],
+    a: DeviceFingerprint,
+    b: DeviceFingerprint,
+) -> String {
+    use sha3::{Digest, Sha3_256};
+    let (first, second) = if a.0 <= b.0 { (a.0, b.0) } else { (b.0, a.0) };
+    let mut hasher = Sha3_256::new();
+    hasher.update(b"coval-v1-sas");
+    hasher.update(tls_exporter);
+    hasher.update(first);
+    hasher.update(second);
+    let digest = hasher.finalize();
+    let val = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]) % 1_000_000;
+    format!("{:03} {:03}", val / 1000, val % 1000)
 }
 
 fn peer_nonce_from_slice(raw: &[u8]) -> Result<[u8; 32], TransportError> {

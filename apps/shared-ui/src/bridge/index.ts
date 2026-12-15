@@ -78,6 +78,30 @@ class TauriBridge implements CovalBridge {
     return this.invoke<CovalStatusSnapshot>("get_status");
   }
 
+  connectPeer(
+    host: string,
+    port: number,
+    expectedFingerprint?: string,
+  ): Promise<CovalStatusSnapshot> {
+    return this.invoke<CovalStatusSnapshot>("connect_peer", {
+      host,
+      port,
+      expectedFingerprint: expectedFingerprint ?? null,
+    });
+  }
+
+  approvePairing(fingerprint: string): Promise<CovalStatusSnapshot> {
+    return this.invoke<CovalStatusSnapshot>("approve_pairing", { fingerprint });
+  }
+
+  rejectPairing(fingerprint: string): Promise<CovalStatusSnapshot> {
+    return this.invoke<CovalStatusSnapshot>("reject_pairing", { fingerprint });
+  }
+
+  pickAndSendFile(): Promise<CovalStatusSnapshot> {
+    return this.invoke<CovalStatusSnapshot>("pick_and_send_file");
+  }
+
   sendClipboard(text: string): Promise<CovalStatusSnapshot> {
     return this.invoke<CovalStatusSnapshot>("send_clipboard", { text });
   }
@@ -448,6 +472,29 @@ export class DemoWebBridge implements CovalBridge {
 
   async getSnapshot(): Promise<CovalStatusSnapshot> {
     return structuredClone(this.state);
+  }
+
+  async connectPeer(
+    _host: string,
+    _port: number,
+    _expectedFingerprint?: string,
+  ): Promise<CovalStatusSnapshot> {
+    this.state.connected = true;
+    return this.getSnapshot();
+  }
+
+  async approvePairing(_fingerprint: string): Promise<CovalStatusSnapshot> {
+    this.state.pendingPairing = null;
+    return this.getSnapshot();
+  }
+
+  async rejectPairing(_fingerprint: string): Promise<CovalStatusSnapshot> {
+    this.state.pendingPairing = null;
+    return this.getSnapshot();
+  }
+
+  async pickAndSendFile(): Promise<CovalStatusSnapshot> {
+    return this.sendDemoFile("demo-picked-file.txt", 2048);
   }
 
   async sendClipboard(text: string): Promise<CovalStatusSnapshot> {

@@ -13,7 +13,11 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import android.util.Base64
 import androidx.activity.result.contract.ActivityResultContracts
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import org.json.JSONObject
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +54,30 @@ class MainActivity : ComponentActivity() {
         refreshOptInComms()
     }
 
+    private val qrScanLauncher = registerForActivityResult(ScanContract()) { result ->
+        val contents = result.contents ?: return@registerForActivityResult
+        if (contents.startsWith("coval://pair/")) {
+            val b64 = contents.removePrefix("coval://pair/")
+            runCatching {
+                val jsonStr = String(Base64.decode(b64, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING), Charsets.UTF_8)
+                val obj = JSONObject(jsonStr)
+                val host = obj.optString("host")
+                val port = obj.optInt("port", 47890)
+                val fp = obj.optString("fp")
+                if (host.isNotEmpty()) {
+                    CovalForegroundService.connectPeer(host, port, fp)
+                }
+            }
+        }
+    }
+
+    private val filePickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            CovalForegroundService.sendFileUri(this, uri)
+            Toast.makeText(this, "正在通过 PQ QUIC 发送文件…", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -61,6 +89,12 @@ class MainActivity : ComponentActivity() {
             CovalTheme {
                 val running by CovalForegroundService.running.collectAsState()
                 val peers by CovalForegroundService.discoveredPeers.collectAsState()
+                val localIps by CovalForegroundService.localIps.collectAsState()
+                val localPort by CovalForegroundService.localPort.collectAsState()
+                val bluetoothConnected by CovalForegroundService.bluetoothConnected.collectAsState()
+                val connectedPeerName by CovalForegroundService.connectedPeerName.collectAsState()
+                val pendingPairing by CovalForegroundService.pendingPairing.collectAsState()
+                val lastError by CovalForegroundService.lastError.collectAsState()
                 val screenshotAutoSync by CovalForegroundService.screenshotAutoSyncEnabled.collectAsState()
                 val autoSyncedScreenshots by CovalForegroundService.autoSyncedScreenshots.collectAsState()
                 val hubItems by ShareHubRepository.shared.items.collectAsState()
@@ -77,6 +111,32 @@ class MainActivity : ComponentActivity() {
                 CovalAppScreen(
                     serviceRunning = running,
                     discoveredPeers = peers,
+                    localIps = localIps,
+                    localPort = localPort,
+                    bluetoothConnected = bluetoothConnected,
+                    connectedPeerName = connectedPeerName,
+                    pendingPairing = pendingPairing,
+                    connectionError = lastError,
+                    onScanQrCode = {
+                        val opts = ScanOptions().apply {
+                            setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                            setPrompt("扫描电脑端 Coval 配对二维码")
+                            setBeepEnabled(false)
+                        }
+                        qrScanLauncher.launch(opts)
+                    },
+                    onConnectPeer = { host, port ->
+                        CovalForegroundService.connectPeer(host, port)
+                    },
+                    onApprovePairing = { fp ->
+                        CovalForegroundService.approvePairing(fp)
+                    },
+                    onRejectPairing = { fp ->
+                        CovalForegroundService.rejectPairing(fp)
+                    },
+                    onPickAndSendFile = {
+                        filePickerLauncher.launch(arrayOf("*/*"))
+                    },
                     shareHubItems = hubItems,
                     doctorReport = report,
                     manifest = manifest,
@@ -165,7 +225,8 @@ class MainActivity : ComponentActivity() {
         if (text.isNotBlank()) {
             clipboardCoordinator.recordLocalPush(text)
             ShareHubRepository.shared.stageText(text, "剪贴板快照")
-            Toast.makeText(this, "已采集剪贴板准备同步到 Windows", Toast.LENGTH_SHORT).show()
+            CovalForegroundService.sendClipboard(text)
+            Toast.makeText(this, "已发送剪贴板到 Windows", Toast.LENGTH_SHORT).show()
         } else {
             Toast.makeText(this, "当前系统剪贴板为空", Toast.LENGTH_SHORT).show()
         }

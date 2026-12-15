@@ -1,3 +1,6 @@
+#[cfg(target_os = "android")]
+pub mod android_jni;
+
 use coval_crypto::{
     CryptoError, HybridIdentity, HybridIdentityRecord, HybridKemInitiator, HybridKemResponder,
     HybridPublicKey, PairingContext, QrPairingPayload,
