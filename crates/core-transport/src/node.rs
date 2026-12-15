@@ -95,7 +95,7 @@ pub struct PeerHandle {
     cap_state: Arc<RwLock<CapabilityState>>,
     seq: Arc<AtomicU64>,
     clipboard_guard: Arc<Mutex<ClipboardDedupGuard>>,
-    pending_vfs: Arc<Mutex<std::collections::HashMap<u64, tokio::sync::oneshot::Sender<VfsResponse>>>>,
+    pending_vfs: Arc<Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<VfsResponse>>>>,
 }
 
 impl std::fmt::Debug for PeerHandle {
@@ -207,10 +207,10 @@ impl PeerHandle {
     }
 
     pub async fn request_vfs(&self, mut request: VfsRequest) -> Result<VfsResponse, TransportError> {
-        if request.request_id == 0 {
-            request.request_id = self.next_seq();
+        if request.request_id.is_empty() {
+            request.request_id = self.next_seq().to_string();
         }
-        let req_id = request.request_id;
+        let req_id = request.request_id.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
         if let Ok(mut map) = self.pending_vfs.lock() {
             map.insert(req_id, tx);

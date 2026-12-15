@@ -523,6 +523,7 @@ async fn send_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::LocalRootVfs;
     use std::fs;
 
     async fn raw_http(addr: SocketAddr, request: &str) -> String {

@@ -19,7 +19,7 @@ pub const DEFAULT_CHUNK_BYTES: usize = 64 * 1024;
 pub trait VfsBackend: Send + Sync {
     fn list_dir(&self, vfs_path: &str) -> Result<Vec<VfsEntry>, VfsError>;
     fn stat(&self, vfs_path: &str) -> Result<VfsEntry, VfsError>;
-    fn read_chunk(&self, vfs_path: &str, offset: u64, length: u32) -> Result<(Vec<u8>, bool), VfsError>;
+    fn read_chunk(&self, vfs_path: &str, offset: u64, length: usize) -> Result<(Vec<u8>, bool), VfsError>;
     fn read_all(&self, vfs_path: &str) -> Result<Vec<u8>, VfsError>;
     fn write_chunk(
         &self,
@@ -31,7 +31,7 @@ pub trait VfsBackend: Send + Sync {
         policy: ConflictPolicy,
     ) -> Result<(VfsEntry, String), VfsError>;
     fn create_dir(&self, vfs_path: &str) -> Result<VfsEntry, VfsError>;
-    fn rename(&self, from_path: &str, to_path: &str) -> Result<VfsEntry, VfsError>;
+    fn rename(&self, from_path: &str, to_path: &str, policy: ConflictPolicy) -> Result<(VfsEntry, String), VfsError>;
     fn delete(&self, vfs_path: &str, recursive: bool) -> Result<(), VfsError>;
     fn cache_stats(&self) -> CacheStats;
 }
@@ -45,7 +45,7 @@ impl VfsBackend for LocalRootVfs {
         LocalRootVfs::stat(self, vfs_path)
     }
 
-    fn read_chunk(&self, vfs_path: &str, offset: u64, length: u32) -> Result<(Vec<u8>, bool), VfsError> {
+    fn read_chunk(&self, vfs_path: &str, offset: u64, length: usize) -> Result<(Vec<u8>, bool), VfsError> {
         LocalRootVfs::read_chunk(self, vfs_path, offset, length)
     }
 
@@ -69,8 +69,8 @@ impl VfsBackend for LocalRootVfs {
         LocalRootVfs::create_dir(self, vfs_path)
     }
 
-    fn rename(&self, from_path: &str, to_path: &str) -> Result<VfsEntry, VfsError> {
-        LocalRootVfs::rename(self, from_path, to_path)
+    fn rename(&self, from_path: &str, to_path: &str, policy: ConflictPolicy) -> Result<(VfsEntry, String), VfsError> {
+        LocalRootVfs::rename(self, from_path, to_path, policy)
     }
 
     fn delete(&self, vfs_path: &str, recursive: bool) -> Result<(), VfsError> {

@@ -106,7 +106,7 @@ impl MountOrchestrator {
         }
     }
 
-    pub fn vfs(&self) -> Arc<LocalRootVfs> {
+    pub fn vfs(&self) -> Arc<dyn VfsBackend> {
         Arc::clone(&self.vfs)
     }
 
@@ -169,6 +169,7 @@ impl MountOrchestrator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::LocalRootVfs;
     use std::fs;
 
     #[tokio::test]
