@@ -23,4 +23,4 @@
 - **后续扩展**：Phase 2 虚拟摄像头 (`MFCreateVirtualCamera`)、Phase 3 投屏镜像与键鼠跨屏、Phase 4 USB/Shizuku Tier 2 `:shell-agent`。
 
 ## 5. 最近会话记录
-- **2026-12-15**：完成端到端最小连接闭环（Rust 持久化与 SAS/VFS trait、Android JNI、Windows 蓝牙 RFCOMM + 剪贴板监听 + 文件选择 + VFS 代理、Android 双向 NSD + MulticastLock + ZXing 扫码 + 蓝牙备用、CI/CD `cargo-ndk` 集成）。
+- **2026-12-15**：完成端到端最小连接闭环（Rust 持久化与 SAS/VFS trait、Android JNI、Windows 蓝牙 RFCOMM + 剪贴板监听 + 文件选择 + VFS 代理、Android 双向 NSD + MulticastLock + ZXing 扫码 + 蓝牙备用、CI/CD `cargo-ndk` 集成），并配置 Android Release 签名密钥（GitHub Secrets + `apksigner verify`）。
