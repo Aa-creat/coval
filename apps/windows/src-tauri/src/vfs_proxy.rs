@@ -147,6 +147,7 @@ impl VfsBackend for SwitchableVfs {
                     path: vfs_path.to_string(),
                     offset,
                     data: data.to_vec(),
+                    truncate: truncate_after,
                     expected_etag: expected_etag.unwrap_or_default().to_string(),
                     conflict_policy: to_proto_policy(policy),
                 }),
