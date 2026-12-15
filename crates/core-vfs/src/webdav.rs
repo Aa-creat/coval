@@ -539,7 +539,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("coval-webdav-it-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let vfs = Arc::new(LocalRootVfs::new(&root).unwrap());
-        let server = LoopbackWebDavServer::start(Arc::clone(&vfs), Some("secret-tok".into()))
+        let server = LoopbackWebDavServer::start(Arc::clone(&vfs) as Arc<dyn VfsBackend>, Some("secret-tok".into()))
             .await
             .unwrap();
         let addr = server.addr();

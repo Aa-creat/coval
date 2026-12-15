@@ -239,7 +239,7 @@ mod win32_bt {
             info.dwSize = size_of::<BLUETOOTH_DEVICE_INFO>() as u32;
 
             let handle = BluetoothFindFirstDevice(&params, &mut info);
-            if handle == 0 || handle == -1 {
+            if handle == 0 || handle == usize::MAX {
                 return addrs;
             }
             loop {
