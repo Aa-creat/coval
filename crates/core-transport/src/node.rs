@@ -213,7 +213,7 @@ impl PeerHandle {
         let req_id = request.request_id.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
         if let Ok(mut map) = self.pending_vfs.lock() {
-            map.insert(req_id, tx);
+            map.insert(req_id.clone(), tx);
         }
         if let Err(e) = self.send_vfs_request(request).await {
             if let Ok(mut map) = self.pending_vfs.lock() {
