@@ -247,14 +247,14 @@ pub extern "system" fn Java_dev_coval_app_nativecore_CovalNative_nativeStartNode
                                 os_name: None,
                                 sas_code: None,
                                 text: None,
-                                file_name: Some(file.file_name),
+                                file_name: Some(file.relative_path.to_string_lossy().into_owned()),
                                 file_path: Some(file.saved_path.to_string_lossy().into_owned()),
                                 size_bytes: Some(file.size_bytes),
                             });
                         }
                     }
                     CovalEvent::VfsRequestReceived { from, request } => {
-                        let resp = vfs_ev.handle_request(&request);
+                        let resp = vfs_ev.handle_rpc(request);
                         if let Some(peer) = node_ev
                             .connected_peers()
                             .into_iter()
@@ -421,7 +421,7 @@ pub extern "system" fn Java_dev_coval_app_nativecore_CovalNative_nativeSendClipb
         let peer = active_peer(&rt_ref.node).ok_or("no connected peer")?;
         rt_ref
             .rt
-            .block_on(peer.send_clipboard(text_str))
+            .block_on(peer.send_clipboard("android-cb", text_str, "android"))
             .map(|_| ())
             .map_err(|e| e.to_string())
     })()
@@ -445,7 +445,7 @@ pub extern "system" fn Java_dev_coval_app_nativecore_CovalNative_nativeSendFile(
         let peer = active_peer(&rt_ref.node).ok_or("no connected peer")?;
         rt_ref
             .rt
-            .block_on(peer.send_file_bytes(&name_str, &bytes))
+            .block_on(peer.send_file_bytes("android-tx", &name_str, &bytes, false))
             .map(|_| ())
             .map_err(|e| e.to_string())
     })()

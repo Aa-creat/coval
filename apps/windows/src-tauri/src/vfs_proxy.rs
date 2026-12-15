@@ -1,5 +1,7 @@
 use coval_proto::{
-    vfs_request::Op, VfsConflictPolicy, VfsEntry, VfsRequest, VfsResponse, VfsStatusCode,
+    vfs_request::Op, VfsConflictPolicy, VfsCreateDirRequest, VfsDeleteRequest, VfsEntry,
+    VfsListDirRequest, VfsReadChunkRequest, VfsRenameRequest, VfsRequest, VfsResponse,
+    VfsStatRequest, VfsStatusCode, VfsWriteChunkRequest,
 };
 use coval_transport::PeerHandle;
 use coval_vfs::{CacheStats, ConflictPolicy, LocalRootVfs, VfsBackend, VfsError};
@@ -33,24 +35,11 @@ impl SwitchableVfs {
         self.active_peer.read().ok().and_then(|g| g.clone())
     }
 
-    fn rpc(&self, peer: &PeerHandle, op: Op, path: &str) -> Result<VfsResponse, VfsError> {
+    fn rpc_full(&self, peer: &PeerHandle, op: Op) -> Result<VfsResponse, VfsError> {
         let req = VfsRequest {
             request_id: String::new(),
-            op: op as i32,
-            path: path.to_string(),
-            dest_path: String::new(),
-            offset: 0,
-            length: 0,
-            data: Vec::new(),
-            truncate_after: false,
-            expected_etag: String::new(),
-            conflict_policy: VfsConflictPolicy::VfsConflictRename as i32,
-            recursive: false,
+            op: Some(op),
         };
-        self.rpc_full(peer, req)
-    }
-
-    fn rpc_full(&self, peer: &PeerHandle, req: VfsRequest) -> Result<VfsResponse, VfsError> {
         let resp = tokio::task::block_in_place(|| self.rt_handle.block_on(peer.request_vfs(req)))
             .map_err(|e| VfsError::Io(std::io::Error::other(e.to_string())))?;
         match VfsStatusCode::try_from(resp.status).unwrap_or(VfsStatusCode::VfsIoError) {
@@ -67,10 +56,25 @@ impl SwitchableVfs {
     }
 }
 
+fn to_proto_policy(policy: ConflictPolicy) -> i32 {
+    match policy {
+        ConflictPolicy::Fail => VfsConflictPolicy::VfsConflictFail as i32,
+        ConflictPolicy::Rename => VfsConflictPolicy::VfsConflictRename as i32,
+        ConflictPolicy::Overwrite => VfsConflictPolicy::VfsConflictOverwrite as i32,
+    }
+}
+
 impl VfsBackend for SwitchableVfs {
     fn list_dir(&self, vfs_path: &str) -> Result<Vec<VfsEntry>, VfsError> {
         if let Some(peer) = self.current_peer() {
-            return Ok(self.rpc(&peer, Op::VfsListDir, vfs_path)?.entries);
+            return Ok(self
+                .rpc_full(
+                    &peer,
+                    Op::ListDir(VfsListDirRequest {
+                        path: vfs_path.to_string(),
+                    }),
+                )?
+                .entries);
         }
         self.fallback.list_dir(vfs_path)
     }
@@ -78,7 +82,12 @@ impl VfsBackend for SwitchableVfs {
     fn stat(&self, vfs_path: &str) -> Result<VfsEntry, VfsError> {
         if let Some(peer) = self.current_peer() {
             return self
-                .rpc(&peer, Op::VfsStat, vfs_path)?
+                .rpc_full(
+                    &peer,
+                    Op::Stat(VfsStatRequest {
+                        path: vfs_path.to_string(),
+                    }),
+                )?
                 .entry
                 .ok_or_else(|| VfsError::NotFound(vfs_path.to_string()));
         }
@@ -92,20 +101,14 @@ impl VfsBackend for SwitchableVfs {
         length: usize,
     ) -> Result<(Vec<u8>, bool), VfsError> {
         if let Some(peer) = self.current_peer() {
-            let req = VfsRequest {
-                request_id: String::new(),
-                op: Op::VfsReadChunk as i32,
-                path: vfs_path.to_string(),
-                dest_path: String::new(),
-                offset,
-                length: length as u32,
-                data: Vec::new(),
-                truncate_after: false,
-                expected_etag: String::new(),
-                conflict_policy: VfsConflictPolicy::VfsConflictRename as i32,
-                recursive: false,
-            };
-            let resp = self.rpc_full(&peer, req)?;
+            let resp = self.rpc_full(
+                &peer,
+                Op::ReadChunk(VfsReadChunkRequest {
+                    path: vfs_path.to_string(),
+                    offset,
+                    length: length as u32,
+                }),
+            )?;
             return Ok((resp.data, resp.eof));
         }
         self.fallback.read_chunk(vfs_path, offset, length)
@@ -138,24 +141,17 @@ impl VfsBackend for SwitchableVfs {
         policy: ConflictPolicy,
     ) -> Result<(VfsEntry, String), VfsError> {
         if let Some(peer) = self.current_peer() {
-            let req = VfsRequest {
-                request_id: String::new(),
-                op: Op::VfsWriteChunk as i32,
-                path: vfs_path.to_string(),
-                dest_path: String::new(),
-                offset,
-                length: data.len() as u32,
-                data: data.to_vec(),
-                truncate_after,
-                expected_etag: expected_etag.unwrap_or_default().to_string(),
-                conflict_policy: match policy {
-                    ConflictPolicy::Fail => VfsConflictPolicy::VfsConflictFail as i32,
-                    ConflictPolicy::Rename => VfsConflictPolicy::VfsConflictRename as i32,
-                    ConflictPolicy::Overwrite => VfsConflictPolicy::VfsConflictOverwrite as i32,
-                },
-                recursive: false,
-            };
-            let resp = self.rpc_full(&peer, req)?;
+            let resp = self.rpc_full(
+                &peer,
+                Op::WriteChunk(VfsWriteChunkRequest {
+                    path: vfs_path.to_string(),
+                    offset,
+                    data: data.to_vec(),
+                    truncate_after,
+                    expected_etag: expected_etag.unwrap_or_default().to_string(),
+                    conflict_policy: to_proto_policy(policy),
+                }),
+            )?;
             let entry = resp
                 .entry
                 .ok_or_else(|| VfsError::Io(std::io::Error::other("missing entry in VFS write")))?;
@@ -173,7 +169,12 @@ impl VfsBackend for SwitchableVfs {
     fn create_dir(&self, vfs_path: &str) -> Result<VfsEntry, VfsError> {
         if let Some(peer) = self.current_peer() {
             return self
-                .rpc(&peer, Op::VfsCreateDir, vfs_path)?
+                .rpc_full(
+                    &peer,
+                    Op::CreateDir(VfsCreateDirRequest {
+                        path: vfs_path.to_string(),
+                    }),
+                )?
                 .entry
                 .ok_or_else(|| VfsError::Io(std::io::Error::other("missing entry in create_dir")));
         }
@@ -187,24 +188,14 @@ impl VfsBackend for SwitchableVfs {
         policy: ConflictPolicy,
     ) -> Result<(VfsEntry, String), VfsError> {
         if let Some(peer) = self.current_peer() {
-            let req = VfsRequest {
-                request_id: String::new(),
-                op: Op::VfsRename as i32,
-                path: from_path.to_string(),
-                dest_path: to_path.to_string(),
-                offset: 0,
-                length: 0,
-                data: Vec::new(),
-                truncate_after: false,
-                expected_etag: String::new(),
-                conflict_policy: match policy {
-                    ConflictPolicy::Fail => VfsConflictPolicy::VfsConflictFail as i32,
-                    ConflictPolicy::Rename => VfsConflictPolicy::VfsConflictRename as i32,
-                    ConflictPolicy::Overwrite => VfsConflictPolicy::VfsConflictOverwrite as i32,
-                },
-                recursive: false,
-            };
-            let resp = self.rpc_full(&peer, req)?;
+            let resp = self.rpc_full(
+                &peer,
+                Op::Rename(VfsRenameRequest {
+                    from_path: from_path.to_string(),
+                    to_path: to_path.to_string(),
+                    conflict_policy: to_proto_policy(policy),
+                }),
+            )?;
             let entry = resp
                 .entry
                 .ok_or_else(|| VfsError::Io(std::io::Error::other("missing entry in rename")))?;
@@ -220,20 +211,13 @@ impl VfsBackend for SwitchableVfs {
 
     fn delete(&self, vfs_path: &str, recursive: bool) -> Result<(), VfsError> {
         if let Some(peer) = self.current_peer() {
-            let req = VfsRequest {
-                request_id: String::new(),
-                op: Op::VfsDelete as i32,
-                path: vfs_path.to_string(),
-                dest_path: String::new(),
-                offset: 0,
-                length: 0,
-                data: Vec::new(),
-                truncate_after: false,
-                expected_etag: String::new(),
-                conflict_policy: VfsConflictPolicy::VfsConflictRename as i32,
-                recursive,
-            };
-            self.rpc_full(&peer, req)?;
+            self.rpc_full(
+                &peer,
+                Op::Delete(VfsDeleteRequest {
+                    path: vfs_path.to_string(),
+                    recursive,
+                }),
+            )?;
             return Ok(());
         }
         self.fallback.delete(vfs_path, recursive)

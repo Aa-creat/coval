@@ -606,7 +606,7 @@ pub async fn start_lan_service_inner(
                             0,
                             TransferProgressDto {
                                 id,
-                                file_name: file.file_name,
+                                file_name: file.relative_path.to_string_lossy().into_owned(),
                                 size_bytes: file.size_bytes,
                                 progress_pct: 100,
                                 sha256_short: "verified".into(),
@@ -754,7 +754,7 @@ fn send_clipboard_text_inner(state: &Arc<CovalDesktopState>, text: String) {
     if let Some(peer) = active_quic_peer(state) {
         let txt = text.clone();
         tauri::async_runtime::spawn(async move {
-            let _ = peer.send_clipboard(txt).await;
+            let _ = peer.send_clipboard("win-cb", txt, "windows").await;
         });
     } else if let Ok(bt) = state.bluetooth.lock() {
         if let Some(ref mgr) = *bt {
@@ -858,7 +858,7 @@ pub async fn pick_and_send_file(
     let size_bytes = bytes.len() as u64;
     let peer = active_quic_peer(&state).ok_or("当前未连接手机，无法发送文件")?;
     let ack = peer
-        .send_file_bytes(&file_name, &bytes)
+        .send_file_bytes("win-tx", &file_name, &bytes, false)
         .await
         .map_err(|e| e.to_string())?;
     {

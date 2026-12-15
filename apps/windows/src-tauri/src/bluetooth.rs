@@ -109,10 +109,11 @@ mod win32_bt {
         BLUETOOTH_DEVICE_INFO, BLUETOOTH_DEVICE_SEARCH_PARAMS,
     };
     use windows_sys::Win32::Networking::WinSock::{
-        accept, bind, closesocket, connect, listen, recv, send, socket, WSAStartup, AF_BTH,
+        accept, bind, closesocket, connect, listen, recv, send, socket, WSAStartup,
         INVALID_SOCKET, SOCK_STREAM, SOCKET, SOCKET_ERROR, WSADATA,
     };
 
+    const AF_BTH: u16 = 32;
     const BTHPROTO_RFCOMM: i32 = 3;
     const BT_PORT_ANY: u32 = 0xFFFF_FFFF;
 
