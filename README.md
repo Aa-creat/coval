@@ -42,7 +42,7 @@ coval/
 │   ├── core-proto/             # Protobuf codegen, length-prefixed framing, CapabilityState
 │   ├── core-crypto/            # Pure-Rust FIPS 203 ML-KEM-768, FIPS 204 ML-DSA-65, Hybrid Identity, AEAD
 │   ├── core-transport/         # mDNS LAN discovery, PQ QUIC (X25519MLKEM768), TLS-exporter auth, VFS/file streams
-│   └── core-ffi/               # Cross-language facade for Android JNI/UniFFI & WASM
+│   └── core-ffi/               # Cross-language facade (current: Android JNI; planned: UniFFI & WASM)
 ├── apps/
 │   ├── shared-ui/              # React 19 + TypeScript + Vite UI (shared between Tauri & Web emergency client)
 │   ├── windows/                # Tauri v2 desktop backend + Windows integrations

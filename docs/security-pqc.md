@@ -90,5 +90,5 @@ For WebRTC DataChannels and app-layer envelopes:
 
 `crates/core-crypto` depends exclusively on pure-Rust crates (`fips203`, `fips204`, `ed25519-dalek`, `x25519-dalek`, `chacha20poly1305`, `sha3`, `hkdf`, `zeroize`) with **no CMake/OpenSSL NDK cross-compilation pitfalls**, enabling identical cryptographic verification across:
 - Windows `x86_64-pc-windows-msvc` / `aarch64-pc-windows-msvc`
-- Android `aarch64-linux-android` via `core-ffi` (UniFFI)
+- Android `aarch64-linux-android` via `core-ffi` (JNI, migrating to UniFFI)
 - Web browsers (`wasm32-unknown-unknown`) for the WebRTC emergency client

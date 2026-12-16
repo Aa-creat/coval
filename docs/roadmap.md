@@ -2,6 +2,8 @@
 
 Each phase produces a self-contained, runnable milestone verified by automated tests and device acceptance gates.
 
+> **Doc Maintenance Convention**: Design specs (`architecture.md`, `security-pqc.md`, `connectivity-and-discovery.md`, `ui-design-system.md`) stay focused on architecture and rules; implementation progress is tracked solely in this roadmap and `PROJECT_STATUS.md`.
+
 ---
 
 ## Phase 1 — Unprivileged MVP Foundation (Completed)
@@ -23,6 +25,7 @@ Each phase produces a self-contained, runnable milestone verified by automated t
   - [ ] Bidirectional QUIC dial fallback: Windows proactively dials discovered/Bluetooth-exchanged Android `ip:port` when inbound Windows UDP 47890 is blocked.
   - [ ] Windows Defender Firewall status check + `InfoBar` guided one-click UDP 47890/5353 inbound rule setup.
   - [ ] Android `NsdManager` serialized resolve queue (fixing `FAILURE_ALREADY_ACTIVE`), self-service filtering, and API 34+ `ServiceInfoCallback`.
+  - [ ] Unify Android peer/connection state into Rust core (thin Kotlin OS adapter) and replace 500 ms `nativePollEvents()` polling with push-based JNI callbacks.
 - [ ] **Portrait QR Scanning**:
   - [ ] Lock Android QR scanner to portrait orientation (`PortraitCaptureActivity` / `tools:replace="screenOrientation"`) and migrate toward embedded CameraX + MLKit/ZXing sheet.
 - [ ] **Native UI/UX Redesign** (see [`docs/ui-design-system.md`](ui-design-system.md)):

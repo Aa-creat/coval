@@ -89,7 +89,10 @@ flowchart TD
    - 过滤 `serviceName` 与本机一致的广播，避免“自己发现自己”。
    - 对 Android 14 (API 34+) 优先使用 `registerServiceInfoCallback` 监听地址动态变化，低版本回退至队列化 `resolveService`。
    - 仅提取 IPv4 地址及可路由的非链路本地地址。
-4. **蓝牙配对状态独立性**：
+4. **Android 状态单一事实源与事件推送**：
+   - `CovalForegroundService` 不在 Kotlin 层另建独立连接状态机，NSD 与蓝牙 RFCOMM 发现结果统一注入 Rust 核心由 `CovalNode` 决策重连与竞速。
+   - 使用 JNI 主动回调替代 `500ms` `nativePollEvents()` 定时轮询，消除状态不同步与无效唤醒。
+5. **蓝牙配对状态独立性**：
    - 蓝牙 RFCOMM 仅作为无感发现与离线剪贴板备用通道；Wi-Fi/热点下的发现与连接不依赖蓝牙开启。
 
 ---

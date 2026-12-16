@@ -22,7 +22,7 @@ flowchart TB
         AUI["Dashboard / Permission & ROM Doctor / Share Hub Bar"]
         ASVC["Tier 1 Standard Services<br/>NotificationListener / Accessibility / Bridge IME / MediaProjection / CameraX / MediaStore / SMS"]
         AWEB["Google libwebrtc (Hardware MediaCodec Video/Audio)"]
-        ACORE["Rust Shared Core (.so via UniFFI)<br/>PQ Identity / 3-Track Transport / Capability State / File Stream"]
+        ACORE["Rust Shared Core (.so via JNI -> UniFFI)<br/>Single Source of Truth: PQ Identity / 3-Track Transport / State"]
         AAGENT["Tier 2 Optional :shell-agent (Standalone DEX)<br/>VirtualDisplay / injectInputEvent / IClipboard / AppWidget / Tethering"]
         AUI --> ASVC
         AUI --> ACORE
@@ -141,6 +141,10 @@ To eliminate EV driver signing overhead, OS upgrade fragility, and BSOD risk (un
    - **Tier 2 Only Prompts**: Checks for OEM "USB Debugging (Security Settings)" only if the user explicitly opts into Tier 2.
 3. **Bridge IME (`BridgeInputMethodService`)**:
    - Enables direct CJK/UTF-8 text commit (`InputConnection.commitText`) from the Windows keyboard in Tier 1, and lawfully reads the active clipboard when focused as the foreground IME to facilitate Android → PC clipboard sync without ADB.
+4. **Android State Unification & FFI Boundary**:
+   - **Single Source of Truth**: `CovalForegroundService` acts strictly as a thin Android OS adapter (forwarding NSD, Bluetooth RFCOMM, and `ConnectivityManager` interface changes into the Rust core) rather than maintaining parallel peer/connection state in Kotlin.
+   - **Push Callbacks Over Polling**: Replace the initial 500 ms `nativePollEvents()` polling loop with push-based JNI callbacks into Kotlin `StateFlow`, eliminating state drift and unnecessary background wakeups.
+   - **FFI Evolution**: `crates/core-ffi` currently uses hand-written JNI + JSON (`android_jni.rs`) for minimal MVP/Phase 1.5 scope, and will migrate to typed **UniFFI** bindings before Phase 2/3 expands the surface (webcam, cross-control, mirroring).
 
 ---
 
