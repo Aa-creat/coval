@@ -327,6 +327,16 @@ export class DemoWebBridge implements CovalBridge {
     runtimeMode: "web-demo",
     connected: true,
     lanListeningPort: 47890,
+    localIps: ["192.168.1.105", "192.168.137.1"],
+    localInterfaces: [
+      { name: "WLAN", ip: "192.168.1.105", kind: "wifi", recommended: true },
+      { name: "本地连接* 10", ip: "192.168.137.1", kind: "hotspot", recommended: false },
+    ],
+    selectedIp: "192.168.1.105",
+    firewallStatus: {
+      rulePresent: false,
+      detail: "未检测到 Coval UDP 47890 入站放行规则（演示模式可一键配置）",
+    },
     activePeerName: "Pixel 9 (Tier 1 无特权常驻)",
     capabilities: createTier1Manifest("Pixel 9", "Android 15"),
     peers: [
@@ -468,6 +478,20 @@ export class DemoWebBridge implements CovalBridge {
 
   async getIdentity(): Promise<IdentityInfo> {
     return structuredClone(this.identity);
+  }
+
+  async setPreferredIp(ip: string): Promise<IdentityInfo> {
+    this.state.selectedIp = ip;
+    this.identity = { ...this.identity, qrUri: `coval://pair/demo-preview-${ip}` };
+    return this.getIdentity();
+  }
+
+  async fixFirewallRule(): Promise<CovalStatusSnapshot> {
+    this.state.firewallStatus = {
+      rulePresent: true,
+      detail: "已配置 Coval UDP 入站放行规则",
+    };
+    return this.getSnapshot();
   }
 
   async getSnapshot(): Promise<CovalStatusSnapshot> {

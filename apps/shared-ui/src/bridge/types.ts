@@ -163,12 +163,27 @@ export interface PendingPairing {
   sasCode: string;
 }
 
+export interface LocalInterface {
+  name: string;
+  ip: string;
+  kind: string;
+  recommended: boolean;
+}
+
+export interface FirewallStatus {
+  rulePresent: boolean;
+  detail: string;
+}
+
 export interface CovalStatusSnapshot {
   runtimeMode: "tauri" | "web-demo";
   connected: boolean;
   transportMode?: "quic" | "bluetooth" | "offline";
   bluetoothConnected?: boolean;
   localIps?: string[];
+  localInterfaces?: LocalInterface[];
+  selectedIp?: string | null;
+  firewallStatus?: FirewallStatus;
   lanListeningPort: number;
   activePeerName: string | null;
   pendingPairing?: PendingPairing | null;
@@ -191,6 +206,8 @@ export interface CovalStatusSnapshot {
 
 export interface CovalBridge {
   getIdentity(): Promise<IdentityInfo>;
+  setPreferredIp?(ip: string): Promise<IdentityInfo>;
+  fixFirewallRule?(): Promise<CovalStatusSnapshot>;
   getSnapshot(): Promise<CovalStatusSnapshot>;
   connectPeer(
     host: string,

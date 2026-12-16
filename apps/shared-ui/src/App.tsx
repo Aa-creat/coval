@@ -35,6 +35,17 @@ export function App({ bridge: customBridge }: AppProps) {
   const [manualHost, setManualHost] = useState("");
   const [manualPort, setManualPort] = useState("47890");
   const [connectError, setConnectError] = useState<string | null>(null);
+  const [navCollapsed, setNavCollapsed] = useState(false);
+  const [themeMode, setThemeMode] = useState<"system" | "light" | "dark">("system");
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (themeMode === "system") {
+      delete root.dataset.theme;
+    } else {
+      root.dataset.theme = themeMode;
+    }
+  }, [themeMode]);
 
   useEffect(() => {
     let active = true;
@@ -88,8 +99,37 @@ export function App({ bridge: customBridge }: AppProps) {
   };
 
   return (
-    <div className="coval-shell">
-      <aside className="sidebar">
+    <div className="coval-window">
+      <div className="fluent-titlebar" data-tauri-drag-region>
+        <div className="titlebar-left">
+          <button
+            type="button"
+            className="btn"
+            aria-label="切换导航栏"
+            onClick={() => setNavCollapsed((v) => !v)}
+          >
+            ☰
+          </button>
+          <span>Coval · 后量子跨端协同工作台</span>
+        </div>
+        <div className="badges">
+          <span className={`pill ${snapshot.connected ? "good" : ""}`}>
+            {snapshot.connected ? `已连接 ${snapshot.activePeerName ?? ""}` : "待连接"}
+          </span>
+          <button
+            type="button"
+            className="btn"
+            onClick={() =>
+              setThemeMode((m) => (m === "system" ? "light" : m === "light" ? "dark" : "system"))
+            }
+          >
+            {themeMode === "system" ? "主题：系统" : themeMode === "light" ? "主题：浅色" : "主题：深色"}
+          </button>
+        </div>
+      </div>
+
+      <div className={`coval-shell ${navCollapsed ? "collapsed" : ""}`}>
+        <aside className="sidebar">
         <div className="brand">
           <div className="brand-mark">Cv</div>
           <div>
@@ -195,6 +235,27 @@ export function App({ bridge: customBridge }: AppProps) {
           </div>
         </header>
 
+        {snapshot.firewallStatus && !snapshot.firewallStatus.rulePresent && (
+          <div className="infobar warning">
+            <span>{snapshot.firewallStatus.detail}</span>
+            {bridge.fixFirewallRule && (
+              <button
+                type="button"
+                className="btn primary"
+                onClick={async () => {
+                  try {
+                    setSnapshot(await bridge.fixFirewallRule!());
+                  } catch (err) {
+                    setConnectError(String(err));
+                  }
+                }}
+              >
+                一键添加防火墙规则
+              </button>
+            )}
+          </div>
+        )}
+
         {snapshot.activeCall && snapshot.activeCall.state === "ringing" && (
           <div className="call-banner" role="alert">
             <div>
@@ -252,11 +313,32 @@ export function App({ bridge: customBridge }: AppProps) {
                     ? "蓝牙备用在线"
                     : "未连接"}
               </div>
+              {snapshot.localInterfaces && snapshot.localInterfaces.length > 0 && bridge.setPreferredIp && (
+                <div className="row">
+                  <label className="muted" htmlFor="nic-select" style={{ whiteSpace: "nowrap" }}>
+                    广播网卡：
+                  </label>
+                  <select
+                    id="nic-select"
+                    aria-label="选择广播网卡"
+                    className="input"
+                    value={snapshot.selectedIp ?? snapshot.localInterfaces[0].ip}
+                    onChange={async (e) => {
+                      const nextId = await bridge.setPreferredIp!(e.target.value);
+                      setIdentity(nextId);
+                      setSnapshot((prev) => (prev ? { ...prev, selectedIp: e.target.value } : prev));
+                    }}
+                  >
+                    {snapshot.localInterfaces.map((nic) => (
+                      <option key={nic.ip} value={nic.ip}>
+                        {nic.kind} · {nic.name} ({nic.ip}){nic.recommended ? " [推荐]" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               {identity.qrSvg && (
-                <div
-                  style={{ background: "#fff", padding: 8, borderRadius: 8, width: "fit-content" }}
-                  dangerouslySetInnerHTML={{ __html: identity.qrSvg }}
-                />
+                <div className="qr-frame" dangerouslySetInnerHTML={{ __html: identity.qrSvg }} />
               )}
               <div className="mono">{identity.fingerprintHex}</div>
               <div className="muted">6 位 SAS 校验码（防中间人攻击）：</div>
@@ -266,36 +348,6 @@ export function App({ bridge: customBridge }: AppProps) {
             </div>
 
             <div className="card">
-              {snapshot.pendingPairing && (
-                <div className="row-item" style={{ marginBottom: 12, border: "1px solid #3b82f6" }}>
-                  <div className="row-between">
-                    <strong>请求配对：{snapshot.pendingPairing.deviceName}</strong>
-                    <span className="pill accent">SAS: {snapshot.pendingPairing.sasCode}</span>
-                  </div>
-                  <div className="muted">请核对手机端显示的 6 位校验码是否一致</div>
-                  <div className="badges" style={{ marginTop: 8 }}>
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={async () =>
-                        setSnapshot(await bridge.approvePairing(snapshot.pendingPairing!.fingerprint))
-                      }
-                    >
-                      确认信任
-                    </button>
-                    <button
-                      type="button"
-                      className="btn danger"
-                      onClick={async () =>
-                        setSnapshot(await bridge.rejectPairing(snapshot.pendingPairing!.fingerprint))
-                      }
-                    >
-                      拒绝
-                    </button>
-                  </div>
-                </div>
-              )}
-
               <div className="card-title">
                 <span>局域网 / 蓝牙发现设备</span>
               </div>
@@ -658,6 +710,40 @@ export function App({ bridge: customBridge }: AppProps) {
           </section>
         )}
       </main>
+      </div>
+
+      {snapshot.pendingPairing && (
+        <div className="fluent-dialog-backdrop" role="dialog" aria-modal="true" aria-label="配对确认">
+          <div className="fluent-dialog">
+            <div className="card-title">
+              <span>请求配对：{snapshot.pendingPairing.deviceName}</span>
+              <span className="pill accent">{snapshot.pendingPairing.osName}</span>
+            </div>
+            <div className="muted">请核对手机端显示的 6 位后量子校验码是否完全一致：</div>
+            <div className="sas-box">{snapshot.pendingPairing.sasCode}</div>
+            <div className="badges" style={{ justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                className="btn danger"
+                onClick={async () =>
+                  setSnapshot(await bridge.rejectPairing(snapshot.pendingPairing!.fingerprint))
+                }
+              >
+                拒绝
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                onClick={async () =>
+                  setSnapshot(await bridge.approvePairing(snapshot.pendingPairing!.fingerprint))
+                }
+              >
+                确认信任
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

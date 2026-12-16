@@ -90,4 +90,19 @@ describe("Coval shared-ui App", () => {
       expect(screen.getByText("会议延期十分钟")).toBeInTheDocument();
     });
   });
+
+  it("supports Fluent NIC switching and theme toggle", async () => {
+    const bridge = new DemoWebBridge();
+    render(<App bridge={bridge} />);
+
+    const nicSelect = await screen.findByLabelText("选择广播网卡");
+    fireEvent.change(nicSelect, { target: { value: "192.168.1.105" } });
+    await waitFor(() => {
+      expect(screen.getByText(/coval:\/\/pair\/demo-preview-192\.168\.1\.105/)).toBeInTheDocument();
+    });
+
+    const themeBtn = screen.getByRole("button", { name: /主题：系统/ });
+    fireEvent.click(themeBtn);
+    expect(screen.getByRole("button", { name: /主题：浅色/ })).toBeInTheDocument();
+  });
 });
