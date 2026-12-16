@@ -147,3 +147,23 @@ To eliminate EV driver signing overhead, OS upgrade fragility, and BSOD risk (un
 ## 7. Optional Future Extensibility (MCP Adapter)
 
 Because all capabilities (files, clipboard, notifications, Tier 1/2 input, screen frame snapshots) route through `CapabilityManifest` and `coval.v1.Envelope` inside the Rust core, a local Model Context Protocol (MCP) server adapter can be exposed cleanly in future releases with explicit per-capability user consent.
+
+---
+
+## 8. Default Scenario Connectivity (Mobile Hotspot & Home Wi-Fi)
+
+To guarantee out-of-the-box connection reliability when both PC and Android phone/tablet share a mobile hotspot or home Wi-Fi (see full specification in [`docs/connectivity-and-discovery.md`](connectivity-and-discovery.md)):
+
+1. **Multi-NIC Filtering & Prioritization**: Both Windows and Android filter out virtual/tunnel adapters (`WSL`, `Hyper-V`, `VMware`, `Docker`, `Tailscale`, `Wintun`/`198.18.0.0/15`, `100.64.0.0/10`) and prioritize active physical Wi-Fi/Hotspot subnets.
+2. **Multi-IP QR Pairing (`QrPairingPayload` v2) & Happy Eyeballs**: QR codes embed up to 4 prioritized candidate LAN IPs (`ips[]`) alongside backward-compatible `host`. Android sorts candidates by `/24` subnet affinity and races PQ QUIC connections concurrently.
+3. **Bidirectional QUIC Dial & Firewall Self-Check**: When Windows Defender Firewall blocks inbound UDP `47890` on Public profiles (common on hotspots), Windows detects the missing rule via an actionable `InfoBar` prompt and proactively dials out to the Android peer's discovered IP:port once learned via mDNS or Bluetooth RFCOMM.
+4. **Serialized Android NSD & Portrait QR**: `NsdManager.resolveService` runs through a single-threaded queue (with API 34+ `ServiceInfoCallback` support and self-service filtering), and QR scanning is locked to portrait orientation.
+
+---
+
+## 9. Cross-Platform UI Architecture (MD3E & WinUI 3)
+
+Coval strictly separates shared Rust/transport core logic from platform-authentic UI shells (see [`docs/ui-design-system.md`](ui-design-system.md)):
+
+- **Android & Tablet (`apps/android`)**: Follows **Material Design 3 Expressive (MD3E)** with Dynamic Color, Expressive shape scale (`28.dp` hero containers, pill/split CTAs), spring motion physics, `WindowWidthSizeClass` adaptive Phone (`NavigationBar`) / Tablet (`NavigationRail` + two-pane) layouts, and modal SAS `BottomSheet`.
+- **Windows Desktop (`apps/shared-ui` + `apps/windows`)**: Follows **WinUI 3 / Fluent Design 2** with Mica/Acrylic window backdrop, custom draggable TitleBar, collapsible `NavigationView`, `InfoBar` network diagnostics, Bento overview with selectable NIC QR card, Fluent `ContentDialog` SAS confirmation, and automatic Light/Dark system theme parity.

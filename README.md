@@ -84,5 +84,8 @@ cargo check --manifest-path apps/windows/src-tauri/Cargo.toml
 
 ## Documentation
 - [System Architecture & OS Capability Boundaries](docs/architecture.md)
+- [Default Connectivity & Discovery (Hotspot / Home Wi-Fi & Portrait QR)](docs/connectivity-and-discovery.md)
+- [Cross-Platform UI/UX Design System (MD3E & WinUI 3)](docs/ui-design-system.md)
 - [Post-Quantum Cryptography & Threat Model](docs/security-pqc.md)
 - [Four-Phase Implementation Roadmap](docs/roadmap.md)
+- [Project Status & Continuity](PROJECT_STATUS.md)
