@@ -57,6 +57,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_identity,
+            commands::set_preferred_ip,
+            commands::fix_firewall_rule,
             commands::get_status,
             commands::start_lan_service,
             commands::connect_peer,

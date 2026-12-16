@@ -321,6 +321,8 @@ pub struct QrPairingPayload {
     pub fp: String,
     pub nonce: String,
     pub host: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ips: Vec<String>,
     pub port: u16,
     pub device_name: String,
 }
@@ -334,14 +336,61 @@ impl QrPairingPayload {
     ) -> Self {
         let mut nonce = [0u8; 32];
         OsRng.fill_bytes(&mut nonce);
+        let primary = host.into();
         Self {
             ver: 1,
             fp: fingerprint.to_hex(),
             nonce: URL_SAFE_NO_PAD.encode(nonce),
-            host: host.into(),
+            host: primary,
+            ips: Vec::new(),
             port,
             device_name: device_name.into(),
         }
+    }
+
+    /// Creates a v2 QR payload embedding up to 4 prioritized candidate LAN IPs
+    /// while keeping `host` populated for backward compatibility with v1 parsers.
+    pub fn new_with_ips(
+        fingerprint: DeviceFingerprint,
+        ips: Vec<String>,
+        port: u16,
+        device_name: impl Into<String>,
+    ) -> Self {
+        let mut nonce = [0u8; 32];
+        OsRng.fill_bytes(&mut nonce);
+        let deduped: Vec<String> = ips
+            .into_iter()
+            .filter(|s| !s.trim().is_empty())
+            .take(4)
+            .collect();
+        let primary = deduped
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "127.0.0.1".to_string());
+        Self {
+            ver: 2,
+            fp: fingerprint.to_hex(),
+            nonce: URL_SAFE_NO_PAD.encode(nonce),
+            host: primary,
+            ips: deduped,
+            port,
+            device_name: device_name.into(),
+        }
+    }
+
+    /// Returns all unique non-empty candidate hosts in priority order.
+    pub fn candidate_hosts(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if !self.host.trim().is_empty() && self.host != "0.0.0.0" {
+            out.push(self.host.clone());
+        }
+        for ip in &self.ips {
+            let trimmed = ip.trim();
+            if !trimmed.is_empty() && trimmed != "0.0.0.0" && !out.iter().any(|x| x == trimmed) {
+                out.push(trimmed.to_string());
+            }
+        }
+        out
     }
 
     pub fn to_uri(&self) -> Result<String, CryptoError> {
@@ -357,7 +406,7 @@ impl QrPairingPayload {
             .decode(encoded)
             .map_err(|e| CryptoError::InvalidQrPayload(format!("base64 decode failed: {e}")))?;
         let parsed: Self = serde_json::from_slice(&raw)?;
-        if parsed.ver != 1 {
+        if parsed.ver != 1 && parsed.ver != 2 {
             return Err(CryptoError::InvalidQrPayload(format!(
                 "unsupported version {}",
                 parsed.ver
@@ -417,5 +466,17 @@ mod tests {
         assert!(uri.len() < 320, "QR payload should be compact, got {} bytes", uri.len());
         let decoded = QrPairingPayload::from_uri(&uri).unwrap();
         assert_eq!(decoded, qr);
+
+        let qr_v2 = QrPairingPayload::new_with_ips(
+            id.fingerprint(),
+            vec!["192.168.43.12".into(), "192.168.1.42".into()],
+            47890,
+            "ThinkPad X1",
+        );
+        let uri_v2 = qr_v2.to_uri().unwrap();
+        assert!(uri_v2.len() < 420, "QR v2 payload should stay compact, got {} bytes", uri_v2.len());
+        let decoded_v2 = QrPairingPayload::from_uri(&uri_v2).unwrap();
+        assert_eq!(decoded_v2.ver, 2);
+        assert_eq!(decoded_v2.candidate_hosts(), vec!["192.168.43.12", "192.168.1.42"]);
     }
 }

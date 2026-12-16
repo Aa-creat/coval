@@ -87,6 +87,26 @@ fn active_peer(node: &CovalNode) -> Option<PeerHandle> {
     node.connected_peers().into_iter().next()
 }
 
+fn clone_node_and_handle() -> Result<(Arc<CovalNode>, tokio::runtime::Handle), String> {
+    let guard = runtime_cell()
+        .lock()
+        .map_err(|_| "runtime lock poisoned".to_string())?;
+    let rt_ref = guard.as_ref().ok_or("native node not started")?;
+    Ok((Arc::clone(&rt_ref.node), rt_ref.rt.handle().clone()))
+}
+
+fn connect_result_err(e: String) -> ConnectResult {
+    ConnectResult {
+        ok: false,
+        fingerprint: None,
+        device_name: None,
+        os_name: None,
+        sas_code: None,
+        requires_confirmation: false,
+        error: Some(e),
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_dev_coval_app_nativecore_CovalNative_nativeStartNode(
     mut env: JNIEnv,
@@ -334,14 +354,17 @@ pub extern "system" fn Java_dev_coval_app_nativecore_CovalNative_nativeConnectPe
             Some(DeviceFingerprint::from_hex(&fp_str).map_err(|e| e.to_string())?)
         };
 
-        let guard = runtime_cell()
-            .lock()
-            .map_err(|_| "runtime lock poisoned".to_string())?;
-        let rt_ref = guard.as_ref().ok_or("native node not started")?;
-        let handle = rt_ref
-            .rt
-            .block_on(rt_ref.node.connect_with_pin(addr, true, expected_fp))
-            .map_err(|e| e.to_string())?;
+        let (node, rt_handle) = clone_node_and_handle()?;
+        let handle = rt_handle
+            .block_on(async move {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(4),
+                    node.connect_with_pin(addr, true, expected_fp),
+                )
+                .await
+                .map_err(|_| format!("connection to {addr} timed out"))?
+                .map_err(|e| e.to_string())
+            })?;
 
         Ok(ConnectResult {
             ok: true,
@@ -356,15 +379,89 @@ pub extern "system" fn Java_dev_coval_app_nativecore_CovalNative_nativeConnectPe
 
     let out = match res {
         Ok(v) => v,
-        Err(e) => ConnectResult {
-            ok: false,
-            fingerprint: None,
-            device_name: None,
-            os_name: None,
-            sas_code: None,
-            requires_confirmation: false,
-            error: Some(e),
-        },
+        Err(connect_err) => connect_result_err(connect_err),
+    };
+    let json = serde_json::to_string(&out).unwrap_or_else(|_| r#"{"ok":false}"#.into());
+    new_jstring(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_coval_app_nativecore_CovalNative_nativeConnectAny(
+    mut env: JNIEnv,
+    _class: JClass,
+    hosts_json: JString,
+    port: jint,
+    expected_fp_hex: JString,
+) -> jstring {
+    let hosts_raw = get_str(&mut env, &hosts_json);
+    let fp_str = get_str(&mut env, &expected_fp_hex);
+
+    let res = (|| -> Result<ConnectResult, String> {
+        let hosts: Vec<String> = serde_json::from_str(&hosts_raw)
+            .map_err(|e| format!("invalid hosts_json: {e}"))?;
+        let addrs: Vec<SocketAddr> = hosts
+            .into_iter()
+            .filter_map(|h| format!("{}:{}", h.trim(), port).parse::<SocketAddr>().ok())
+            .collect();
+        if addrs.is_empty() {
+            return Err("no valid candidate IP addresses".into());
+        }
+        let expected_fp = if fp_str.trim().is_empty() {
+            None
+        } else {
+            Some(DeviceFingerprint::from_hex(&fp_str).map_err(|e| e.to_string())?)
+        };
+
+        let (node, rt_handle) = clone_node_and_handle()?;
+        let handle = rt_handle.block_on(async move {
+            let mut set = tokio::task::JoinSet::new();
+            for (idx, addr) in addrs.into_iter().enumerate() {
+                let node_c = Arc::clone(&node);
+                set.spawn(async move {
+                    if idx > 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis((idx as u64) * 50)).await;
+                    }
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(4),
+                        node_c.connect_with_pin(addr, true, expected_fp),
+                    )
+                    .await
+                    .map_err(|_| format!("{addr} timed out"))?
+                    .map_err(|e| format!("{addr}: {e}"))
+                });
+            }
+            let mut errors = Vec::new();
+            while let Some(joined) = set.join_next().await {
+                match joined {
+                    Ok(Ok(peer_handle)) => {
+                        set.abort_all();
+                        return Ok(peer_handle);
+                    }
+                    Ok(Err(err)) => errors.push(err),
+                    Err(join_err) => errors.push(join_err.to_string()),
+                }
+            }
+            Err(if errors.is_empty() {
+                "all connection attempts failed".into()
+            } else {
+                errors.join("; ")
+            })
+        })?;
+
+        Ok(ConnectResult {
+            ok: true,
+            fingerprint: Some(handle.peer.fingerprint.to_hex()),
+            device_name: Some(handle.peer.manifest.device_name),
+            os_name: Some(handle.peer.manifest.os_name),
+            sas_code: Some(handle.peer.sas_code),
+            requires_confirmation: !handle.peer.already_trusted,
+            error: None,
+        })
+    })();
+
+    let out = match res {
+        Ok(v) => v,
+        Err(e) => connect_result_err(e),
     };
     let json = serde_json::to_string(&out).unwrap_or_else(|_| r#"{"ok":false}"#.into());
     new_jstring(&mut env, &json)
@@ -416,11 +513,9 @@ pub extern "system" fn Java_dev_coval_app_nativecore_CovalNative_nativeSendClipb
 ) -> jboolean {
     let text_str = get_str(&mut env, &text);
     let ok = (|| -> Result<(), String> {
-        let guard = runtime_cell().lock().map_err(|_| "lock".to_string())?;
-        let rt_ref = guard.as_ref().ok_or("not started")?;
-        let peer = active_peer(&rt_ref.node).ok_or("no connected peer")?;
-        rt_ref
-            .rt
+        let (node, rt_handle) = clone_node_and_handle()?;
+        let peer = active_peer(&node).ok_or("no connected peer")?;
+        rt_handle
             .block_on(peer.send_clipboard("android-cb", text_str, "android"))
             .map(|_| ())
             .map_err(|e| e.to_string())
@@ -440,11 +535,9 @@ pub extern "system" fn Java_dev_coval_app_nativecore_CovalNative_nativeSendFile(
     let name_str = get_str(&mut env, &file_name);
     let ok = (|| -> Result<(), String> {
         let bytes = std::fs::read(&path_str).map_err(|e| e.to_string())?;
-        let guard = runtime_cell().lock().map_err(|_| "lock".to_string())?;
-        let rt_ref = guard.as_ref().ok_or("not started")?;
-        let peer = active_peer(&rt_ref.node).ok_or("no connected peer")?;
-        rt_ref
-            .rt
+        let (node, rt_handle) = clone_node_and_handle()?;
+        let peer = active_peer(&node).ok_or("no connected peer")?;
+        rt_handle
             .block_on(peer.send_file_bytes("android-tx", &name_str, &bytes, false))
             .map(|_| ())
             .map_err(|e| e.to_string())

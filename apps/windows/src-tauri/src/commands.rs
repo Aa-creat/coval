@@ -1,5 +1,5 @@
 use crate::bluetooth::{BluetoothManager, BtFrame, BtIncomingEvent};
-use crate::net::local_ipv4_addresses;
+use crate::net::{check_coval_firewall_rule, install_coval_firewall_rule, local_interfaces, local_ipv4_addresses, FirewallStatusDto, LocalInterfaceDto};
 use crate::vfs_proxy::SwitchableVfs;
 use coval_crypto::{
     DeviceFingerprint, HybridIdentity, QrPairingPayload, TrustedDevice, TrustedDeviceStore,
@@ -183,6 +183,9 @@ pub struct CovalStatusSnapshotDto {
     pub transport_mode: String,
     pub bluetooth_connected: bool,
     pub local_ips: Vec<String>,
+    pub local_interfaces: Vec<LocalInterfaceDto>,
+    pub selected_ip: Option<String>,
+    pub firewall_status: FirewallStatusDto,
     pub lan_listening_port: u16,
     pub active_peer_name: Option<String>,
     pub pending_pairing: Option<PendingPairingDto>,
@@ -217,6 +220,7 @@ pub struct CovalDesktopState {
     pub data_dir: PathBuf,
     pub download_dir: PathBuf,
     pub last_clipboard_from_peer: Mutex<Option<String>>,
+    pub preferred_ip: Mutex<Option<String>>,
 }
 
 impl CovalDesktopState {
@@ -249,10 +253,10 @@ impl CovalDesktopState {
         let initial_mount = mount_orch.status();
         let initial_cache_stats = vfs.cache_stats();
 
-        let local_ips: Vec<String> = local_ipv4_addresses()
-            .into_iter()
-            .map(|ip| ip.to_string())
-            .collect();
+        let ifaces = local_interfaces();
+        let selected_ip = ifaces.first().map(|i| i.ip.clone());
+        let local_ips: Vec<String> = ifaces.iter().map(|i| i.ip.clone()).collect();
+        let firewall_status = check_coval_firewall_rule();
 
         let manifest = CapabilityManifest::tier1_default("Windows PC", "Windows 11");
         let snapshot = CovalStatusSnapshotDto {
@@ -261,6 +265,9 @@ impl CovalDesktopState {
             transport_mode: "offline".into(),
             bluetooth_connected: false,
             local_ips,
+            local_interfaces: ifaces,
+            selected_ip: selected_ip.clone(),
+            firewall_status,
             lan_listening_port: 47890,
             active_peer_name: None,
             pending_pairing: None,
@@ -295,6 +302,7 @@ impl CovalDesktopState {
             data_dir,
             download_dir,
             last_clipboard_from_peer: Mutex::new(None),
+            preferred_ip: Mutex::new(selected_ip),
         })
     }
 }
@@ -378,20 +386,29 @@ fn manifest_to_dto(m: &CapabilityManifest) -> CapabilityManifestDto {
     }
 }
 
-#[tauri::command]
-pub fn get_identity(state: State<'_, Arc<CovalDesktopState>>) -> Result<IdentityInfoDto, String> {
+fn build_identity_dto(state: &Arc<CovalDesktopState>) -> Result<IdentityInfoDto, String> {
     let fp = state.identity.fingerprint();
-    let ips = local_ipv4_addresses();
-    let primary_ip = ips
-        .first()
+    let mut ips: Vec<String> = local_ipv4_addresses()
+        .into_iter()
         .map(|ip| ip.to_string())
-        .unwrap_or_else(|| "127.0.0.1".to_string());
+        .collect();
+    if let Ok(pref) = state.preferred_ip.lock() {
+        if let Some(ref sel) = *pref {
+            if ips.iter().any(|x| x == sel) {
+                ips.retain(|x| x != sel);
+                ips.insert(0, sel.clone());
+            }
+        }
+    }
+    if ips.is_empty() {
+        ips.push("127.0.0.1".to_string());
+    }
     let port = state
         .snapshot
         .lock()
         .map(|s| s.lan_listening_port)
         .unwrap_or(47890);
-    let qr = QrPairingPayload::new(fp, &primary_ip, port, "Windows Workstation")
+    let qr = QrPairingPayload::new_with_ips(fp, ips, port, "Windows Workstation")
         .to_uri()
         .map_err(|e| e.to_string())?;
     let qr_svg = qrcode::QrCode::new(qr.as_bytes())
@@ -415,6 +432,38 @@ pub fn get_identity(state: State<'_, Arc<CovalDesktopState>>) -> Result<Identity
 }
 
 #[tauri::command]
+pub fn get_identity(state: State<'_, Arc<CovalDesktopState>>) -> Result<IdentityInfoDto, String> {
+    build_identity_dto(&state)
+}
+
+#[tauri::command]
+pub fn set_preferred_ip(
+    ip: String,
+    state: State<'_, Arc<CovalDesktopState>>,
+) -> Result<IdentityInfoDto, String> {
+    if let Ok(mut pref) = state.preferred_ip.lock() {
+        *pref = Some(ip.clone());
+    }
+    if let Ok(mut snap) = state.snapshot.lock() {
+        snap.selected_ip = Some(ip);
+    }
+    build_identity_dto(&state)
+}
+
+#[tauri::command]
+pub fn fix_firewall_rule(
+    state: State<'_, Arc<CovalDesktopState>>,
+) -> Result<CovalStatusSnapshotDto, String> {
+    let port = state
+        .snapshot
+        .lock()
+        .map(|s| s.lan_listening_port)
+        .unwrap_or(47890);
+    install_coval_firewall_rule(port)?;
+    get_status_inner(&state)
+}
+
+#[tauri::command]
 pub fn get_status(state: State<'_, Arc<CovalDesktopState>>) -> Result<CovalStatusSnapshotDto, String> {
     get_status_inner(&state)
 }
@@ -433,10 +482,11 @@ pub fn get_status_inner(state: &Arc<CovalDesktopState>) -> Result<CovalStatusSna
         .clone();
     snap.trusted_devices = list_trusted_devices_inner(state)?;
     snap.peers = list_peers_inner(state);
-    snap.local_ips = local_ipv4_addresses()
-        .into_iter()
-        .map(|ip| ip.to_string())
-        .collect();
+    let ifaces = local_interfaces();
+    snap.local_ips = ifaces.iter().map(|i| i.ip.clone()).collect();
+    snap.local_interfaces = ifaces;
+    snap.selected_ip = state.preferred_ip.lock().ok().and_then(|g| g.clone());
+    snap.firewall_status = check_coval_firewall_rule();
     snap.bluetooth_connected = bt_connected;
     snap.transport_mode = if snap.connected {
         "quic".into()
@@ -643,9 +693,30 @@ pub async fn start_lan_service_inner(
                         addresses,
                         port: quic_port,
                     };
+                    let dial_addrs = peer.addresses.clone();
+                    let dial_port = peer.port;
                     if let Ok(mut list) = state_bt.bt_peers.lock() {
                         list.retain(|p| p.fingerprint != peer.fingerprint);
                         list.push(peer);
+                    }
+                    // Bidirectional QUIC dial fallback: if Windows inbound UDP is blocked,
+                    // proactively dial the peer's discovered LAN address.
+                    if active_quic_peer(&state_bt).is_none() && dial_port > 0 {
+                        if let Some(ip) = dial_addrs.into_iter().next() {
+                            if let Ok(guard) = state_bt.node.lock() {
+                                if let Some(ref node) = *guard {
+                                    let node_c = Arc::clone(node);
+                                    let addr = SocketAddr::new(ip, dial_port);
+                                    tauri::async_runtime::spawn(async move {
+                                        let _ = tokio::time::timeout(
+                                            std::time::Duration::from_secs(4),
+                                            node_c.connect_with_pin(addr, true, None),
+                                        )
+                                        .await;
+                                    });
+                                }
+                            }
+                        }
                     }
                 }
                 BtIncomingEvent::ClipboardReceived(text) => {
