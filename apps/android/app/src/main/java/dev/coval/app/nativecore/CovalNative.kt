@@ -24,6 +24,12 @@ object CovalNative {
         expectedFingerprintHex: String,
     ): String
 
+    external fun nativeConnectAny(
+        hostsJson: String,
+        port: Int,
+        expectedFingerprintHex: String,
+    ): String
+
     external fun nativeApprovePairing(fingerprintHex: String): Boolean
 
     external fun nativeRejectPairing(fingerprintHex: String)

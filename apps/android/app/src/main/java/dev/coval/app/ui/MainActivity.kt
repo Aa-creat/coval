@@ -61,11 +61,27 @@ class MainActivity : ComponentActivity() {
             runCatching {
                 val jsonStr = String(Base64.decode(b64, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING), Charsets.UTF_8)
                 val obj = JSONObject(jsonStr)
-                val host = obj.optString("host")
                 val port = obj.optInt("port", 47890)
                 val fp = obj.optString("fp")
-                if (host.isNotEmpty()) {
-                    CovalForegroundService.connectPeer(host, port, fp)
+                val candidates = mutableListOf<String>()
+                val ipsArr = obj.optJSONArray("ips")
+                if (ipsArr != null) {
+                    for (i in 0 until ipsArr.length()) {
+                        val ip = ipsArr.optString(i).trim()
+                        if (ip.isNotEmpty() && ip != "0.0.0.0" && !candidates.contains(ip)) {
+                            candidates.add(ip)
+                        }
+                    }
+                }
+                val host = obj.optString("host").trim()
+                if (host.isNotEmpty() && host != "0.0.0.0" && !candidates.contains(host)) {
+                    candidates.add(host)
+                }
+                if (candidates.isNotEmpty()) {
+                    if (!CovalForegroundService.running.value) {
+                        CovalForegroundService.start(this)
+                    }
+                    CovalForegroundService.connectPeerCandidates(candidates, port, fp)
                 }
             }
         }
@@ -120,7 +136,9 @@ class MainActivity : ComponentActivity() {
                     onScanQrCode = {
                         val opts = ScanOptions().apply {
                             setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                            setPrompt("扫描电脑端 Coval 配对二维码")
+                            setCaptureActivity(PortraitCaptureActivity::class.java)
+                            setOrientationLocked(true)
+                            setPrompt("请将电脑端 Coval 二维码置于框内")
                             setBeepEnabled(false)
                         }
                         qrScanLauncher.launch(opts)

@@ -214,8 +214,9 @@ class CovalForegroundService : Service() {
 
         // Register self so Windows can discover this phone
         val fpPrefix = _localFingerprint.value.take(16).ifEmpty { "android-coval" }
+        val localServiceName = "Coval-${Build.MODEL ?: "Android"}-${fpPrefix.take(6)}"
         val regInfo = NsdServiceInfo().apply {
-            serviceName = "Coval-${Build.MODEL ?: "Android"}"
+            serviceName = localServiceName
             serviceType = "_coval._udp."
             port = _localPort.value
             setAttribute("ver", "1")
@@ -235,18 +236,29 @@ class CovalForegroundService : Service() {
             manager.registerService(regInfo, NsdManager.PROTOCOL_DNS_SD, regListener)
         }
 
-        // Browse for Windows peers
-        val listener = object : NsdManager.DiscoveryListener {
-            override fun onDiscoveryStarted(regType: String) {}
-            override fun onServiceFound(service: NsdServiceInfo) {
-                @Suppress("DEPRECATION")
-                manager.resolveService(
-                    service,
-                    object : NsdManager.ResolveListener {
-                        override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
-                        override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-                            @Suppress("DEPRECATION")
-                            val host = serviceInfo.host?.hostAddress
+        // Serialized NSD resolve queue (Android throws FAILURE_ALREADY_ACTIVE on concurrent resolveService)
+        val resolveQueue = ArrayDeque<NsdServiceInfo>()
+        var resolving = false
+        val resolveLock = Any()
+
+        fun pumpNextResolve() {
+            val next = synchronized(resolveLock) {
+                if (resolving || resolveQueue.isEmpty()) return
+                resolving = true
+                resolveQueue.removeFirst()
+            }
+            @Suppress("DEPRECATION")
+            manager.resolveService(
+                next,
+                object : NsdManager.ResolveListener {
+                    override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                        synchronized(resolveLock) { resolving = false }
+                        pumpNextResolve()
+                    }
+                    override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                        @Suppress("DEPRECATION")
+                        val host = serviceInfo.host?.hostAddress
+                        if (!host.isNullOrBlank() && !host.startsWith("fe80:") && host != "127.0.0.1") {
                             val entry = DiscoveredDesktopPeer(
                                 serviceName = serviceInfo.serviceName,
                                 host = host,
@@ -256,8 +268,22 @@ class CovalForegroundService : Service() {
                             _discoveredPeers.value = (_discoveredPeers.value + entry)
                                 .distinctBy { "${it.host}:${it.port}" }
                         }
-                    },
-                )
+                        synchronized(resolveLock) { resolving = false }
+                        pumpNextResolve()
+                    }
+                },
+            )
+        }
+
+        // Browse for Windows peers
+        val listener = object : NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(regType: String) {}
+            override fun onServiceFound(service: NsdServiceInfo) {
+                if (service.serviceName == localServiceName) return
+                synchronized(resolveLock) {
+                    resolveQueue.addLast(service)
+                }
+                pumpNextResolve()
             }
 
             override fun onServiceLost(service: NsdServiceInfo) {
@@ -407,11 +433,72 @@ class CovalForegroundService : Service() {
                 NetworkInterface.getNetworkInterfaces()
                     ?.toList()
                     .orEmpty()
+                    .filter { iface ->
+                        val name = iface.name.lowercase()
+                        iface.isUp &&
+                            !iface.isLoopback &&
+                            !name.startsWith("tun") &&
+                            !name.startsWith("rmnet") &&
+                            !name.startsWith("ccmni") &&
+                            !name.startsWith("dummy")
+                    }
+                    .sortedBy { iface ->
+                        val name = iface.name.lowercase()
+                        when {
+                            name.startsWith("wlan") -> 0
+                            name.startsWith("ap") -> 1
+                            name.startsWith("eth") -> 2
+                            else -> 3
+                        }
+                    }
                     .flatMap { it.inetAddresses.toList() }
                     .filterIsInstance<Inet4Address>()
                     .filter { !it.isLoopbackAddress && !it.isLinkLocalAddress }
                     .mapNotNull { it.hostAddress }
+                    .distinct()
             }.getOrDefault(emptyList())
+        }
+
+        fun connectPeerCandidates(
+            hosts: List<String>,
+            port: Int,
+            expectedFingerprint: String = "",
+        ) {
+            val cleaned = hosts.map { it.trim() }.filter { it.isNotEmpty() && it != "0.0.0.0" }.distinct()
+            if (cleaned.isEmpty()) return
+            if (!CovalNative.loaded) {
+                _lastError.value = "原生 QUIC 核心未加载"
+                return
+            }
+            _lastError.value = null
+            val localPrefixes = enumerateLocalIpv4s().mapNotNull { ip ->
+                val parts = ip.split(".")
+                if (parts.size == 4) "${parts[0]}.${parts[1]}.${parts[2]}." else null
+            }
+            val sorted = cleaned.sortedBy { candidate ->
+                if (localPrefixes.any { candidate.startsWith(it) }) 0 else 1
+            }
+            Thread {
+                val resJson = CovalNative.nativeConnectAny(
+                    JSONArray(sorted).toString(),
+                    port,
+                    expectedFingerprint,
+                )
+                val obj = runCatching { JSONObject(resJson) }.getOrNull()
+                if (obj?.optBoolean("ok", false) == true) {
+                    _connectedPeerName.value = obj.optString("deviceName", "Windows PC")
+                    if (obj.optBoolean("requiresConfirmation", false)) {
+                        _pendingPairing.value = PendingPairingRequest(
+                            fingerprint = obj.optString("fingerprint"),
+                            deviceName = obj.optString("deviceName", "Windows PC"),
+                            osName = obj.optString("osName", "Windows"),
+                            sasCode = obj.optString("sasCode", "------"),
+                        )
+                    }
+                } else {
+                    _lastError.value = obj?.optString("error") ?: "连接失败（请确认同一热点/Wi-Fi 及电脑防火墙放行 UDP $port）"
+                }
+            }.start()
         }
 
         fun connectPeer(host: String, port: Int, expectedFingerprint: String = "") {
