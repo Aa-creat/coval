@@ -82,8 +82,8 @@ extern "C" HRESULT STDAPICALLTYPE DllGetClassObject(REFCLSID rclsid, REFIID /*ri
     if (ppv) *ppv = nullptr;
     (void)DEVPKEY_Coval_SessionNonce;
     (void)DEVPKEY_Coval_UserSid;
-    (void)CreateSession0SharedRing;
-    (void)SignalAnonymousReadyPipe;
+    (void)&CreateSession0SharedRing;
+    (void)&SignalAnonymousReadyPipe;
     if (rclsid == CLSID_CovalVirtualCameraMediaSource) {
         // Phase 3 wires IMFActivate -> IMFMediaSource NV12 frame emitter over CreateSession0SharedRing.
         return CLASS_E_CLASSNOTAVAILABLE;
