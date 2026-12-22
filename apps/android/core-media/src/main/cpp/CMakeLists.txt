@@ -1,0 +1,75 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(coval_rtc LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+include(FetchContent)
+
+# 1. MbedTLS 3.6.2 (static, no tests/programs)
+set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
+set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(MBEDTLS_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
+set(USE_SHARED_MBEDTLS_LIBRARY OFF CACHE BOOL "" FORCE)
+set(USE_STATIC_MBEDTLS_LIBRARY ON CACHE BOOL "" FORCE)
+
+FetchContent_Declare(
+    mbedtls
+    URL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.2/mbedtls-3.6.2.tar.bz2
+)
+FetchContent_MakeAvailable(mbedtls)
+
+list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+
+# 2. libopus 1.5.2 (static, 20ms In-band FEC audio)
+set(OPUS_BUILD_SHARED_LIBRARY OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+
+FetchContent_Declare(
+    opus
+    URL https://github.com/xiph/opus/archive/refs/tags/v1.5.2.tar.gz
+)
+FetchContent_MakeAvailable(opus)
+
+# 3. Upstream zero-fork libdatachannel (ICE libjuice + DTLS MbedTLS + PR-SCTP usrsctp)
+set(USE_MBEDTLS ON CACHE BOOL "" FORCE)
+set(USE_GNUTLS OFF CACHE BOOL "" FORCE)
+set(USE_NICE OFF CACHE BOOL "" FORCE)
+set(NO_WEBSOCKET ON CACHE BOOL "" FORCE)
+set(NO_MEDIA ON CACHE BOOL "" FORCE)
+set(NO_EXAMPLES ON CACHE BOOL "" FORCE)
+set(NO_TESTS ON CACHE BOOL "" FORCE)
+set(PREFER_SYSTEM_LIB OFF CACHE BOOL "" FORCE)
+
+FetchContent_Declare(
+    libdatachannel
+    GIT_REPOSITORY https://github.com/paullouisageneau/libdatachannel.git
+    GIT_TAG v0.22.4
+    GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(libdatachannel)
+
+add_library(coval_rtc SHARED
+    coval_rtc_jni.cpp
+)
+
+target_include_directories(coval_rtc PRIVATE
+    "${libdatachannel_SOURCE_DIR}/include"
+    "${opus_SOURCE_DIR}/include"
+)
+
+target_link_libraries(coval_rtc PRIVATE
+    datachannel-static
+    opus
+    mbedtls
+    mbedx509
+    mbedcrypto
+    android
+    log
+)
+
+# Thread-independent zero-fork socket network binding hook:
+# Rewrites all bind() calls inside datachannel-static / libjuice to __wrap_bind.
+target_link_options(coval_rtc PRIVATE "-Wl,--wrap=bind")

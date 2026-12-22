@@ -1,0 +1,11 @@
+<Project>
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Deterministic>true</Deterministic>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
+    <WarningsAsErrors>IL2026;IL2046;IL2050;IL2070;IL2075;IL2087;IL2091;SYSLIB1030;SYSLIB1054</WarningsAsErrors>
+  </PropertyGroup>
+</Project>

@@ -1,0 +1,45 @@
+# Coval v5.0 零写盘边缘唤醒与跨网即焚信令规范（Edge Doorbell & Signal）
+
+> 本文件定义 `infra/coval-edge/` 边缘辅助层的安全边界与 API 契约。该服务在断外网或纯局域网环境下完全可省（客户端静默退化为局域网 mDNS/UDP + 近场 BLE GATT 门铃，零报错）。
+
+---
+
+## 1. 安全设计铁律
+
+1. **UnifiedPush 零中转（0 SSRF）**：当目标 Android 设备配置了自托管 `UnifiedPush`（如 `ntfy`）HTTPS 端点时，**由拨号端直接向该 HTTPS URL 发起端到端加密 POST 请求**，官方 `Coval Edge` 绝不接受或代发任意外部 URL，从根源杜绝公网 SSRF 开放代理漏洞。
+2. **零数据库、零磁盘持久化（RAM-only Durable Objects）**：
+   - `Coval Edge` 不挂载任何 SQL/KV 持久化存储，不在 Durable Object 中调用 `ctx.storage.put()`；
+   - 仅使用两个按确定性哈希路由的纯内存 Durable Object 类：**`WakeGateDO`** 与 **`SignalBoxDO`**。
+3. **端到端载荷盲化**：唤醒正文与 WebRTC SDP/ICE 候选均由互信配对期派生的每对设备独立 32 字节密钥 `pairKey` 进行 **AES-256-GCM** 端到端加密，边缘节点仅见到不可解的密文 Blob。
+
+---
+
+## 2. 接口契约
+
+### 2.1 `POST /v1/ticket/issue` — 签发无状态加密 `WakeTicket`
+手机端更新自身 `fcmToken` 时调用，为每个已配对的 `callerDeviceId` 申请绑定凭据：
+- **请求体**：`{ "fcmToken": "<token>", "targetDeviceId": "<64-hex>", "callerAuthPubHash": "<64-hex>", "ttlSec": 2592000 }`
+- **网关处理**：使用网关环境变量持有的 256-bit 主密钥 `K_gw`，以 AES-256-GCM 封装 `{ fcmToken, targetDeviceId, callerAuthPubHash, expMs }` 输出不透明 `wakeTicket` 字符串返回给手机（手机再经 mTLS 安全同步给对应互信对端，**对端永不接触明文 `fcmToken`**）。
+
+### 2.2 `POST /v1/wake` — 路由至 `WakeGateDO(SHA256(targetDeviceId))`
+当用户显式发起跨房间/跨网操作且局域网与近场 BLE（5s 超时）均未响应时触发（**严禁在后台空闲重连循环中自动调用**）：
+- **请求体**：
+  ```json
+  {
+    "targetDeviceId": "<64-hex>",
+    "wakeTicket": "<base64url-aead-blob>",
+    "timestampMs": 1797998400000,
+    "nonceHex": "<32-hex>",
+    "callerProofHex": "<64-hex-hmac-or-ecdsa-sig>",
+    "e2eeDoorbellB64": "<max-512B-aes-gcm-ciphertext>"
+  }
+  ```
+- **`WakeGateDO` 内存态原子校验**：
+  1. 用 `K_gw` 解密 `wakeTicket`，校验 `expMs > now` 且内部 `targetDeviceId` 与请求一致；
+  2. 校验 `|now - timestampMs| <= 60_000`，核查内存 `recentNonces` 集合未重放，并验证 `callerProofHex` 与 `callerAuthPubHash` 匹配；
+  3. **15 分钟原子冷却**：检查内存 `lastWakeAtMs`；若 `now - lastWakeAtMs < 900_000`（15 分钟），返回 HTTP `429 Too Many Requests`（保护目标手机不被 Android 14–16 系统判定滥用高优 FCM 而静默降级）；
+  4. 调用 FCM HTTP v1 API 下发 `android.priority = "HIGH"` 的纯 Data Message（不含 `notification` 字段），并更新 `lastWakeAtMs = now`。
+
+### 2.3 `POST /v1/signal/{rendezvousId}` & `GET /v1/signal/{rendezvousId}` — 路由至 `SignalBoxDO`
+- `rendezvousId` 由互信双方按 `SHA-256("coval-rv-v5" || pairKey || timeBucket)` 派生。
+- `SignalBoxDO` 仅在纯内存字典中暂存 `offerBlob` 与 `answerBlob`（单条上限 `16 KiB` 密文），首次写入时注册 **`30 秒` Durable Object Alarm**；双方取走信令或满 30 秒 Alarm 触发时，立即清空内存引用自毁。

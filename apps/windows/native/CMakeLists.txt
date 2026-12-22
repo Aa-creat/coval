@@ -1,0 +1,20 @@
+cmake_minimum_required(VERSION 3.24)
+project(CovalWindowsNativeCom LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+add_compile_definitions(UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+
+add_library(Coval.ShellExt SHARED
+    ../Coval.ShellExt/ShellThumbnailProvider.cpp
+    ../Coval.ShellExt/Coval.ShellExt.def
+)
+target_link_libraries(Coval.ShellExt PRIVATE ole32 propsys shlwapi cldapi)
+
+add_library(Coval.VirtualCamSource SHARED
+    ../Coval.VirtualCamSource/VirtualCamSource.cpp
+    ../Coval.VirtualCamSource/Coval.VirtualCamSource.def
+)
+target_link_libraries(Coval.VirtualCamSource PRIVATE ole32 advapi32 cfgmgr32 mfplat mfuuid)

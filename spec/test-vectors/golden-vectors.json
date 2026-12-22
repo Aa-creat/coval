@@ -1,0 +1,111 @@
+{
+  "version": 5,
+  "sasCommitReveal": {
+    "fpInitiatorHex": "1111111111111111111111111111111111111111111111111111111111111111",
+    "fpResponderHex": "2222222222222222222222222222222222222222222222222222222222222222",
+    "nonceInitiatorHex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+    "nonceResponderHex": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+    "expectedCommitHex": "bad17e8a773db645956f800e0fcd3540c8ea80b405754bdf125043fa74889ac7",
+    "expectedSasCode": "046988"
+  },
+  "qrDirectionalHmac": {
+    "kQrHex": "3333333333333333333333333333333333333333333333333333333333333333",
+    "fpScannerHex": "4444444444444444444444444444444444444444444444444444444444444444",
+    "fpHostHex": "5555555555555555555555555555555555555555555555555555555555555555",
+    "sessionNonceHex": "6666666666666666666666666666666677777777777777777777777777777777",
+    "expectedScannerTagHex": "db7fd49e0f4cb6f2a9332ffd0128d44e0412b26abdccf17f1678afc748dcc9c0",
+    "expectedHostTagHex": "754ef59e156e2040915f0c778beab6f97ae0f0c848188d9d3704324a15d351a4"
+  },
+  "fileIdentity": {
+    "deviceId": "0f1e2d3c0f1e2d3c0f1e2d3c0f1e2d3c0f1e2d3c0f1e2d3c0f1e2d3c0f1e2d3c",
+    "posixPath": "/storage/emulated/0/DCIM/2026:12:22*photo?.jpg ",
+    "expectedBlobHex": "43564649014030663165326433633066316532643363306631653264336330663165326433633066316532643363306631653264336330663165326433633066316532643363002f2f73746f726167652f656d756c617465642f302f4443494d2f323032363a31323a32322a70686f746f3f2e6a706720",
+    "rawSegment": "2026:12:22*photo?.jpg ",
+    "expectedSanitizedDisplayName": "2026_12_22_photo_.jpg_"
+  },
+  "binaryFraming": {
+    "dataChunkHeader": {
+      "streamId": 7,
+      "offset": 524288,
+      "priority": 0,
+      "flags": 1,
+      "payloadLen": 16384,
+      "expectedHeaderHex": "0000000700000000000800000000000100004000"
+    },
+    "mediaFragmentHeader": {
+      "streamEpoch": 3,
+      "frameId": 1024,
+      "fragIdx": 1,
+      "fragTotal": 4,
+      "flags": 1,
+      "captureMonoUs": 9876543210,
+      "expectedHeaderHex": "03000004000001000401000000024cb016ea"
+    }
+  },
+  "sessionArbitration": [
+    {
+      "name": "rule_a_same_direction_new_boot_replaces_old",
+      "existing": {
+        "dialerId": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "listenerId": "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f",
+        "remoteBootId": "boot-old",
+        "connSeq": 42
+      },
+      "incoming": {
+        "dialerId": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "listenerId": "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f",
+        "remoteBootId": "boot-new",
+        "connSeq": 1
+      },
+      "expectedDecision": "REPLACE_EXISTING"
+    },
+    {
+      "name": "rule_a_same_direction_same_boot_stale_seq_rejected",
+      "existing": {
+        "dialerId": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "listenerId": "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f",
+        "remoteBootId": "boot-same",
+        "connSeq": 10
+      },
+      "incoming": {
+        "dialerId": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "listenerId": "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f",
+        "remoteBootId": "boot-same",
+        "connSeq": 9
+      },
+      "expectedDecision": "REJECT_INCOMING"
+    },
+    {
+      "name": "rule_b_cross_direction_keeps_smaller_dialer_incoming",
+      "existing": {
+        "dialerId": "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f",
+        "listenerId": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "remoteBootId": "boot-peer",
+        "connSeq": 99
+      },
+      "incoming": {
+        "dialerId": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "listenerId": "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f",
+        "remoteBootId": "boot-peer",
+        "connSeq": 1
+      },
+      "expectedDecision": "KEEP_INCOMING_CLOSE_EXISTING_DUPLICATE"
+    },
+    {
+      "name": "rule_b_cross_direction_keeps_smaller_dialer_existing",
+      "existing": {
+        "dialerId": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "listenerId": "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f",
+        "remoteBootId": "boot-peer",
+        "connSeq": 1
+      },
+      "incoming": {
+        "dialerId": "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f",
+        "listenerId": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "remoteBootId": "boot-peer",
+        "connSeq": 99
+      },
+      "expectedDecision": "KEEP_EXISTING_CLOSE_INCOMING_DUPLICATE"
+    }
+  ]
+}

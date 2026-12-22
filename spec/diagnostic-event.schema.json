@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://coval.dev/spec/v5/diagnostic-event.schema.json",
+  "title": "Coval v5 DiagnosticEvent",
+  "description": "Redacted structured diagnostic event stored in the 10 MB circular black-box log.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["seq", "monoMs", "level", "subsystem", "event", "details"],
+  "properties": {
+    "seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "monoMs": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "level": {
+      "type": "string",
+      "enum": ["info", "warn", "error"]
+    },
+    "subsystem": {
+      "type": "string",
+      "enum": ["transport", "pairing", "arbitration", "doorbell", "vfs", "media", "tier2", "system"]
+    },
+    "event": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 96
+    },
+    "peerIdPrefix": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-f]{8,16}$"
+    },
+    "errorCode": {
+      "type": ["string", "null"],
+      "maxLength": 64
+    },
+    "details": {
+      "type": "object",
+      "description": "Redacted key-value diagnostics. Must NEVER contain clipboard text, file names, notification bodies, or cryptographic secrets."
+    }
+  }
+}

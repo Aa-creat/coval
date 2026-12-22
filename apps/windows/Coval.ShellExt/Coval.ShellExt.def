@@ -1,0 +1,4 @@
+LIBRARY "Coval.ShellExt"
+EXPORTS
+    DllGetClassObject   PRIVATE
+    DllCanUnloadNow     PRIVATE

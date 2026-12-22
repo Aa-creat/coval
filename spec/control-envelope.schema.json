@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://coval.dev/spec/v5/control-envelope.schema.json",
+  "title": "Coval v5 ControlEnvelope",
+  "description": "Wire-level JSON control frame envelope carried over ISessionTransport control channel.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["v", "id", "monoMs", "type", "payload"],
+  "properties": {
+    "v": {
+      "type": "integer",
+      "const": 5
+    },
+    "id": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 64
+    },
+    "replyTo": {
+      "type": ["string", "null"],
+      "minLength": 8,
+      "maxLength": 64
+    },
+    "monoMs": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Sender monotonic clock timestamp in milliseconds."
+    },
+    "type": {
+      "type": "string",
+      "enum": [
+        "hello",
+        "hello_ack",
+        "ping",
+        "pong",
+        "sas_commit",
+        "sas_reply_nonce",
+        "sas_reveal",
+        "qr_auth",
+        "pairing_confirm",
+        "pairing_reject",
+        "unpair",
+        "duplicate_close",
+        "capability_manifest",
+        "capability_delta",
+        "stream_ticket_issue",
+        "clipboard_push",
+        "notification_event",
+        "notification_action",
+        "vfs_list",
+        "vfs_list_result",
+        "vfs_stat",
+        "vfs_stat_result",
+        "vfs_mutate",
+        "vfs_mutate_result",
+        "rtc_signal",
+        "input_event",
+        "error"
+      ]
+    },
+    "payload": {
+      "type": "object"
+    }
+  }
+}

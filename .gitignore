@@ -1,0 +1,68 @@
+# Local reverse-engineering reference packages in workspace root
+/*.exe
+/*.apk
+/*.apkm
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vs/
+.vscode/
+*.swp
+*.swo
+*.user
+*.suo
+
+# Secrets & certificates
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.pem
+*.key
+.env
+.env.*
+*.local.json
+
+# Logs & diagnostics
+*.log
+diagnostics/
+
+# .NET / WinUI / C++ (Windows)
+bin/
+obj/
+**/bin/
+**/obj/
+out/
+build-native/
+**/build-native/
+x64/
+ARM64/
+Win32/
+TestResults/
+**/TestResults/
+*.aps
+*.ncb
+*.opendb
+*.VC.db
+*.VC.VC.opendb
+
+# Android / Gradle / NDK
+.gradle/
+.cxx/
+**/.cxx/
+apps/android/build/
+apps/android/*/build/
+local.properties
+captures/
+*.aab
+
+# Cloudflare Worker / Edge
+node_modules/
+**/node_modules/
+.wrangler/
+**/.wrangler/
+dist/
+**/dist/

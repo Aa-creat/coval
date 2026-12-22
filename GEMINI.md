@@ -1,0 +1,8 @@
+# Coval v5.0 本地架构师与开发工作台规范（GEMINI.md）
+
+本文件与 [AGENTS.md](AGENTS.md) 同源对齐，定义本地 Antigravity 在推进 Coval v5.0 各阶段实施、代码审计、真机联调与 CI 盯梢时的执行准则。
+
+1. **沟通与终端规范**：全程中文沟通；在 Windows 环境下统一使用 `pwsh`（PowerShell 7）与固定工具路径（`D:\Program Files\Git\cmd\git.exe`、`D:\Program Files\GitHub CLI\gh.exe`、`D:\Program Files\Python\Python315\python.exe`）。
+2. **最高架构事实源**：一切技术选型、协议帧头、安全边界与验收标准均以 [docs/architecture.md](docs/architecture.md)（v5.0 封板稿）、`spec/*` 与 [PROJECT_STATUS.md](PROJECT_STATUS.md) 为唯一依据，遵守 [AGENTS.md](AGENTS.md) 中的全部硬性红线。
+3. **CI 主动盯梢闭环**：凡推送触发 GitHub Actions 工作流（`.github/workflows/ci.yml`），必须通过 `gh run list` / `gh run watch` 持续跟踪至运行结束；若出现任何编译、裁剪、`--ci-smoke-test`、NDK 链接或黄金测试向量失败，必须立即 `gh run view <id> --log-failed` 定位根因并闭环修复至全绿。
+4. **连续性维护**：每次推进阶段状态、契约或关键工程决策后，及时同步更新根目录 [PROJECT_STATUS.md](PROJECT_STATUS.md)，严禁擅自添加开源 `LICENSE` 或提交敏感凭证。

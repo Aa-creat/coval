@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://coval.dev/spec/v5/capability-manifest.schema.json",
+  "title": "Coval v5 CapabilityManifest",
+  "description": "Dynamic per-device capability and tier state exchanged during HELLO and updated via capability_delta.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["deviceId", "deviceName", "platform", "protocolVersion", "activeTier", "powerScore", "features"],
+  "properties": {
+    "deviceId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "deviceName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "platform": {
+      "type": "string",
+      "enum": ["windows", "android"]
+    },
+    "protocolVersion": {
+      "type": "integer",
+      "minimum": 5
+    },
+    "activeTier": {
+      "type": "integer",
+      "enum": [1, 2]
+    },
+    "powerScore": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "features": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cloudFilesVfs",
+        "thumbnails",
+        "clipboardAutoPush",
+        "notificationsInlineReply",
+        "sctpScreenCast",
+        "virtualWebcam",
+        "tier2MultiWindow"
+      ],
+      "properties": {
+        "cloudFilesVfs": { "type": "boolean" },
+        "thumbnails": { "type": "boolean" },
+        "clipboardAutoPush": { "type": "boolean" },
+        "notificationsInlineReply": { "type": "boolean" },
+        "sctpScreenCast": { "type": "boolean" },
+        "virtualWebcam": { "type": "boolean" },
+        "tier2MultiWindow": { "type": "boolean" }
+      }
+    }
+  }
+}
