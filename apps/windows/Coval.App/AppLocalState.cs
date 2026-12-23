@@ -374,6 +374,7 @@ internal static class AppLocalState
         }
         themePanel.Children.Add(themeRow);
         root.Children.Add(WrapFluentCard(themePanel));
+        root.Children.Add(EdgeSettingsStore.BuildEdgeSettingsCard());
         return new ScrollViewer { Content = root };
     }
 }

@@ -9,7 +9,7 @@
 - **项目定位**：面向个人多设备的原生跨平台协同套件（N-to-N 拓扑：Windows 11 ↔ Android、Android ↔ Android、Windows ↔ Windows），融合无特权 Tier 1 常驻底座与按需 Tier 2 UID 2000 特权增强层。
 - **架构基线**：**Coval v5.0 终极实施级冻结版**（详见 [docs/architecture.md](docs/architecture.md)）。
 - **开发模式**：**本地编译迭代为主**（不强依赖云端 CI；`.github/workflows/` 与 `infra/coval-edge/` 留待后续按需引入）。
-- **当前所处阶段**：**Phase 1（永不断联多端底座）— Active（有线 USB + 纯 Wi-Fi 局域网双通道跨机 TLS 1.3 mTLS + SAS + 双端新 UI 全部实机打通！）**。
+- **当前所处阶段**：**Phase 1（永不断联多端底座）— Done (Verified on Real Devices)**；**Phase 2（单一 SyncRoot 云盘与日常协同）— Active（已解锁）**。
 
 ---
 
@@ -28,8 +28,8 @@
 | 阶段 | 状态 | 核心交付与本地实测结论 |
 | :--- | :--- | :--- |
 | **Phase 0：契约冻结与双端骨架** | **Done (Verified Locally)** | 1. 清空旧版项目历史并以孤儿提交重开 `main`；<br/>2. Windows `.NET 10.0.405` `Coval.Core.Tests` **2/2 通过**、`Coval.App` `PublishTrimmed` 自包含发布成功且实跑 `Coval.App.exe --ci-smoke-test` 退出码 **`0`**；<br/>3. MSVC `/MT` 编通 `Coval.ShellExt.dll`（120 KB）与 `Coval.VirtualCamSource.dll`（104 KB）；<br/>4. Android `Gradle 8.11.1 + NDK 28.2 + CMake 3.22.1` 全部 4 个测试模块通过、`libcoval_rtc.so`（零 Fork `libdatachannel v0.22.4 + MbedTLS 3.6.2 + libopus 1.5.2 + -Wl,--wrap=bind + rtcSetSctpSettings`）编通、`app-debug.apk` 打包成功 |
-| **Phase 1：永不断联多端底座** | **Active** | mTLS（ECDSA P-256）、`Commit-then-Reveal` 与方向分离 `k_qr` 配对、双向吊销、`ISessionTransport`（LAN/USB 控制+`256 KiB` 抢占池）、正交裁决、双 Android 权重拨号 + 20s 爆发、BLE + UnifiedPush + `WakeGateDO` FCM、ADB `5037` + UID 强校验 USB 唤醒、双 FGS、NSIS `Profile=Any` 与 10 MB 黑匣子 |
-| **Phase 2：单一 SyncRoot 云盘与日常协同** | **Locked** | `256 KiB` 抢占文件流、Win11 单一 `%USERPROFILE%\Coval\` `cldapi.dll` SyncRoot（动态设备目录 + `FileIdentity` 4 KB 无损路径 + 8s 超时 + 2 GB LRU 脱水 + 搜索豁免）、`Coval.ShellExt.dll` `IInitializeWithItem` 缩略图、OLE 拖出屏障、多端剪贴板（大图分流 + 密码拦截）、通知内联回复与桌面 Hub |
+| **Phase 1：永不断联多端底座** | **Done (Verified on Real Devices)** | mTLS（ECDSA P-256）、`Commit-then-Reveal` SAS/QR 配对、双向吊销/取消配对、三端 N-to-N 全互联（PC + 手机 + 平板）、正交去重裁决、有线 USB `5037` + UID 强校验唤醒、双 FGS、WinRT BLE GATT 客户端 + Android BLE 外设攻克 ColorOS 17 `StrictMode-1` 挂后台+锁屏 65s 零断连、10 MB 黑匣子、NSIS `Profile=Any`、可选自托管 `infra/coval-edge/`（RAM-only `WakeGateDO`/`SignalBoxDO`）及双端可选设置入口与 HTTPS 客户端全线闭环 |
+| **Phase 2：单一 SyncRoot 云盘与日常协同** | **Active** | `256 KiB` 抢占文件流、Win11 单一 `%USERPROFILE%\Coval\` `cldapi.dll` SyncRoot（动态设备目录 + `FileIdentity` 4 KB 无损路径 + 8s 超时 + 2 GB LRU 脱水 + 搜索豁免）、`Coval.ShellExt.dll` `IInitializeWithItem` 缩略图、OLE 拖出屏障、多端剪贴板（大图分流 + 密码拦截）、通知内联回复与桌面 Hub |
 | **Phase 3：双端同栈 SCTP 音视频与跨网** | **Locked** | 双端零 Fork `libdatachannel`（`rtcSetSctpSettings(RTCC)` + `__wrap_bind`）+ `libopus`、视频 `maxRetransmits=2` + 水位/SRTT ABR + `PLI/Epoch++`、音频 Opus FEC、min-RTT 晶振同步、`Vortice` 低延迟硬解 + MMCSS、`Coval.VirtualCamSource.dll`（`AddProperty` + `SECURITY_ANONYMOUS` 管道 + `Global\` 环）、跨屏键鼠 800ms 熔断、`WanWebRtcSession`（32 KiB 退让）+ `SignalBoxDO` |
 | **Phase 4：Tier 2 单包三路特权增强** | **Locked** | 单包内置 `libadb.so` / PC USB / Shizuku 三路拉起 UID 2000 `CovalAgentMain` + `CleanupWatchdogMain`、`Binder + socketpair FD` 合规视频通道、`DisplayManager.createVirtualDisplay` 多应用小窗、按需 `:ime` 中文直输、无弹窗/熄屏投屏、真后台双向剪贴板 |
 
@@ -56,17 +56,16 @@
   .\gradlew.bat --no-daemon testDebugUnitTest assembleDebug
   ```
 
-### 下一步待办（当前进入实机测试阶段）
-- **Phase 1 本机可验证能力已全部闭环**：
-  - Windows：`DeviceIdentity`（ECDSA P-256 + `SHA-256(SPKI)`）、`TrustStore`（含双向吊销）、`ControlFrameCodec`、`DataChunkStreamCodec`、`PriorityChunkScheduler`、`ReconnectStateMachine`、`SasPairingInitiator/Responder`、`QrPairingVerifier`、`QrPairUriCodec`、`WeightedDialPolicy`、`BlackBoxLogger`（10 MB 脱敏轮转）、`DoorbellCrypto` / `DirectUnifiedPushClient`、`LanTlsSessionTransport`（真实 TLS 1.3 mTLS）、`PeerSessionManager`（正交裁决）、`AdbUsbWakeClient`、`LanBeaconDiscovery`、`coval-firewall.nsi`（`Profile=Any`）。
-    - 验证结论：`Coval.Core.Tests` **11/11 通过**（含本机 loopback mTLS + SAS + QR + 吊销 + 黑匣子 + 门铃）、`PublishTrimmed` 裁剪发布成功且 `Coval.App.exe --ci-smoke-test` 退出码 `0`。
-  - Android：`ControlFrameCodec`、`DataChunkStreamCodec`、`PriorityChunkScheduler`、`SasPairingInitiator/Responder`、`QrPairingVerifier`、`DoorbellCrypto`、`TrustStore`、`WeightedDialPolicy`、`ReconnectStateMachine`、`BlackBoxLogger`、`LinkForegroundService`（`connectedDevice` + `NetworkCallback` 20s 入网爆发 + `UsbWakeBus`）、`MediaCastForegroundService`（动态权限位掩码）、`UsbBootstrapProvider`（UID 强校验 + 唤醒总线）、`MainActivity`（Phase 1 控制台）。
-    - 验证结论：`:core-transport` / `:core-session` / `:core-capabilities` / `:app` `testDebugUnitTest` 全部通过，`app-debug.apk` 打包成功；全仓源码 450 行红线 0 违规。
-- **待实机验证项（连接 Android 14–16 真机后执行）**：
-  1. `adb install -r apps/android/app/build/outputs/apk/debug/app-debug.apk`，验证 `LinkForegroundService` 在拒绝蓝牙权限下正常以 `connectedDevice` 启动无异常；
-  2. 验证 USB 反向隧道与 `content call --uri content://dev.coval.app.usbbootstrap --method wake_usb --extra port:i:47820`（SHELL UID 2000 放行，第三方应用调用被 `SecurityException` 拦截）；
-  3. 验证 Wi-Fi 切换 / 熄屏断网重连时的 20s 入网爆发与黑匣子脱敏日志；
-  4. 实机通过后，补充真机联调闭环（Android 端真实 `LanTlsSocket` 与 Windows 跨机 mTLS 联调、BLE GATT 广播/扫描、UnifiedPush/FCM 真机推拉），即可收口 Phase 1 并解锁 Phase 2。
+### 下一步待办（Phase 1 已彻底收口，正式解锁 Phase 2）
+- **Phase 1 验收归档**：
+  - Windows：`Coval.Core.Tests` **12/12 通过**、`PublishTrimmed` 零裁剪告警自包含发布成功且 `Coval.App.exe --ci-smoke-test` 退出码 **`0`**；
+  - Android：`:core-transport` / `:core-session` / `:core-capabilities` / `:app` 全量单测通过，`app-debug.apk` 打包成功并在手机 `PLF110` 与平板 `TB373FU` 无线 ADB 实机安装启动验收通过；
+  - Edge：`infra/coval-edge/` 单元测试 **4/4 通过**（可选自托管，默认留空零外网依赖）；
+  - 红线：全仓业务源码严格 `<= 450` 行 **0 违规**。
+- **Phase 2 启动项**：
+  1. 打通 `256 KiB` 抢占式文件数据流与目录枚举协议（双端契约 + 单测）；
+  2. 落地 Windows 11 单一 `%USERPROFILE%\Coval\` `cldapi.dll` SyncRoot 与 `Coval.ShellExt.dll` `IInitializeWithItem` 缩略图；
+  3. 落地多端剪贴板（含敏感内容拦截与大图分流）及通知互通。
 - 注：Phase 3 接入 Windows 端真实 `datachannel.dll` 时，需核对 `Coval.Transport.WebRtc/RtcNative.cs` 的 `RtcSctpSettings` 字段顺序与 `libdatachannel v0.22.4` `rtc.h` 一致（Android 端 C++ 已实测编通）。
 
 ---
@@ -74,6 +73,11 @@
 ## 5. 最近会话记录
 
 - **2026-12-24**：
+  - **Phase 1（永不断联多端底座）彻底收口并正式解锁 Phase 2**：
+    - 双端补齐**可选自托管远程唤醒服务**客户端与设置入口（默认留空即纯局域网/近场蓝牙零外网依赖，零硬编码私人域名/密钥）：
+      - Windows：新增 [EdgeDoorbellClient.cs](apps/windows/Coval.Core/Doorbell/EdgeDoorbellClient.cs)（`System.Text.Json` Source Generator 零反射、强制 HTTPS、`HMAC-SHA256` 调用方证明）、[EdgeDoorbellClientTests.cs](apps/windows/Coval.Core.Tests/EdgeDoorbellClientTests.cs) 与 [EdgeSettingsStore.cs](apps/windows/Coval.App/EdgeSettingsStore.cs) 并接入 [AppLocalState.cs](apps/windows/Coval.App/AppLocalState.cs)「设置」页；
+      - Android：新增 [EdgeDoorbellClient.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/EdgeDoorbellClient.kt)、[EdgeDoorbellClientTest.kt](apps/android/core-transport/src/test/kotlin/dev/coval/core/transport/EdgeDoorbellClientTest.kt) 与 [EdgeRelaySettingsCard.kt](apps/android/app/src/main/kotlin/dev/coval/app/ui/EdgeRelaySettingsCard.kt) 并接入 [SettingsTab.kt](apps/android/app/src/main/kotlin/dev/coval/app/ui/SettingsTab.kt)；
+    - 全量验收全绿：Windows `Coval.Core.Tests` **12/12** + `PublishTrimmed` + `--ci-smoke-test` 退出码 **`0`**；Android 全模块单测 + `assembleDebug` 全绿并经无线 ADB 覆盖安装启动至 `PLF110` 与 `TB373FU`；全仓业务源码 `<= 450` 行 **0 违规**。
   - **Cloudflare Workers + RAM-only Durable Objects 可选自托管边缘层（`infra/coval-edge/`）落地与安全加固（无需 VPS）**：
     - 依据 [spec/edge-doorbell.md](spec/edge-doorbell.md) 完成可由用户自行部署的 [infra/coval-edge/](infra/coval-edge/wrangler.toml)（支持一键部署至个人 Cloudflare Workers + 自定义域名，关闭 `workers.dev` 与 `previews_enabled: false`；客户端默认留空、纯局域网/BLE 零外网依赖运行，按需在设置中填写自托管地址与凭据）；
     - **安全加固**：AES-256-GCM 绑定 AAD（`coval-wake-ticket-v5`）、`/v1/ticket/issue` 强制常量时间 `Bearer` 鉴权（Fail-Closed）、请求体硬限流（`4/8/20 KiB` 防 OOM）、全响应强制安全头（`HSTS`/`CSP`/`no-store`/`nosniff`/`DENY`/`no-referrer`，零 CORS）、`WakeGateDO`（`MAX_RECENT_NONCES=1024` 防重放 + 15 分钟冷却 `429`）与 `SignalBoxDO`（`16 KiB` 读后即焚 + `30s` Alarm 自毁，零 `ctx.storage.put()`）；密钥 `K_GW_HEX` 与 `EDGE_ISSUE_TOKEN` 均通过 Cloudflare Encrypted Secrets 注入，永不写入代码或提交 Git；

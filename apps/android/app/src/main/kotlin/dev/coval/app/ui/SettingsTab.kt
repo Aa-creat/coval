@@ -233,6 +233,8 @@ fun SettingsTab(
             }
         }
 
+        EdgeRelaySettingsCard()
+
         // Utility diagnostics (tucked cleanly inside Settings, never in main nav)
         Surface(
             modifier = Modifier.fillMaxWidth(),

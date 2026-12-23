@@ -1,0 +1,63 @@
+using System.Net;
+using System.Security.Cryptography;
+using Coval.Core.Doorbell;
+using Xunit;
+
+namespace Coval.Core.Tests;
+
+public sealed class EdgeDoorbellClientTests
+{
+    private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> handler) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(handler(request));
+    }
+
+    [Fact]
+    public async Task EdgeDoorbellClient_RequiresHttps_AndSendsBearerAndWakePayload()
+    {
+        string? seenAuth = null;
+        string? seenPath = null;
+        using var http = new HttpClient(new StubHandler(req =>
+        {
+            seenPath = req.RequestUri?.AbsolutePath;
+            seenAuth = req.Headers.Authorization?.ToString();
+            if (seenPath == "/v1/ticket/issue")
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"wakeTicket":"tok_abc","expMs":9999999999999}""")
+                };
+            }
+            if (seenPath == "/v1/wake")
+            {
+                var r = new HttpResponseMessage((HttpStatusCode)429);
+                r.Headers.TryAddWithoutValidation("Retry-After", "900");
+                return r;
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"ok":true}""") };
+        }));
+
+        var client = new EdgeDoorbellClient(http);
+        await Assert.ThrowsAsync<ArgumentException>(() => client.CheckHealthAsync(new Uri("http://insecure.example.com")));
+
+        var baseUri = new Uri("https://edge.example.com");
+        Assert.True(await client.CheckHealthAsync(baseUri));
+
+        string targetId = new('a', 64);
+        string callerHash = new('b', 64);
+        EdgeTicketIssueResponse? issued = await client.IssueWakeTicketAsync(
+            baseUri,
+            "secret_token_123",
+            new EdgeTicketIssueRequest("fcm_tok", targetId, callerHash));
+        Assert.NotNull(issued);
+        Assert.Equal("tok_abc", issued!.WakeTicket);
+        Assert.Equal("Bearer secret_token_123", seenAuth);
+
+        byte[] pairKey = RandomNumberGenerator.GetBytes(32);
+        EdgeWakeResult wakeRes = await client.SendWakeAsync(baseUri, targetId, callerHash, "tok_abc", pairKey, "wake");
+        Assert.Equal(429, wakeRes.StatusCode);
+        Assert.False(wakeRes.Accepted);
+        Assert.Equal(900, wakeRes.RetryAfterSec);
+    }
+}
