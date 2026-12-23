@@ -31,6 +31,7 @@ internal sealed class LanHubEngine : IDisposable
     private readonly DeviceIdentity _identity;
     private readonly TrustStore _trustStore;
     private readonly PeerSessionManager _sessionMgr;
+    private readonly Phase2SynergyHub _synergyHub;
     private readonly WindowsBleDoorbellClient _bleClient;
     private readonly CancellationTokenSource _cts = new();
     private readonly Dictionary<string, LiveDiscoveredPeer> _discoveredPeers = new(StringComparer.Ordinal);
@@ -59,10 +60,11 @@ internal sealed class LanHubEngine : IDisposable
         NearbyPeersChanged?.Invoke();
     }
 
-    public LanHubEngine(DeviceIdentity identity, TrustStore trustStore, PeerSessionManager sessionMgr)
+    public LanHubEngine(DeviceIdentity identity, TrustStore trustStore, PeerSessionManager sessionMgr, Phase2SynergyHub synergyHub)
     {
         _identity = identity;
         _trustStore = trustStore;
+        _synergyHub = synergyHub;
         _sessionMgr = sessionMgr;
         _bleClient = new WindowsBleDoorbellClient(() => _trustStore.ListTrusted().Select(p => p.DeviceId).ToList());
         (_localLanIp, _subnetBroadcastIp) = AppLocalState.ResolvePhysicalLanIpv4();
@@ -388,6 +390,7 @@ internal sealed class LanHubEngine : IDisposable
         Func<Task> ensureHeartbeat, Func<Task> awaitHeartbeat)
     {
         CancellationToken connCt = connCts.Token;
+        _synergyHub.RegisterTransport(peerId, peerName, transport);
         try
         {
             if (startHeartbeatImmediately) ensureHeartbeat();
@@ -406,9 +409,10 @@ internal sealed class LanHubEngine : IDisposable
                     ensureHeartbeat();
                 }
                 else if (env.Type == "pong") { EnsureTrustedOnlineState(peerId, peerName, myToken); }
+                else if (_trustStore.IsTrusted(peerId)) { await _synergyHub.HandleIncomingControlAsync(peerId, peerName, transport, env, connCt); }
             }
         }
-        finally { await connCts.CancelAsync(); await awaitHeartbeat(); }
+        finally { _synergyHub.UnregisterTransport(peerId, transport); await connCts.CancelAsync(); await awaitHeartbeat(); }
     }
 
     private void CleanupPeerToken(string? peerId, string? peerName, long myToken)

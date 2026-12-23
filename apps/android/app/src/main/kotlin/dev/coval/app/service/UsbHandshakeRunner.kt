@@ -244,7 +244,10 @@ object UsbHandshakeRunner {
                 } else {
                     live.setReadTimeout(IDLE_READ_TIMEOUT_MS)
                 }
+                val synergySender: (String) -> Unit = { json -> live.sendControlJson(json) }
+                AndroidSynergyHub.registerSender(peerId, synergySender)
                 var pongSeq = 0L
+                try {
                 while (activeClients[peerId] === live) {
                     val incomingRaw = live.receiveControlJsonOrNull() ?: error("Peer closed connection")
                     if (activeClients[peerId] !== live) break
@@ -276,7 +279,11 @@ object UsbHandshakeRunner {
                                 peerDeviceId = peerId
                             )
                         }
+                        else -> AndroidSynergyHub.handleIncomingControl(peerId, hostName, env, synergySender)
                     }
+                }
+                } finally {
+                    AndroidSynergyHub.unregisterSender(peerId, synergySender)
                 }
             }
         }.onFailure { err ->

@@ -153,6 +153,10 @@ class AndroidPeerServer(
                     conn.setReadTimeout(70_000)
                 }
 
+                val synergySender: (String) -> Unit = { json -> conn.sendControlJson(json) }
+                AndroidSynergyHub.init(context)
+                AndroidSynergyHub.registerSender(peerId, synergySender)
+                try {
                 while (running.get()) {
                     val raw = conn.receiveControlJsonOrNull() ?: break
                     val env = JSONObject(raw)
@@ -203,7 +207,11 @@ class AndroidPeerServer(
                                 LivePeerRegistry.markConnected(peerId, "已连接「$peerName」")
                             }
                         }
+                        else -> AndroidSynergyHub.handleIncomingControl(peerId, peerName, env, synergySender)
                     }
+                }
+                } finally {
+                    AndroidSynergyHub.unregisterSender(peerId, synergySender)
                 }
             }
         }.onFailure { err ->

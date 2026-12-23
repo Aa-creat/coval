@@ -18,6 +18,7 @@ public sealed class MainHubWindow : Window
     private readonly DeviceIdentity _identity;
     private readonly TrustStore _trustStore = new();
     private readonly PeerSessionManager _sessionMgr;
+    private readonly Phase2SynergyHub _synergyHub;
     private readonly LanHubEngine _lanEngine;
 
     private string _backdropMode;
@@ -52,7 +53,10 @@ public sealed class MainHubWindow : Window
         _identity = AppLocalState.LoadOrCreatePersistentIdentity();
         AppLocalState.LoadTrustStore(_trustStore);
         _sessionMgr = new PeerSessionManager(_identity, _trustStore, Environment.MachineName, powerScore: 100);
-        _lanEngine = new LanHubEngine(_identity, _trustStore, _sessionMgr);
+        _synergyHub = new Phase2SynergyHub();
+        _synergyHub.AttachUiDispatcher(DispatcherQueue);
+        _synergyHub.StateChanged += () => DispatcherQueue.TryEnqueue(() => { if (_currentPageTag == "features") RenderFeaturesView(); });
+        _lanEngine = new LanHubEngine(_identity, _trustStore, _sessionMgr, _synergyHub);
         _lanEngine.StateChanged += () => DispatcherQueue.TryEnqueue(RenderCurrentPage);
         _lanEngine.SasVerificationRequested += (peerId, peerName, sasCode) =>
             DispatcherQueue.TryEnqueue(() => ShowSasVerificationDialogAsync(peerId, peerName, sasCode));
@@ -355,10 +359,7 @@ public sealed class MainHubWindow : Window
 
     private void RenderFeaturesView()
     {
-        StackPanel root = AppLocalState.CreatePageContainer("协同功能");
-        root.Children.Add(AppLocalState.CreateFluentCard("共享中转与多端剪贴板", "将在下一阶段接入后启用。"));
-        root.Children.Add(AppLocalState.CreateFluentCard("设备文件云盘", "将在下一阶段接入后自动挂载至资源管理器。"));
-        _contentFrame.Content = new ScrollViewer { Content = root };
+        _contentFrame.Content = _synergyHub.BuildFeaturesView(_trustStore.ListTrusted(), _lanEngine.IsPeerConnected);
     }
 
     private void RenderSettingsView()

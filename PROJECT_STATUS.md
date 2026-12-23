@@ -73,6 +73,10 @@
 ## 5. 最近会话记录
 
 - **2026-12-24**：
+  - **Phase 2（单一 SyncRoot 云盘与日常协同）首批核心能力落地（多端实时剪贴板 + 跨设备 VFS 目录浏览 + `%USERPROFILE%\Coval\` 云盘目录）**：
+    - Windows：新增 [Phase2Payloads.cs](apps/windows/Coval.Core/Protocol/Phase2Payloads.cs)（`Phase2JsonContext` Source Generator 零反射 + `ClipboardGuard` 敏感私钥拦截与 POSIX 路径防穿越）、[Phase2SynergyTests.cs](apps/windows/Coval.Core.Tests/Phase2SynergyTests.cs)、[SingleSyncRootManager.cs](apps/windows/Coval.Capabilities/SingleSyncRootManager.cs)（`%USERPROFILE%\Coval\` 单一目录与动态设备虚拟目录 + 本机共享目录枚举）及 [Phase2SynergyHub.cs](apps/windows/Coval.App/Phase2SynergyHub.cs)（`Clipboard.ContentChanged` 自动双向同步防回环 + `vfs_list` 8 秒超时远端浏览 + Fluent 2「协同功能」页），接入 [LanHubEngine.cs](apps/windows/Coval.App/LanHubEngine.cs) 与 [MainHubWindow.cs](apps/windows/Coval.App/MainHubWindow.cs)；
+    - Android：新增 [AndroidSynergyHub.kt](apps/android/app/src/main/kotlin/dev/coval/app/service/AndroidSynergyHub.kt)（接收/发送 `clipboard_push` 含 `EXTRA_IS_SENSITIVE` 敏感拦截 + 响应/发起 `vfs_list` 跨设备目录浏览），接入 [UsbHandshakeRunner.kt](apps/android/app/src/main/kotlin/dev/coval/app/service/UsbHandshakeRunner.kt) 与 [AndroidPeerServer.kt](apps/android/app/src/main/kotlin/dev/coval/app/service/AndroidPeerServer.kt)，并将 [FeaturesTab.kt](apps/android/app/src/main/kotlin/dev/coval/app/ui/FeaturesTab.kt) 全面升级为 MD3 Expressive 真实多端剪贴板与跨设备文件浏览器；
+    - 验证结论：Windows `Coval.Core.Tests` **16/16 通过**、`PublishTrimmed` + `--ci-smoke-test` 退出码 **`0`**；Android 全模块单测 + `assembleDebug` 全绿并经无线 ADB 覆盖安装至手机 `PLF110` 与平板 `TB373FU`。
   - **Phase 1（永不断联多端底座）彻底收口并正式解锁 Phase 2**：
     - 双端补齐**可选自托管远程唤醒服务**客户端与设置入口（默认留空即纯局域网/近场蓝牙零外网依赖，零硬编码私人域名/密钥）：
       - Windows：新增 [EdgeDoorbellClient.cs](apps/windows/Coval.Core/Doorbell/EdgeDoorbellClient.cs)（`System.Text.Json` Source Generator 零反射、强制 HTTPS、`HMAC-SHA256` 调用方证明）、[EdgeDoorbellClientTests.cs](apps/windows/Coval.Core.Tests/EdgeDoorbellClientTests.cs) 与 [EdgeSettingsStore.cs](apps/windows/Coval.App/EdgeSettingsStore.cs) 并接入 [AppLocalState.cs](apps/windows/Coval.App/AppLocalState.cs)「设置」页；
