@@ -74,9 +74,10 @@
 ## 5. 最近会话记录
 
 - **2026-12-24**：
-  - **Cloudflare Workers + RAM-only Durable Objects 边缘层（`infra/coval-edge/`）落地（无需 VPS）**：
-    - 依据 [spec/edge-doorbell.md](spec/edge-doorbell.md) 新建 [infra/coval-edge/](infra/coval-edge/wrangler.toml)（零数据库、零 `ctx.storage.put()` 磁盘持久化），包含 [src/index.ts](infra/coval-edge/src/index.ts)（`/v1/ticket/issue`、`/v1/wake`、`/v1/signal/{rendezvousId}`、`/health`）、[src/crypto.ts](infra/coval-edge/src/crypto.ts)（Web Crypto AES-256-GCM 无状态 `WakeTicket` 封装与 HMAC-SHA256 调用方证明校验）、[src/wake-gate-do.ts](infra/coval-edge/src/wake-gate-do.ts)（`WakeGateDO` 纯内存防重放 + 15 分钟原子冷却 `429` + FCM HTTP v1 高优 Data Message 投递）及 [src/signal-box-do.ts](infra/coval-edge/src/signal-box-do.ts)（`SignalBoxDO` 纯内存 `16 KiB` 密文暂存 + 读后即焚 + `30s` Alarm 自毁）；
-    - 新增 [src/index.test.ts](infra/coval-edge/src/index.test.ts) 并实测 `node --experimental-strip-types --test infra/coval-edge/src/index.test.ts` **3/3 全部通过**。
+  - **Cloudflare Workers + RAM-only Durable Objects 边缘层（`infra/coval-edge/`）上线部署与最高安全加固（无需 VPS）**：
+    - 依据 [spec/edge-doorbell.md](spec/edge-doorbell.md) 完成 [infra/coval-edge/](infra/coval-edge/wrangler.toml) 并通过 Cloudflare MCP 独立部署至 `https://coval-edge.cf1-355.workers.dev`（`previews_enabled: false`，与账号下其他 Worker 完全隔离）；
+    - **安全加固**：AES-256-GCM 绑定 AAD（`coval-wake-ticket-v5`）、`/v1/ticket/issue` 强制常量时间 `Bearer` 鉴权（Fail-Closed）、请求体硬限流（`4/8/20 KiB` 防 OOM）、全响应强制安全头（`HSTS`/`CSP`/`no-store`/`nosniff`/`DENY`/`no-referrer`，零 CORS）、`WakeGateDO`（`MAX_RECENT_NONCES=1024` 防重放 + 15 分钟冷却 `429`）与 `SignalBoxDO`（`16 KiB` 读后即焚 + `30s` Alarm 自毁，零 `ctx.storage.put()`）；远端 CSPRNG 直接写入 Cloudflare Encrypted Secrets `K_GW_HEX` 与 `EDGE_ISSUE_TOKEN`（明文永不落盘或入库）；
+    - 本地单元测试 [src/index.test.ts](infra/coval-edge/src/index.test.ts) **4/4 全部通过**。
   - **Windows WinRT BLE GATT 客户端落地，彻底攻克 ColorOS 17 `StrictMode-1` 挂后台 + 锁屏冻结（65 秒零断连实测通过！）**：
     - 新增 [WindowsBleDoorbellClient.cs](apps/windows/Coval.Platform.Windows/WindowsBleDoorbellClient.cs) 并接入 [LanHubEngine.cs](apps/windows/Coval.App/LanHubEngine.cs)：同时支持 `DeviceInformation.FindAllAsync(0xC0FA)` 已发现服务秒连与 `Active` BLE 广播扫描（匹配 8 字节 `shortTag`），通过 `GattSession.MaintainConnection = true` 与手机/平板的 `BleDoorbellController` 建立真实低功耗 BLE GATT 连接，并在已信任设备 TCP 断连时自动向 `0xC0FB` 特征写入硬件唤醒脉冲；
     - **双端对账与 65 秒挂后台 + 锁屏实测（`PLF110` + `TB373FU` + PC）**：Windows 同时与手机（`7D09D96F784A`）及平板（`7171B12F41BA`）建立 `BLE GATT connected (maintain=True)`，初始唤醒脉冲 `WriteValueAsync` 返回 `Success`，手机黑匣子精准收到 `ble_gatt_client_connected` 与 `ble_doorbell_wake_received`；随后手机按 Home 切回桌面挂后台并锁屏 65 秒，ColorOS 持续输出 `OplusHansManager: uid=10645, pkg=dev.coval.app cannot transition from R to M, importance=bt` 彻底拒绝冻结，手机（`:59722↔:47820`）与平板（`:47660↔:47820`）全程原端口 `Established` **零断连**，连续 8 轮 `15.0s` 心跳零丢失；

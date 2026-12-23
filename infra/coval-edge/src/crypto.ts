@@ -7,6 +7,28 @@ export interface WakeTicketPayload {
 
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder();
+const TICKET_AAD = TEXT_ENCODER.encode("coval-wake-ticket-v5");
+
+export const SECURITY_HEADERS: Record<string, string> = {
+  "Content-Type": "application/json; charset=utf-8",
+  "Cache-Control": "no-store, no-cache, must-revalidate",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+  "X-Frame-Options": "DENY",
+  "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+  "Strict-Transport-Security": "max-age=63072000; includeSubDomains; preload",
+};
+
+export function secureJson(
+  body: unknown,
+  status: number,
+  extraHeaders?: Record<string, string>,
+): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...SECURITY_HEADERS, ...extraHeaders },
+  });
+}
 
 export function isHexString(value: string, expectedLength?: number): boolean {
   if (expectedLength !== undefined && value.length !== expectedLength) {
@@ -63,6 +85,12 @@ export function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
   return diff === 0;
 }
 
+export function constantTimeEqualString(a: string, b: string): boolean {
+  const aBytes = TEXT_ENCODER.encode(a);
+  const bBytes = TEXT_ENCODER.encode(b);
+  return constantTimeEqual(aBytes, bBytes);
+}
+
 async function importAesKey(kGwHex: string): Promise<CryptoKey> {
   if (!isHexString(kGwHex, 64)) {
     throw new Error("K_GW_HEX must be 64 hex characters (256-bit)");
@@ -75,7 +103,11 @@ export async function sealWakeTicket(kGwHex: string, payload: WakeTicketPayload)
   const key = await importAesKey(kGwHex);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const plaintext = TEXT_ENCODER.encode(JSON.stringify(payload));
-  const cipherBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plaintext);
+  const cipherBuf = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: TICKET_AAD },
+    key,
+    plaintext,
+  );
   const cipherBytes = new Uint8Array(cipherBuf);
   const combined = new Uint8Array(iv.length + cipherBytes.length);
   combined.set(iv, 0);
@@ -85,13 +117,17 @@ export async function sealWakeTicket(kGwHex: string, payload: WakeTicketPayload)
 
 export async function openWakeTicket(kGwHex: string, ticket: string): Promise<WakeTicketPayload> {
   const combined = base64UrlDecode(ticket);
-  if (combined.length <= 12) {
+  if (combined.length <= 28) {
     throw new Error("Malformed wakeTicket");
   }
   const iv = combined.subarray(0, 12);
   const ciphertext = combined.subarray(12);
   const key = await importAesKey(kGwHex);
-  const plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ciphertext);
+  const plainBuf = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv, additionalData: TICKET_AAD },
+    key,
+    ciphertext,
+  );
   const parsed = JSON.parse(TEXT_DECODER.decode(plainBuf)) as Partial<WakeTicketPayload>;
   if (
     typeof parsed.fcmToken !== "string" ||

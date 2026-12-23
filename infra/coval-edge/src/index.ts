@@ -1,4 +1,9 @@
-import { isHexString, sealWakeTicket } from "./crypto.ts";
+import {
+  constantTimeEqualString,
+  isHexString,
+  sealWakeTicket,
+  secureJson,
+} from "./crypto.ts";
 import { SignalBoxDO } from "./signal-box-do.ts";
 import { WakeGateDO } from "./wake-gate-do.ts";
 
@@ -6,6 +11,7 @@ export { SignalBoxDO, WakeGateDO };
 
 export interface Env {
   K_GW_HEX?: string;
+  EDGE_ISSUE_TOKEN?: string;
   FCM_PROJECT_ID?: string;
   FCM_ACCESS_TOKEN?: string;
   WAKE_GATE_DO: DurableObjectNamespace;
@@ -20,87 +26,138 @@ interface TicketIssueBody {
 }
 
 const MAX_TTL_SEC = 30 * 24 * 3600;
+const MAX_TICKET_BODY_BYTES = 4 * 1024;
+const MAX_WAKE_BODY_BYTES = 8 * 1024;
+const MAX_SIGNAL_BODY_BYTES = 20 * 1024;
+
+async function readBoundedText(request: Request, maxBytes: number): Promise<string | null> {
+  const cl = request.headers.get("content-length");
+  if (cl !== null) {
+    const n = Number(cl);
+    if (!Number.isFinite(n) || n > maxBytes) {
+      return null;
+    }
+  }
+  const buf = await request.arrayBuffer();
+  if (buf.byteLength > maxBytes) {
+    return null;
+  }
+  return new TextDecoder().decode(buf);
+}
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return json({ ok: true, service: "coval-edge", version: "5.0" }, 200);
+      return secureJson({ ok: true }, 200);
     }
 
     if (request.method === "POST" && url.pathname === "/v1/ticket/issue") {
-      if (!env.K_GW_HEX) {
-        return json({ error: "gateway_key_not_configured" }, 503);
+      if (!env.K_GW_HEX || !env.EDGE_ISSUE_TOKEN) {
+        return secureJson({ error: "service_unavailable" }, 503);
       }
+
+      const authHeader = request.headers.get("authorization") ?? "";
+      const expectedHeader = `Bearer ${env.EDGE_ISSUE_TOKEN}`;
+      if (!constantTimeEqualString(authHeader, expectedHeader)) {
+        return secureJson({ error: "unauthorized" }, 401);
+      }
+
+      const rawText = await readBoundedText(request, MAX_TICKET_BODY_BYTES);
+      if (rawText === null) {
+        return secureJson({ error: "payload_too_large" }, 413);
+      }
+
       let body: Partial<TicketIssueBody>;
       try {
-        body = (await request.json()) as Partial<TicketIssueBody>;
+        body = JSON.parse(rawText) as Partial<TicketIssueBody>;
       } catch {
-        return json({ error: "invalid_json" }, 400);
+        return secureJson({ error: "invalid_json" }, 400);
       }
 
       if (
         typeof body.fcmToken !== "string" ||
         body.fcmToken.length === 0 ||
+        body.fcmToken.length > 512 ||
         typeof body.targetDeviceId !== "string" ||
         !isHexString(body.targetDeviceId, 64) ||
         typeof body.callerAuthPubHash !== "string" ||
         !isHexString(body.callerAuthPubHash, 64)
       ) {
-        return json({ error: "invalid_ticket_request" }, 400);
+        return secureJson({ error: "invalid_ticket_request" }, 400);
       }
 
       const ttlSec = Math.min(Math.max(body.ttlSec ?? MAX_TTL_SEC, 60), MAX_TTL_SEC);
       const expMs = Date.now() + ttlSec * 1000;
       const wakeTicket = await sealWakeTicket(env.K_GW_HEX, {
         fcmToken: body.fcmToken,
-        targetDeviceId: body.targetDeviceId,
-        callerAuthPubHash: body.callerAuthPubHash,
+        targetDeviceId: body.targetDeviceId.toLowerCase(),
+        callerAuthPubHash: body.callerAuthPubHash.toLowerCase(),
         expMs,
       });
 
-      return json({ wakeTicket, expMs }, 200);
+      return secureJson({ wakeTicket, expMs }, 200);
     }
 
     if (request.method === "POST" && url.pathname === "/v1/wake") {
-      const cloned = request.clone();
+      const rawText = await readBoundedText(request, MAX_WAKE_BODY_BYTES);
+      if (rawText === null) {
+        return secureJson({ error: "payload_too_large" }, 413);
+      }
+
       let targetDeviceId = "";
       try {
-        const parsed = (await cloned.json()) as { targetDeviceId?: unknown };
+        const parsed = JSON.parse(rawText) as { targetDeviceId?: unknown };
         if (typeof parsed.targetDeviceId === "string") {
-          targetDeviceId = parsed.targetDeviceId;
+          targetDeviceId = parsed.targetDeviceId.toLowerCase();
         }
       } catch {
-        return json({ error: "invalid_json" }, 400);
+        return secureJson({ error: "invalid_json" }, 400);
       }
 
       if (!isHexString(targetDeviceId, 64)) {
-        return json({ error: "invalid_target_device_id" }, 400);
+        return secureJson({ error: "invalid_target_device_id" }, 400);
       }
 
       const id = env.WAKE_GATE_DO.idFromName(targetDeviceId);
       const stub = env.WAKE_GATE_DO.get(id);
-      return stub.fetch(request);
+      return stub.fetch(
+        new Request(request.url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: rawText,
+        }),
+      );
     }
 
     if (url.pathname.startsWith("/v1/signal/")) {
-      const rendezvousId = url.pathname.slice("/v1/signal/".length);
+      const rendezvousId = url.pathname.slice("/v1/signal/".length).toLowerCase();
       if (!isHexString(rendezvousId, 64)) {
-        return json({ error: "invalid_rendezvous_id" }, 400);
+        return secureJson({ error: "invalid_rendezvous_id" }, 400);
       }
+
+      if (request.method === "POST") {
+        const rawText = await readBoundedText(request, MAX_SIGNAL_BODY_BYTES);
+        if (rawText === null) {
+          return secureJson({ error: "payload_too_large" }, 413);
+        }
+        const id = env.SIGNAL_BOX_DO.idFromName(rendezvousId);
+        const stub = env.SIGNAL_BOX_DO.get(id);
+        return stub.fetch(
+          new Request(request.url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: rawText,
+          }),
+        );
+      }
+
       const id = env.SIGNAL_BOX_DO.idFromName(rendezvousId);
       const stub = env.SIGNAL_BOX_DO.get(id);
       return stub.fetch(request);
     }
 
-    return json({ error: "not_found" }, 404);
+    return secureJson({ error: "not_found" }, 404);
   },
 };
-
-function json(body: unknown, status: number): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json; charset=utf-8" },
-  });
-}

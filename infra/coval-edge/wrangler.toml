@@ -2,10 +2,13 @@ name = "coval-edge"
 main = "src/index.ts"
 compatibility_date = "2026-03-01"
 compatibility_flags = ["nodejs_compat"]
+preview_urls = false
 
 [vars]
-# 可选：部署时通过 `wrangler secret put` 注入 K_GW_HEX (64 hex chars = 256-bit)
-# 以及 FCM_PROJECT_ID / FCM_ACCESS_TOKEN_OR_SA_JSON
+# 部署时通过 Cloudflare Encrypted Secrets 注入（严禁明文写入）：
+# - K_GW_HEX (64 hex chars = 256-bit AES-GCM 主密钥)
+# - EDGE_ISSUE_TOKEN (64 hex chars = 256-bit /v1/ticket/issue 鉴权令牌)
+# - 可选：FCM_PROJECT_ID / FCM_ACCESS_TOKEN
 
 [[durable_objects.bindings]]
 name = "WAKE_GATE_DO"
@@ -17,4 +20,4 @@ class_name = "SignalBoxDO"
 
 [[migrations]]
 tag = "v1"
-new_classes = ["WakeGateDO", "SignalBoxDO"]
+new_sqlite_classes = ["WakeGateDO", "SignalBoxDO"]

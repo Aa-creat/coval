@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { computeCallerProofHex, openWakeTicket, sealWakeTicket } from "./crypto.ts";
+import worker from "./index.ts";
 import { SignalBoxDO } from "./signal-box-do.ts";
 import { WakeGateDO } from "./wake-gate-do.ts";
 
 const K_GW_HEX = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const ISSUE_TOKEN = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 const TARGET_ID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const CALLER_HASH = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-test("sealWakeTicket and openWakeTicket roundtrip", async () => {
+test("sealWakeTicket and openWakeTicket roundtrip with AAD", async () => {
   const payload = {
     fcmToken: "fcm_token_demo_123",
     targetDeviceId: TARGET_ID,
@@ -18,6 +20,51 @@ test("sealWakeTicket and openWakeTicket roundtrip", async () => {
   const ticket = await sealWakeTicket(K_GW_HEX, payload);
   const opened = await openWakeTicket(K_GW_HEX, ticket);
   assert.deepEqual(opened, payload);
+});
+
+test("Worker enforces Bearer auth on /v1/ticket/issue and attaches security headers", async () => {
+  const dummyDo = {} as DurableObjectNamespace;
+  const env = {
+    K_GW_HEX,
+    EDGE_ISSUE_TOKEN: ISSUE_TOKEN,
+    WAKE_GATE_DO: dummyDo,
+    SIGNAL_BOX_DO: dummyDo,
+  };
+
+  const health = await worker.fetch(new Request("https://edge.coval.dev/health"), env);
+  assert.equal(health.status, 200);
+  assert.equal(health.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(health.headers.get("cache-control"), "no-store, no-cache, must-revalidate");
+  assert.equal(health.headers.get("x-frame-options"), "DENY");
+
+  const unauth = await worker.fetch(
+    new Request("https://edge.coval.dev/v1/ticket/issue", {
+      method: "POST",
+      body: JSON.stringify({
+        fcmToken: "tok",
+        targetDeviceId: TARGET_ID,
+        callerAuthPubHash: CALLER_HASH,
+      }),
+    }),
+    env,
+  );
+  assert.equal(unauth.status, 401);
+
+  const authOk = await worker.fetch(
+    new Request("https://edge.coval.dev/v1/ticket/issue", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${ISSUE_TOKEN}` },
+      body: JSON.stringify({
+        fcmToken: "tok",
+        targetDeviceId: TARGET_ID,
+        callerAuthPubHash: CALLER_HASH,
+      }),
+    }),
+    env,
+  );
+  assert.equal(authOk.status, 200);
+  const issued = (await authOk.json()) as { wakeTicket: string; expMs: number };
+  assert.ok(issued.wakeTicket.length > 20);
 });
 
 test("WakeGateDO enforces proof, anti-replay, and 15-minute cooldown", async () => {

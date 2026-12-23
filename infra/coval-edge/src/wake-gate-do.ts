@@ -1,6 +1,7 @@
 import {
   isHexString,
   openWakeTicket,
+  secureJson,
   verifyCallerProofHex,
 } from "./crypto.ts";
 
@@ -22,6 +23,9 @@ export interface WakeRequestBody {
 const COOLDOWN_MS = 900_000; // 15 minutes
 const SKEW_WINDOW_MS = 60_000;
 const MAX_DOORBELL_B64_LEN = 768; // ~512B raw ciphertext
+const MAX_TICKET_LEN = 2048;
+const MAX_RECENT_NONCES = 1024;
+const BASE64_RE = /^[A-Za-z0-9+/_-]+={0,2}$/;
 
 export class WakeGateDO {
   private readonly env: WakeGateEnv;
@@ -34,56 +38,60 @@ export class WakeGateDO {
 
   async fetch(request: Request): Promise<Response> {
     if (request.method !== "POST") {
-      return json({ error: "method_not_allowed" }, 405);
+      return secureJson({ error: "method_not_allowed" }, 405);
     }
     if (!this.env.K_GW_HEX) {
-      return json({ error: "gateway_key_not_configured" }, 503);
+      return secureJson({ error: "service_unavailable" }, 503);
     }
 
     let body: Partial<WakeRequestBody>;
     try {
       body = (await request.json()) as Partial<WakeRequestBody>;
     } catch {
-      return json({ error: "invalid_json" }, 400);
+      return secureJson({ error: "invalid_json" }, 400);
     }
 
     if (
       typeof body.targetDeviceId !== "string" ||
       !isHexString(body.targetDeviceId, 64) ||
       typeof body.wakeTicket !== "string" ||
+      body.wakeTicket.length === 0 ||
+      body.wakeTicket.length > MAX_TICKET_LEN ||
       typeof body.timestampMs !== "number" ||
+      !Number.isFinite(body.timestampMs) ||
       typeof body.nonceHex !== "string" ||
       !isHexString(body.nonceHex, 32) ||
       typeof body.callerProofHex !== "string" ||
       typeof body.e2eeDoorbellB64 !== "string" ||
       body.e2eeDoorbellB64.length === 0 ||
-      body.e2eeDoorbellB64.length > MAX_DOORBELL_B64_LEN
+      body.e2eeDoorbellB64.length > MAX_DOORBELL_B64_LEN ||
+      !BASE64_RE.test(body.e2eeDoorbellB64)
     ) {
-      return json({ error: "invalid_request_fields" }, 400);
+      return secureJson({ error: "invalid_request_fields" }, 400);
     }
 
     const now = Date.now();
     if (Math.abs(now - body.timestampMs) > SKEW_WINDOW_MS) {
-      return json({ error: "timestamp_out_of_window" }, 401);
+      return secureJson({ error: "timestamp_out_of_window" }, 401);
     }
 
     this.pruneExpiredNonces(now);
     if (this.recentNonces.has(body.nonceHex)) {
-      return json({ error: "nonce_replayed" }, 409);
+      return secureJson({ error: "nonce_replayed" }, 409);
     }
 
     let ticket;
     try {
       ticket = await openWakeTicket(this.env.K_GW_HEX, body.wakeTicket);
     } catch {
-      return json({ error: "invalid_wake_ticket" }, 401);
+      return secureJson({ error: "unauthorized" }, 401);
     }
 
     if (ticket.expMs <= now) {
-      return json({ error: "wake_ticket_expired" }, 401);
+      return secureJson({ error: "wake_ticket_expired" }, 401);
     }
-    if (ticket.targetDeviceId !== body.targetDeviceId) {
-      return json({ error: "target_device_mismatch" }, 403);
+    if (ticket.targetDeviceId.toLowerCase() !== body.targetDeviceId.toLowerCase()) {
+      return secureJson({ error: "forbidden" }, 403);
     }
 
     const proofOk = await verifyCallerProofHex(
@@ -94,14 +102,20 @@ export class WakeGateDO {
       body.callerProofHex,
     );
     if (!proofOk) {
-      return json({ error: "invalid_caller_proof" }, 403);
+      return secureJson({ error: "forbidden" }, 403);
     }
 
+    if (this.recentNonces.size >= MAX_RECENT_NONCES) {
+      const oldestKey = this.recentNonces.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.recentNonces.delete(oldestKey);
+      }
+    }
     this.recentNonces.set(body.nonceHex, now + SKEW_WINDOW_MS);
 
     if (this.lastWakeAtMs > 0 && now - this.lastWakeAtMs < COOLDOWN_MS) {
       const retryAfterSec = Math.ceil((COOLDOWN_MS - (now - this.lastWakeAtMs)) / 1000);
-      return json(
+      return secureJson(
         { error: "wake_cooldown_active", retryAfterSec },
         429,
         { "Retry-After": String(retryAfterSec) },
@@ -111,7 +125,7 @@ export class WakeGateDO {
     this.lastWakeAtMs = now;
 
     if (!this.env.FCM_PROJECT_ID || !this.env.FCM_ACCESS_TOKEN) {
-      return json({ status: "accepted", fcmDispatched: false, cooldownSec: 900 }, 202);
+      return secureJson({ status: "accepted", fcmDispatched: false, cooldownSec: 900 }, 202);
     }
 
     const fcmRes = await fetch(
@@ -137,10 +151,10 @@ export class WakeGateDO {
     );
 
     if (!fcmRes.ok) {
-      return json({ error: "fcm_delivery_failed", upstreamStatus: fcmRes.status }, 502);
+      return secureJson({ error: "fcm_delivery_failed" }, 502);
     }
 
-    return json({ status: "dispatched", fcmDispatched: true, cooldownSec: 900 }, 200);
+    return secureJson({ status: "dispatched", fcmDispatched: true, cooldownSec: 900 }, 200);
   }
 
   private pruneExpiredNonces(now: number): void {
@@ -150,11 +164,4 @@ export class WakeGateDO {
       }
     }
   }
-}
-
-function json(body: unknown, status: number, extraHeaders?: Record<string, string>): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json; charset=utf-8", ...extraHeaders },
-  });
 }
