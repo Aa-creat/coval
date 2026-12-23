@@ -1,35 +1,399 @@
 package dev.coval.app.service
 
+import android.app.AlarmManager
+import android.app.ForegroundServiceStartNotAllowedException
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import dev.coval.app.network.BleDoorbellController
+import dev.coval.app.network.DiscoveredPeer
+import dev.coval.app.network.LanBeaconScanner
+import dev.coval.app.network.LivePeerRegistry
+import dev.coval.app.security.AndroidTrustStore
+import dev.coval.core.session.BlackBoxLogger
+import dev.coval.core.session.ReconnectStateMachine
+import java.io.File
+import java.net.Inet4Address
+import java.util.concurrent.CopyOnWriteArrayList
 
-object MediaFgsTypePolicy {
-    fun computeDynamicTypeMask(
-        hasActiveMediaProjectionToken: Boolean,
-        isCameraStreamingAndGranted: Boolean,
-        isMicStreamingAndGranted: Boolean
-    ): Int {
-        var mask = 0
-        if (hasActiveMediaProjectionToken) {
-            mask = mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-        }
-        if (isCameraStreamingAndGranted) {
-            mask = mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-        }
-        if (isMicStreamingAndGranted) {
-            mask = mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        }
-        require(mask != 0) { "MediaCastForegroundService cannot start without at least one active authorized capability" }
-        return mask
+object UsbWakeBus {
+    private val listeners = CopyOnWriteArrayList<(Int, Long) -> Unit>()
+
+    @Volatile
+    var lastUsbLoopbackPort: Int = 0
+        private set
+
+    fun register(listener: (Int, Long) -> Unit) {
+        listeners.add(listener)
+    }
+
+    fun unregister(listener: (Int, Long) -> Unit) {
+        listeners.remove(listener)
+    }
+
+    fun notifyUsbTunnelReady(port: Int, monoMs: Long) {
+        lastUsbLoopbackPort = port
+        listeners.forEach { it(port, monoMs) }
     }
 }
 
 class LinkForegroundService : Service() {
-    override fun onBind(intent: Intent?): IBinder? = null
-}
+    companion object {
+        private const val CHANNEL_ID = "coval_link_channel"
+        private const val NOTIFICATION_ID = 1001
+        private const val ALARM_RECONNECT_REQ_CODE = 47821
+        private const val ALARM_RESTART_REQ_CODE = 47822
+        const val ACTION_START_LINK = "dev.coval.app.action.START_LINK"
+        const val ACTION_USB_WAKE = "dev.coval.app.action.USB_WAKE"
+        const val ACTION_ALARM_RECONNECT = "dev.coval.app.action.ALARM_RECONNECT"
+        const val EXTRA_USB_PORT = "usb_port"
 
-class MediaCastForegroundService : Service() {
+        fun startSafely(context: Context, usbPort: Int = 0): Boolean {
+            val intent = Intent(context, LinkForegroundService::class.java).apply {
+                action = if (usbPort > 0) ACTION_USB_WAKE else ACTION_START_LINK
+                if (usbPort > 0) putExtra(EXTRA_USB_PORT, usbPort)
+            }
+            return try {
+                context.startForegroundService(intent)
+                true
+            } catch (_: ForegroundServiceStartNotAllowedException) {
+                false
+            }
+        }
+    }
+
+    private val reconnectSm = ReconnectStateMachine()
+    private lateinit var blackBox: BlackBoxLogger
+    private lateinit var lanBeaconScanner: LanBeaconScanner
+    private var bleDoorbell: BleDoorbellController? = null
+    private var peerServer: AndroidPeerServer? = null
+    private var connectivityManager: ConnectivityManager? = null
+    private var powerManager: PowerManager? = null
+    private var alarmManager: AlarmManager? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private val lastBgDialMono = HashMap<String, Long>()
+    private var lastNotificationText: String = ""
+
+    private val peerListener: (List<DiscoveredPeer>) -> Unit = { peers ->
+        updateNotificationForConnectionState()
+        attemptBackgroundReconnect(peers, force = false)
+    }
+
+    private val usbWakeListener: (Int, Long) -> Unit = { port, monoMs ->
+        reconnectSm.interruptBackoff(monoMs)
+        blackBox.log(monoMs, "info", "transport", "usb_wake_received", details = mapOf("port" to port.toString()))
+        UsbHandshakeRunner.dialLoopbackAsync(port, blackBox)
+    }
+
+    private val systemNudgeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            if (action == Intent.ACTION_SCREEN_OFF) {
+                bleDoorbell?.refreshAdvertisingIfPermitted()
+                return
+            }
+            if (action == Intent.ACTION_SCREEN_ON ||
+                action == Intent.ACTION_USER_PRESENT ||
+                action == Intent.ACTION_POWER_CONNECTED
+            ) {
+                bleDoorbell?.startIfPermitted()
+                triggerReconnectNudge(action.substringAfterLast('.'))
+            }
+        }
+    }
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            triggerReconnectNudge("network_available")
+        }
+
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+            val hasPrivateIpv4 = linkProperties.linkAddresses.any {
+                val addr = it.address
+                addr is Inet4Address && !addr.isLoopbackAddress
+            }
+            if (hasPrivateIpv4) {
+                triggerReconnectNudge("ipv4_ready")
+            }
+        }
+
+        override fun onLost(network: Network) {
+            blackBox.log(SystemClock.elapsedRealtime(), "warn", "transport", "network_lost")
+            updateNotificationForConnectionState()
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        blackBox = BlackBoxLogger(File(filesDir, "blackbox"))
+        lanBeaconScanner = LanBeaconScanner(blackBox)
+        powerManager = getSystemService(PowerManager::class.java)
+        alarmManager = getSystemService(AlarmManager::class.java)
+        connectivityManager = getSystemService(ConnectivityManager::class.java)
+
+        ensureChannel()
+        val initialText = "正在等待附近设备连接"
+        lastNotificationText = initialText
+        ServiceCompat.startForeground(
+            this,
+            NOTIFICATION_ID,
+            buildNotification(initialText),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        )
+
+        UsbHandshakeRunner.configureServiceHooks(
+            onDisconnected = { peerId, _, _, reason ->
+                val now = SystemClock.elapsedRealtime()
+                val delayMs = synchronized(reconnectSm) { reconnectSm.scheduleBackoff(now) }
+                blackBox.log(
+                    now,
+                    "info",
+                    "session",
+                    "backoff_reconnect_scheduled",
+                    peerDeviceId = peerId,
+                    details = mapOf("delayMs" to delayMs.toString(), "reason" to reason)
+                )
+                scheduleDozeSafeReconnectAlarm(delayMs)
+                updateNotificationForConnectionState()
+            },
+            withShortWakeLock = { tag, timeoutMs, block ->
+                withShortWakeLock(tag, timeoutMs, block)
+            }
+        )
+
+        UsbWakeBus.register(usbWakeListener)
+        LivePeerRegistry.addListener(peerListener)
+        lanBeaconScanner.start()
+        peerServer = AndroidPeerServer(this, blackBox) { tag, timeoutMs, block ->
+            withShortWakeLock(tag, timeoutMs, block)
+        }.also { it.start() }
+        bleDoorbell = BleDoorbellController(this, blackBox) {
+            triggerReconnectNudge("ble_doorbell_wake")
+        }.also { it.startIfPermitted() }
+
+        val nudgeFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_POWER_CONNECTED)
+        }
+        ContextCompat.registerReceiver(this, systemNudgeReceiver, nudgeFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        runCatching { connectivityManager?.registerDefaultNetworkCallback(networkCallback) }
+        acquireWifiLock()
+
+        updateNotificationForConnectionState()
+        attemptBackgroundReconnect(LivePeerRegistry.snapshot(), force = true)
+        blackBox.log(SystemClock.elapsedRealtime(), "info", "system", "link_fgs_started")
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val now = SystemClock.elapsedRealtime()
+        when (intent?.action) {
+            ACTION_USB_WAKE -> {
+                val port = intent.getIntExtra(EXTRA_USB_PORT, 0)
+                if (port in 1..65535) {
+                    synchronized(reconnectSm) { reconnectSm.interruptBackoff(now) }
+                    blackBox.log(now, "info", "transport", "usb_wake_intent", details = mapOf("port" to port.toString()))
+                    UsbHandshakeRunner.dialLoopbackAsync(port, blackBox)
+                }
+            }
+            ACTION_ALARM_RECONNECT -> {
+                blackBox.log(now, "info", "session", "alarm_reconnect_wakeup")
+                withShortWakeLock("coval:alarm_reconnect", 10_000L) {
+                    attemptBackgroundReconnect(LivePeerRegistry.snapshot(), force = true)
+                }
+            }
+            ACTION_START_LINK -> {
+                bleDoorbell?.startIfPermitted()
+                synchronized(reconnectSm) { reconnectSm.interruptBackoff(now) }
+                attemptBackgroundReconnect(LivePeerRegistry.snapshot(), force = true)
+            }
+        }
+        return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (AndroidTrustStore.loadAll(this).isNotEmpty()) {
+            val now = SystemClock.elapsedRealtime()
+            val restartIntent = Intent(this, LinkForegroundService::class.java).apply { action = ACTION_START_LINK }
+            val pi = PendingIntent.getForegroundService(
+                this,
+                ALARM_RESTART_REQ_CODE,
+                restartIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            runCatching {
+                alarmManager?.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, now + 1_500L, pi)
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        cancelReconnectAlarm()
+        UsbHandshakeRunner.clearServiceHooks()
+        bleDoorbell?.stop()
+        bleDoorbell = null
+        peerServer?.stop()
+        peerServer = null
+        lanBeaconScanner.stop()
+        LivePeerRegistry.removeListener(peerListener)
+        UsbWakeBus.unregister(usbWakeListener)
+        runCatching { unregisterReceiver(systemNudgeReceiver) }
+        runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
+        runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
+        wifiLock = null
+        blackBox.log(SystemClock.elapsedRealtime(), "info", "system", "link_fgs_stopped")
+        super.onDestroy()
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun acquireWifiLock() {
+        runCatching {
+            val wm = applicationContext.getSystemService(WifiManager::class.java)
+            @Suppress("DEPRECATION")
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wm?.createWifiLock(mode, "coval:link_keepalive")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+    }
+
+    private fun withShortWakeLock(tag: String, timeoutMs: Long, block: () -> Unit) {
+        val wl = runCatching {
+            powerManager?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, tag)?.apply {
+                setReferenceCounted(false)
+                acquire(timeoutMs)
+            }
+        }.getOrNull()
+        try {
+            block()
+        } finally {
+            runCatching { if (wl?.isHeld == true) wl.release() }
+        }
+    }
+
+    private fun triggerReconnectNudge(reason: String) {
+        val now = SystemClock.elapsedRealtime()
+        synchronized(reconnectSm) { reconnectSm.interruptBackoff(now) }
+        blackBox.log(now, "info", "transport", "network_burst_triggered", details = mapOf("reason" to reason))
+        withShortWakeLock("coval:nudge_reconnect", 10_000L) {
+            attemptBackgroundReconnect(LivePeerRegistry.snapshot(), force = true)
+        }
+    }
+
+    private fun attemptBackgroundReconnect(peers: List<DiscoveredPeer>, force: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        val connected = LivePeerRegistry.connectedSnapshot()
+        val trusted = AndroidTrustStore.loadAll(this)
+        val discoveredById = peers.associateBy { it.deviceId }
+        var hasPendingReconnect = false
+
+        for (tp in trusted) {
+            val live = discoveredById[tp.deviceId]
+            if (live != null && (live.hostAddress != tp.lastHostAddress || live.controlPort != tp.controlPort)) {
+                AndroidTrustStore.saveOrUpdate(this, tp.copy(lastHostAddress = live.hostAddress, controlPort = live.controlPort))
+            }
+            if (connected.contains(tp.deviceId)) continue
+            if (UsbHandshakeRunner.isUserDisconnected(tp.deviceId)) continue
+            val host = live?.hostAddress ?: tp.lastHostAddress
+            val port = live?.controlPort ?: tp.controlPort
+            if (host.isBlank()) continue
+            hasPendingReconnect = true
+            val prev = synchronized(lastBgDialMono) { lastBgDialMono[tp.deviceId] ?: 0L }
+            if (!force && now - prev < 15_000L) continue
+            synchronized(lastBgDialMono) { lastBgDialMono[tp.deviceId] = now }
+            UsbHandshakeRunner.dialLanAsync(
+                host = host,
+                port = port,
+                blackBox = blackBox,
+                isAlreadyTrusted = true,
+                expectedPeerId = tp.deviceId
+            )
+        }
+
+        if (!hasPendingReconnect && connected.isNotEmpty()) {
+            synchronized(reconnectSm) { reconnectSm.markConnected(now) }
+            cancelReconnectAlarm()
+        }
+    }
+
+    private fun scheduleDozeSafeReconnectAlarm(delayMs: Long) {
+        val triggerAt = SystemClock.elapsedRealtime() + delayMs.coerceAtLeast(2_000L)
+        val pi = reconnectAlarmPendingIntent()
+        runCatching {
+            alarmManager?.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+        }
+    }
+
+    private fun cancelReconnectAlarm() {
+        runCatching { alarmManager?.cancel(reconnectAlarmPendingIntent()) }
+    }
+
+    private fun reconnectAlarmPendingIntent(): PendingIntent {
+        val intent = Intent(this, LinkForegroundService::class.java).apply { action = ACTION_ALARM_RECONNECT }
+        return PendingIntent.getForegroundService(
+            this,
+            ALARM_RECONNECT_REQ_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun updateNotificationForConnectionState() {
+        val connectedCount = LivePeerRegistry.connectedSnapshot().size
+        val trustedCount = AndroidTrustStore.loadAll(this).size
+        val text = when {
+            connectedCount > 0 -> "已连接 $connectedCount 台设备 · 后台保持在线"
+            trustedCount > 0 -> "正在后台保持连接与自动重连"
+            else -> "正在等待附近设备连接"
+        }
+        if (text == lastNotificationText) return
+        lastNotificationText = text
+        runCatching {
+            getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, buildNotification(text))
+        }
+    }
+
+    private fun ensureChannel() {
+        val mgr = getSystemService(NotificationManager::class.java)
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "多设备协同连接",
+            NotificationManager.IMPORTANCE_LOW
+        )
+        mgr.createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(content: String): Notification =
+        NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("Coval 协同服务")
+            .setContentText(content)
+            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setOngoing(true)
+            .build()
 }

@@ -22,13 +22,31 @@ public static class Program
             return RunHeadlessTrimSmokeTest();
         }
 
+        int usbHostIdx = Array.IndexOf(args, "--usb-host");
+        if (usbHostIdx >= 0 && usbHostIdx + 1 < args.Length && int.TryParse(args[usbHostIdx + 1], out int hostPort))
+        {
+            return RunLiveHostOnceAsync(hostPort, broadcastLanBeacon: false).GetAwaiter().GetResult();
+        }
+
+        int lanHostIdx = Array.IndexOf(args, "--lan-host");
+        if (lanHostIdx >= 0 && lanHostIdx + 1 < args.Length && int.TryParse(args[lanHostIdx + 1], out int lanPort))
+        {
+            return RunLiveHostOnceAsync(lanPort, broadcastLanBeacon: true).GetAwaiter().GetResult();
+        }
+
+        using var singleInstanceMutex = new Mutex(initiallyOwned: true, name: @"Global\CovalWindowsAppSingleInstance", out bool createdNew);
+        if (!createdNew)
+        {
+            return 0;
+        }
+
         WinRT.ComWrappersSupport.InitializeComWrappers();
         Application.Start(p =>
         {
             _ = p;
             var context = new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread());
             SynchronizationContext.SetSynchronizationContext(context);
-            _ = new CovalWinUiApplication();
+            _ = new App();
         });
         return 0;
     }
@@ -61,6 +79,22 @@ public static class Program
 
         _ = SingleSyncRootLayout.GetDeviceVirtualFolderPath("OnePlus 13");
         _ = AdbSmartSocketProtocol.EncodeCommand("host:track-devices");
+        _ = AdbUsbWakeClient.BuildUsbWakeShellCommand(47820);
+
+        using (var smokeIdentity = Coval.Core.Security.DeviceIdentity.Generate("coval-smoke"))
+        {
+            if (smokeIdentity.DeviceId.Length != 64)
+            {
+                throw new InvalidOperationException("DeviceIdentity SPKI fingerprint generation failed.");
+            }
+            var qrUri = QrPairUriCodec.Encode(new QrPairUriPayload(
+                5, smokeIdentity.DeviceId, new string('3', 64), ["127.0.0.1"], 47820, 1_800_000_000_000));
+            QrPairUriPayload qrDecoded = QrPairUriCodec.Decode(qrUri);
+            if (qrDecoded.FpHost != smokeIdentity.DeviceId)
+            {
+                throw new InvalidOperationException("QrPairUriCodec round-trip failed under PublishTrimmed.");
+            }
+        }
 
         var controller = DispatcherQueueController.CreateOnCurrentThread();
         if (controller.DispatcherQueue is null)
@@ -72,38 +106,90 @@ public static class Program
         Console.WriteLine("COVAL_V5_CI_SMOKE_OK");
         return 0;
     }
-}
 
-public sealed class CovalWinUiApplication : Application
-{
-    private Window? _mainWindow;
-
-    protected override void OnLaunched(LaunchActivatedEventArgs args)
+    private static async Task<int> RunLiveHostOnceAsync(int port, bool broadcastLanBeacon)
     {
-        _mainWindow = new Window
+        string logPath = Path.Combine(Path.GetTempPath(), "coval-usb-host-live.log");
+        void Log(string msg)
         {
-            Title = "Coval",
-            Content = new Grid
+            Console.WriteLine(msg);
+            File.AppendAllText(logPath, msg + Environment.NewLine);
+        }
+        File.WriteAllText(logPath, string.Empty);
+
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+            using var identity = Coval.Core.Security.DeviceIdentity.Generate("coval-win-live-host");
+            var trustStore = new Coval.Core.Security.TrustStore();
+            var sessionMgr = new PeerSessionManager(identity, trustStore, Environment.MachineName, powerScore: 100);
+
+            System.Net.IPAddress bindAddr = broadcastLanBeacon ? System.Net.IPAddress.Any : System.Net.IPAddress.Loopback;
+            using var listener = new Coval.Core.Transport.LanTlsListener(bindAddr, port);
+            listener.Start();
+            Log($"COVAL_HOST_LISTENING mode={(broadcastLanBeacon ? "lan" : "usb")} port={listener.BoundPort} deviceId={identity.DeviceId[..12]}");
+
+            using var beaconCts = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+            Task? beaconTask = null;
+            if (broadcastLanBeacon)
             {
-                Padding = new Thickness(24),
-                Children =
+                beaconTask = Task.Run(async () =>
                 {
-                    new TextBlock
+                    using var discovery = new LanBeaconDiscovery(listenPort: 0);
+                    var beacon = new PeerBeaconPayload(5, identity.DeviceId, Environment.MachineName, "windows", listener.BoundPort, 100);
+                    while (!beaconCts.IsCancellationRequested)
                     {
-                        Text = "Coval 多设备协同中心已就绪",
-                        FontSize = 20
+                        try { await discovery.BroadcastAsync(beacon, LanBeaconDiscovery.DefaultBeaconPort, beaconCts.Token); } catch { }
+                        try { await Task.Delay(1500, beaconCts.Token); } catch { break; }
                     }
-                }
+                });
             }
-        };
 
-        // Never destroy the last message-pump host window on close; hide to tray and release heavy GPU state.
-        _mainWindow.AppWindow.Closing += (sender, closingArgs) =>
+            await using Coval.Core.Transport.LanTlsSessionTransport transport = await listener.AcceptSessionAsync(
+                identity, trustStore, broadcastLanBeacon ? TransportLinkKind.Lan : TransportLinkKind.Usb, cts.Token);
+            beaconCts.Cancel();
+            if (beaconTask is not null) { try { await beaconTask; } catch { } }
+            ActivePeerSession session = await sessionMgr.HandshakeAsResponderAsync(transport, MonotonicClock.NowMs(), cts.Token);
+
+            var responder = new Coval.Core.Pairing.SasPairingResponder(transport.RemoteSpkiFingerprint, identity.SpkiFingerprintBytes);
+
+            ControlEnvelope commitEnv = await transport.ReceiveControlAsync(cts.Token)
+                ?? throw new IOException("Peer closed before sas_commit.");
+            SasCommitPayload commit = QrPairUriCodec.FromJsonElement(commitEnv.Payload, CovalJsonContext.Default.SasCommitPayload);
+            SasReplyNoncePayload replyNonce = responder.OnInitiatorCommit(commit.CommitHex);
+            await transport.SendControlAsync(
+                sessionMgr.CreateEnvelope("sas_reply_nonce", replyNonce, CovalJsonContext.Default.SasReplyNoncePayload, MonotonicClock.NowMs(), commitEnv.Id),
+                cts.Token);
+
+            ControlEnvelope revealEnv = await transport.ReceiveControlAsync(cts.Token)
+                ?? throw new IOException("Peer closed before sas_reveal.");
+            SasRevealPayload reveal = QrPairUriCodec.FromJsonElement(revealEnv.Payload, CovalJsonContext.Default.SasRevealPayload);
+            if (!responder.TryVerifyRevealAndDerive(reveal.NonceInitiatorHex, out string? sasCode, out string? err))
+            {
+                throw new InvalidOperationException($"SAS reveal verification failed: {err}");
+            }
+
+            await transport.SendControlAsync(
+                sessionMgr.CreateEnvelope("pairing_confirm", new PairingConfirmPayload(sasCode), CovalJsonContext.Default.PairingConfirmPayload, MonotonicClock.NowMs(), revealEnv.Id),
+                cts.Token);
+
+            ControlEnvelope pingEnv = await transport.ReceiveControlAsync(cts.Token)
+                ?? throw new IOException("Peer closed before ping.");
+            if (pingEnv.Type != "ping")
+            {
+                throw new InvalidDataException($"Expected ping, got {pingEnv.Type}.");
+            }
+            using JsonDocument pongDoc = JsonDocument.Parse("{\"origin\":\"windows\"}");
+            var pongEnv = new ControlEnvelope(5, "pong-00000001", pingEnv.Id, MonotonicClock.NowMs(), "pong", pongDoc.RootElement.Clone());
+            await transport.SendControlAsync(pongEnv, cts.Token);
+
+            Log($"COVAL_LIVE_USB_MTLS_OK peer={transport.PeerDeviceId[..12]} name={session.RemoteManifest.DeviceName} version={session.EffectiveVersion} sas={sasCode}");
+            return 0;
+        }
+        catch (Exception ex)
         {
-            closingArgs.Cancel = true;
-            sender.Hide();
-        };
-
-        _mainWindow.Activate();
+            Log($"COVAL_USB_HOST_ERROR {ex}");
+            return 1;
+        }
     }
 }

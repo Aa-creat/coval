@@ -1,0 +1,67 @@
+name: Coval CI
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+concurrency:
+  group: coval-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-build-and-smoke:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify 450-line source limit
+        shell: pwsh
+        run: |
+          $over = Get-ChildItem apps -Recurse -Include *.cs,*.kt,*.cpp,*.h |
+            Where-Object { $_.FullName -notmatch '\\(obj|bin|build|\.gradle|\.cxx|build-native)\\' } |
+            ForEach-Object { $n = (Get-Content $_.FullName).Count; if ($n -gt 450) { "$($_.FullName): $n" } }
+          if ($over) { Write-Error ("Files exceeding 450 lines:`n" + ($over -join "`n")); exit 1 }
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Run Windows unit tests
+        shell: pwsh
+        run: dotnet test apps/windows/Coval.Core.Tests/Coval.Core.Tests.csproj --configuration Release
+
+      - name: Publish trimmed Windows app and run smoke test
+        shell: pwsh
+        run: |
+          dotnet publish apps/windows/Coval.App/Coval.App.csproj -c Release -r win-x64 -p:Platform=x64 -p:TrimmerSingleWarn=false
+          & apps/windows/Coval.App/bin/x64/Release/net10.0-windows10.0.22621.0/win-x64/publish/Coval.App.exe --ci-smoke-test
+
+      - name: Build pure C++ /MT COM DLLs
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          cmake -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release -S apps/windows/native -B apps/windows/build-native
+          cmake --build apps/windows/build-native
+
+  android-build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Run Android unit tests and build Debug APK
+        working-directory: apps/android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon testDebugUnitTest assembleDebug

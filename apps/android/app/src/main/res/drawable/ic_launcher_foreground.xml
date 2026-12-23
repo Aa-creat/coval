@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Ring 1 (Soft Sage #8ECDB0) centered at (44, 48), r=16.5 -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#8ECDB0"
+        android:strokeWidth="7.2"
+        android:pathData="M44,31.5 A16.5,16.5 0 1,1 43.99,31.5 Z" />
+    <!-- Ring 2 (Warm Sand #DFC89E) centered at (64, 60), r=16.5 -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#DFC89E"
+        android:strokeWidth="7.2"
+        android:pathData="M64,43.5 A16.5,16.5 0 1,1 63.99,43.5 Z" />
+    <!-- Clean upper-right interlocking weave: Ring 1 passes cleanly over Ring 2 at (60.0, 44.0) with no dark halo -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#8ECDB0"
+        android:strokeWidth="7.2"
+        android:strokeLineCap="butt"
+        android:pathData="M55.7,36.3 A16.5,16.5 0 0,1 60.5,48.0" />
+</vector>

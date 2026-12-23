@@ -1,0 +1,237 @@
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using Coval.Core.Protocol;
+using Coval.Core.Security;
+using Coval.Core.Session;
+
+namespace Coval.Core.Transport;
+
+public sealed class LanTlsSessionTransport : ISessionTransport
+{
+    private readonly TcpClient _tcpClient;
+    private readonly SslStream _sslStream;
+    private readonly SemaphoreSlim _sendLock = new(1, 1);
+    private readonly PriorityChunkScheduler _chunkScheduler = new();
+
+    public TransportLinkKind LinkKind { get; }
+    public string PeerDeviceId { get; }
+    public string RemoteDeviceId => PeerDeviceId;
+    public byte[] RemoteSpkiFingerprint { get; }
+    public bool IsMediaStreamingActive { get; set; }
+    public bool IsConnected => _tcpClient.Connected && _sslStream.IsAuthenticated;
+
+    private LanTlsSessionTransport(
+        TcpClient tcpClient,
+        SslStream sslStream,
+        TransportLinkKind linkKind,
+        byte[] remoteSpkiFp)
+    {
+        _tcpClient = tcpClient;
+        _sslStream = sslStream;
+        LinkKind = linkKind;
+        RemoteSpkiFingerprint = remoteSpkiFp;
+        PeerDeviceId = Convert.ToHexStringLower(remoteSpkiFp);
+    }
+
+    public static async Task<LanTlsSessionTransport> ConnectAsync(
+        string host,
+        int port,
+        DeviceIdentity localIdentity,
+        TrustStore trustStore,
+        TransportLinkKind linkKind = TransportLinkKind.Lan,
+        string? expectedRemoteDeviceId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var tcp = new TcpClient { NoDelay = true };
+        ConfigureTcpKeepAlive(tcp.Client);
+        try
+        {
+            await tcp.ConnectAsync(host, port, cancellationToken).ConfigureAwait(false);
+            byte[]? capturedRemoteFp = null;
+
+            var ssl = new SslStream(
+                tcp.GetStream(),
+                leaveInnerStreamOpen: false,
+                userCertificateValidationCallback: (_, cert, _, _) =>
+                    ValidatePeerCertificate(cert, trustStore, expectedRemoteDeviceId, out capturedRemoteFp));
+
+            var clientCertContext = SslStreamCertificateContext.Create(
+                localIdentity.Certificate,
+                additionalCertificates: null,
+                offline: true);
+
+            var options = new SslClientAuthenticationOptions
+            {
+                TargetHost = "coval.local",
+                EnabledSslProtocols = SslProtocols.Tls13 | SslProtocols.Tls12,
+                ClientCertificateContext = clientCertContext,
+                ClientCertificates = new X509CertificateCollection { localIdentity.Certificate },
+                LocalCertificateSelectionCallback = (_, _, _, _, _) => localIdentity.Certificate,
+                CertificateRevocationCheckMode = X509RevocationMode.NoCheck
+            };
+
+            await ssl.AuthenticateAsClientAsync(options, cancellationToken).ConfigureAwait(false);
+            if (capturedRemoteFp is null)
+            {
+                throw new AuthenticationException("Remote peer did not present a valid certificate.");
+            }
+            return new LanTlsSessionTransport(tcp, ssl, linkKind, capturedRemoteFp);
+        }
+        catch
+        {
+            tcp.Dispose();
+            throw;
+        }
+    }
+
+    public static async Task<LanTlsSessionTransport> AcceptAsync(
+        TcpClient acceptedClient,
+        DeviceIdentity localIdentity,
+        TrustStore trustStore,
+        TransportLinkKind linkKind = TransportLinkKind.Lan,
+        CancellationToken cancellationToken = default)
+    {
+        acceptedClient.NoDelay = true;
+        ConfigureTcpKeepAlive(acceptedClient.Client);
+        try
+        {
+            byte[]? capturedRemoteFp = null;
+
+            var ssl = new SslStream(
+                acceptedClient.GetStream(),
+                leaveInnerStreamOpen: false,
+                userCertificateValidationCallback: (_, cert, _, _) =>
+                    ValidatePeerCertificate(cert, trustStore, expectedDeviceId: null, out capturedRemoteFp));
+
+            var serverCertContext = SslStreamCertificateContext.Create(
+                localIdentity.Certificate,
+                additionalCertificates: null,
+                offline: true,
+                trust: SslCertificateTrust.CreateForX509Collection([], sendTrustInHandshake: false));
+
+            var options = new SslServerAuthenticationOptions
+            {
+                ServerCertificateContext = serverCertContext,
+                ClientCertificateRequired = true,
+                EnabledSslProtocols = SslProtocols.Tls13 | SslProtocols.Tls12,
+                CertificateRevocationCheckMode = X509RevocationMode.NoCheck
+            };
+
+            await ssl.AuthenticateAsServerAsync(options, cancellationToken).ConfigureAwait(false);
+            if (capturedRemoteFp is null)
+            {
+                throw new AuthenticationException("Client did not present a valid mTLS certificate.");
+            }
+            return new LanTlsSessionTransport(acceptedClient, ssl, linkKind, capturedRemoteFp);
+        }
+        catch
+        {
+            acceptedClient.Dispose();
+            throw;
+        }
+    }
+
+    public async ValueTask SendControlAsync(ControlEnvelope envelope, CancellationToken cancellationToken = default)
+    {
+        await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await ControlFrameCodec.WriteFrameAsync(_sslStream, envelope, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _sendLock.Release();
+        }
+    }
+
+    public ValueTask SendDataChunkAsync(DataChunkHeader header, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default)
+    {
+        _chunkScheduler.Enqueue(header, payload);
+        return ValueTask.CompletedTask;
+    }
+
+    public bool TryDequeueScheduledChunk(out QueuedChunk? chunk) => _chunkScheduler.TryDequeue(out chunk);
+
+    public Task<ControlEnvelope?> ReceiveControlAsync(CancellationToken cancellationToken = default) =>
+        ControlFrameCodec.ReadFrameAsync(_sslStream, cancellationToken);
+
+    public async ValueTask DisposeAsync()
+    {
+        _sendLock.Dispose();
+        await _sslStream.DisposeAsync().ConfigureAwait(false);
+        _tcpClient.Dispose();
+    }
+
+    private static bool ValidatePeerCertificate(
+        X509Certificate? cert,
+        TrustStore trustStore,
+        string? expectedDeviceId,
+        out byte[]? spkiFp)
+    {
+        spkiFp = null;
+        if (cert is null) return false;
+
+        using var x509 = new X509Certificate2(cert);
+        byte[] spkiDer = x509.PublicKey.ExportSubjectPublicKeyInfo();
+        byte[] fp = SHA256.HashData(spkiDer);
+        string deviceId = Convert.ToHexStringLower(fp);
+
+        if (trustStore.IsRevoked(deviceId))
+        {
+            return false;
+        }
+        if (expectedDeviceId is not null && !string.Equals(expectedDeviceId, deviceId, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        spkiFp = fp;
+        return true;
+    }
+
+    private static void ConfigureTcpKeepAlive(Socket socket)
+    {
+        try
+        {
+            socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+            socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, 15);
+            socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, 5);
+            socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 3);
+        }
+        catch
+        {
+            // Some platforms or virtual sockets may not support fine-grained TCP keep-alive tuning.
+        }
+    }
+}
+
+public sealed class LanTlsListener : IDisposable
+{
+    private readonly TcpListener _listener;
+
+    public int BoundPort => ((IPEndPoint)_listener.LocalEndpoint).Port;
+
+    public LanTlsListener(IPAddress bindAddress, int port = 0)
+    {
+        _listener = new TcpListener(bindAddress, port);
+    }
+
+    public void Start() => _listener.Start();
+
+    public async Task<LanTlsSessionTransport> AcceptSessionAsync(
+        DeviceIdentity localIdentity,
+        TrustStore trustStore,
+        TransportLinkKind linkKind = TransportLinkKind.Lan,
+        CancellationToken cancellationToken = default)
+    {
+        TcpClient client = await _listener.AcceptTcpClientAsync(cancellationToken).ConfigureAwait(false);
+        return await LanTlsSessionTransport.AcceptAsync(client, localIdentity, trustStore, linkKind, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    public void Dispose() => _listener.Stop();
+}

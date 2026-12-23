@@ -1,0 +1,231 @@
+package dev.coval.app.network
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattServer
+import android.bluetooth.BluetoothGattServerCallback
+import android.bluetooth.BluetoothGattService
+import android.bluetooth.BluetoothManager
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertiseSettings
+import android.bluetooth.le.BluetoothLeAdvertiser
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.ParcelUuid
+import android.os.SystemClock
+import androidx.core.content.ContextCompat
+import dev.coval.app.security.AndroidIdentityStore
+import dev.coval.core.session.BlackBoxLogger
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Phase 1 BLE GATT Doorbell (Peripheral Advertiser + GATT Server).
+ * Allows paired PCs to hardware-wake the phone over BLE and keeps the connectedDevice
+ * foreground service recognized as active Bluetooth peripheral on strict OEM ROMs.
+ */
+class BleDoorbellController(
+    private val context: Context,
+    private val blackBox: BlackBoxLogger,
+    private val onWakeInviteReceived: (ByteArray) -> Unit
+) {
+    companion object {
+        val SERVICE_UUID: UUID = UUID.fromString("0000c0fa-0000-1000-8000-00805f9b34fb")
+        val WAKE_CHAR_UUID: UUID = UUID.fromString("0000c0fb-0000-1000-8000-00805f9b34fb")
+    }
+
+    private var advertiser: BluetoothLeAdvertiser? = null
+    private var gattServer: BluetoothGattServer? = null
+    @Volatile
+    private var isAdvertising = false
+    private val isStarting = AtomicBoolean(false)
+    private var receiverRegistered = false
+
+    private val btStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            if (intent?.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
+            val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+            if (state == BluetoothAdapter.STATE_ON) {
+                startIfPermitted()
+            } else if (state == BluetoothAdapter.STATE_TURNING_OFF || state == BluetoothAdapter.STATE_OFF) {
+                stopInternal()
+            }
+        }
+    }
+
+    private val advertiseCallback = object : AdvertiseCallback() {
+        override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
+            isStarting.set(false)
+            isAdvertising = true
+            blackBox.log(SystemClock.elapsedRealtime(), "info", "transport", "ble_doorbell_advertising")
+        }
+
+        override fun onStartFailure(errorCode: Int) {
+            isStarting.set(false)
+            if (errorCode == ADVERTISE_FAILED_ALREADY_STARTED) {
+                isAdvertising = true
+                return
+            }
+            isAdvertising = false
+            blackBox.log(
+                SystemClock.elapsedRealtime(),
+                "warn",
+                "transport",
+                "ble_doorbell_adv_failed",
+                errorCode = "BLE_$errorCode"
+            )
+        }
+    }
+
+    private val gattCallback = object : BluetoothGattServerCallback() {
+        override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
+            val event = if (newState == android.bluetooth.BluetoothProfile.STATE_CONNECTED) {
+                "ble_gatt_client_connected"
+            } else {
+                "ble_gatt_client_disconnected"
+            }
+            blackBox.log(
+                SystemClock.elapsedRealtime(),
+                "info",
+                "transport",
+                event,
+                details = mapOf("status" to status.toString())
+            )
+        }
+
+        @SuppressLint("MissingPermission")
+        override fun onCharacteristicWriteRequest(
+            device: BluetoothDevice,
+            requestId: Int,
+            characteristic: BluetoothGattCharacteristic,
+            preparedWrite: Boolean,
+            responseNeeded: Boolean,
+            offset: Int,
+            value: ByteArray?
+        ) {
+            if (responseNeeded) {
+                runCatching { gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, null) }
+            }
+            if (characteristic.uuid == WAKE_CHAR_UUID && value != null && value.isNotEmpty()) {
+                blackBox.log(
+                    SystemClock.elapsedRealtime(),
+                    "info",
+                    "transport",
+                    "ble_doorbell_wake_received",
+                    details = mapOf("bytes" to value.size.toString())
+                )
+                onWakeInviteReceived(value)
+            }
+        }
+    }
+
+    fun startIfPermitted() {
+        if (!receiverRegistered) {
+            runCatching {
+                ContextCompat.registerReceiver(
+                    context,
+                    btStateReceiver,
+                    IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                receiverRegistered = true
+            }
+        }
+        if (!hasBlePermissions()) return
+        startInternal()
+    }
+
+    fun refreshAdvertisingIfPermitted() {
+        if (!hasBlePermissions()) return
+        runCatching { advertiser?.stopAdvertising(advertiseCallback) }
+        isAdvertising = false
+        isStarting.set(false)
+        startInternal()
+    }
+
+    fun stop() {
+        stopInternal()
+        if (receiverRegistered) {
+            runCatching { context.unregisterReceiver(btStateReceiver) }
+            receiverRegistered = false
+        }
+    }
+
+    private fun hasBlePermissions(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+        val adv = ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_ADVERTISE)
+        val conn = ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT)
+        return adv == PackageManager.PERMISSION_GRANTED && conn == PackageManager.PERMISSION_GRANTED
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startInternal() {
+        val btMgr = context.getSystemService(BluetoothManager::class.java) ?: return
+        val adapter = btMgr.adapter ?: return
+        if (!adapter.isEnabled) return
+
+        if (gattServer == null) {
+            runCatching {
+                val server = btMgr.openGattServer(context, gattCallback)
+                val service = BluetoothGattService(SERVICE_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+                val wakeChar = BluetoothGattCharacteristic(
+                    WAKE_CHAR_UUID,
+                    BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
+                    BluetoothGattCharacteristic.PERMISSION_WRITE
+                )
+                service.addCharacteristic(wakeChar)
+                server?.addService(service)
+                gattServer = server
+            }
+        }
+
+        if (!isAdvertising && isStarting.compareAndSet(false, true)) {
+            val adv = adapter.bluetoothLeAdvertiser
+            if (adv == null) {
+                isStarting.set(false)
+                return
+            }
+            advertiser = adv
+            val shortTag = runCatching {
+                AndroidIdentityStore.loadOrCreate().spkiFingerprint.copyOf(8)
+            }.getOrElse { ByteArray(8) }
+
+            val settings = AdvertiseSettings.Builder()
+                .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_POWER)
+                .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_LOW)
+                .setConnectable(true)
+                .setTimeout(0)
+                .build()
+
+            val data = AdvertiseData.Builder()
+                .setIncludeDeviceName(false)
+                .addServiceUuid(ParcelUuid(SERVICE_UUID))
+                .addServiceData(ParcelUuid(SERVICE_UUID), shortTag)
+                .build()
+
+            runCatching { adv.startAdvertising(settings, data, advertiseCallback) }
+                .onFailure { isStarting.set(false) }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun stopInternal() {
+        isStarting.set(false)
+        if (isAdvertising) {
+            runCatching { advertiser?.stopAdvertising(advertiseCallback) }
+            isAdvertising = false
+        }
+        runCatching { gattServer?.close() }
+        gattServer = null
+        advertiser = null
+    }
+}

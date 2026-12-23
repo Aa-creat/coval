@@ -1,0 +1,350 @@
+package dev.coval.app.service
+
+import android.os.Build
+import android.os.SystemClock
+import dev.coval.app.network.LivePeerRegistry
+import dev.coval.app.network.PendingSasPrompt
+import dev.coval.app.security.AndroidIdentityStore
+import dev.coval.core.session.BlackBoxLogger
+import dev.coval.core.session.ReconnectStateMachine
+import dev.coval.core.transport.LanTlsClient
+import dev.coval.core.transport.SasPairingInitiator
+import org.json.JSONObject
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+
+object UsbHandshakeRunner {
+    private const val CONNECT_HANDSHAKE_TIMEOUT_MS = 10_000
+    private val IDLE_READ_TIMEOUT_MS = ReconnectStateMachine.IDLE_WATCHDOG_TIMEOUT_MS.toInt()
+
+    private val executor = Executors.newCachedThreadPool()
+    private val activeClients = ConcurrentHashMap<String, LanTlsClient>()
+    private val activeHostClients = ConcurrentHashMap<String, LanTlsClient>()
+    private val dialingHosts = ConcurrentHashMap.newKeySet<String>()
+    private val userDisconnectedPeers = ConcurrentHashMap.newKeySet<String>()
+    private val bootId = UUID.randomUUID().toString().replace("-", "")
+    private val connSeq = AtomicLong(0L)
+    private val msgSeq = AtomicLong(0L)
+
+    @Volatile
+    var lastSummary: String = ""
+        private set
+
+    @Volatile
+    private var disconnectCallback: ((peerId: String, host: String, port: Int, reason: String) -> Unit)? = null
+
+    @Volatile
+    private var wakeLockExecutor: ((tag: String, timeoutMs: Long, block: () -> Unit) -> Unit)? = null
+
+    fun configureServiceHooks(
+        onDisconnected: (peerId: String, host: String, port: Int, reason: String) -> Unit,
+        withShortWakeLock: (tag: String, timeoutMs: Long, block: () -> Unit) -> Unit
+    ) {
+        disconnectCallback = onDisconnected
+        wakeLockExecutor = withShortWakeLock
+    }
+
+    fun clearServiceHooks() {
+        disconnectCallback = null
+        wakeLockExecutor = null
+    }
+
+    fun isUserDisconnected(peerDeviceId: String): Boolean =
+        userDisconnectedPeers.contains(peerDeviceId)
+
+    fun dialLoopbackAsync(port: Int, blackBox: BlackBoxLogger, isAlreadyTrusted: Boolean = false) =
+        dialEndpointAsync("127.0.0.1", port, "usb", blackBox, isAlreadyTrusted, expectedPeerId = null, userInitiated = false)
+
+    fun dialLanAsync(
+        host: String,
+        port: Int,
+        blackBox: BlackBoxLogger,
+        isAlreadyTrusted: Boolean = false,
+        expectedPeerId: String? = null,
+        userInitiated: Boolean = false
+    ) {
+        if (userInitiated && expectedPeerId != null) {
+            userDisconnectedPeers.remove(expectedPeerId)
+        }
+        dialEndpointAsync(host, port, "lan", blackBox, isAlreadyTrusted, expectedPeerId, userInitiated)
+    }
+
+    fun hasActiveClient(peerDeviceId: String): Boolean = activeClients.containsKey(peerDeviceId)
+
+    fun closeOutboundSilently(peerDeviceId: String) {
+        activeClients.remove(peerDeviceId)?.let { runCatching { it.close() } }
+    }
+
+    fun disconnectPeer(peerDeviceId: String) {
+        userDisconnectedPeers.add(peerDeviceId)
+        activeClients.remove(peerDeviceId)?.let { runCatching { it.close() } }
+        LivePeerRegistry.markDisconnected(peerDeviceId)
+    }
+
+    private fun dialEndpointAsync(
+        host: String,
+        port: Int,
+        channelTag: String,
+        blackBox: BlackBoxLogger,
+        isAlreadyTrusted: Boolean,
+        expectedPeerId: String?,
+        userInitiated: Boolean
+    ) {
+        val key = "$host:$port"
+        if (userInitiated && !isAlreadyTrusted) {
+            activeHostClients.remove(key)?.let { runCatching { it.close() } }
+            dialingHosts.remove(key)
+        }
+        if (!dialingHosts.add(key)) return
+        executor.execute {
+            try {
+                runPersistentSession(host, port, channelTag, blackBox, isAlreadyTrusted, expectedPeerId, userInitiated)
+            } finally {
+                dialingHosts.remove(key)
+            }
+        }
+    }
+
+    private fun runPersistentSession(
+        host: String,
+        port: Int,
+        channelTag: String,
+        blackBox: BlackBoxLogger,
+        isAlreadyTrusted: Boolean,
+        expectedPeerId: String?,
+        userInitiated: Boolean
+    ) {
+        val startMono = SystemClock.elapsedRealtime()
+        var connectedPeerId: String? = null
+        var liveRef: LanTlsClient? = null
+        runCatching {
+            val identity = AndroidIdentityStore.loadOrCreate()
+            val client = LanTlsClient.connect(
+                host = host,
+                port = port,
+                keyManagers = identity.keyManagers,
+                timeoutMs = CONNECT_HANDSHAKE_TIMEOUT_MS
+            )
+            liveRef = client
+            client.use { live ->
+                val peerId = live.peer.remoteDeviceId
+                if (userInitiated) {
+                    userDisconnectedPeers.remove(peerId)
+                }
+                activeClients.put(peerId, live)?.let { old -> runCatching { old.close() } }
+                activeHostClients["$host:$port"] = live
+                connectedPeerId = peerId
+
+                val seq = connSeq.incrementAndGet()
+                val manifest = JSONObject().apply {
+                    put("deviceId", identity.deviceId)
+                    put("deviceName", Build.MODEL ?: "Android")
+                    put("platform", "android")
+                    put("protocolVersion", 5)
+                    put("activeTier", 1)
+                    put("powerScore", 60)
+                    put("features", JSONObject().apply {
+                        put("cloudFilesVfs", false)
+                        put("thumbnails", false)
+                        put("clipboardAutoPush", false)
+                        put("notificationsInlineReply", false)
+                        put("sctpScreenCast", false)
+                        put("virtualWebcam", false)
+                        put("tier2MultiWindow", false)
+                    })
+                }
+                val helloPayload = JSONObject().apply {
+                    put("protocolVersion", 5)
+                    put("minSupportedVersion", 5)
+                    put("deviceId", identity.deviceId)
+                    put("bootId", bootId)
+                    put("connSeq", seq)
+                    put("powerScore", 60)
+                    put("capabilityManifest", manifest)
+                }
+                live.sendControlJson(envelope("hello", helloPayload))
+
+                val ackRaw = live.receiveControlJsonOrNull() ?: error("Peer closed before hello_ack")
+                val ackEnv = JSONObject(ackRaw)
+                require(ackEnv.getString("type") == "hello_ack") { "Unexpected reply: ${ackEnv.getString("type")}" }
+                val ackPayload = ackEnv.getJSONObject("payload")
+                val effectiveVersion = ackPayload.getInt("effectiveVersion")
+                val remoteManifest = ackPayload.getJSONObject("capabilityManifest")
+                val hostName = remoteManifest.optString("deviceName", "电脑")
+                val platform = remoteManifest.optString("platform", "windows")
+
+                var derivedSas: String? = null
+                if (!isAlreadyTrusted) {
+                    val sasInit = SasPairingInitiator(identity.spkiFingerprint, live.peer.remoteSpkiFingerprint)
+                    live.sendControlJson(envelope("sas_commit", JSONObject().put("commitHex", sasInit.commitHex)))
+                    val replyNonceRaw = live.receiveControlJsonOrNull() ?: error("Peer closed before sas_reply_nonce")
+                    val nonceRespHex = JSONObject(replyNonceRaw).getJSONObject("payload").getString("nonceResponderHex")
+                    val revealNonceHex = sasInit.onResponderNonce(nonceRespHex)
+                    val sasCode = requireNotNull(sasInit.derivedSasCode)
+
+                    live.sendControlJson(envelope("sas_reveal", JSONObject().put("nonceInitiatorHex", revealNonceHex)))
+                    val confirmRaw = live.receiveControlJsonOrNull() ?: error("Peer closed before pairing_confirm")
+                    val remoteSas = JSONObject(confirmRaw).getJSONObject("payload").optString("sasCode", "")
+                    require(remoteSas == sasCode) { "SAS mismatch" }
+                    derivedSas = sasCode
+                }
+
+                // Initial ping/pong to confirm live bidirectional channel
+                val firstPingMono = SystemClock.elapsedRealtime()
+                live.sendControlJson(envelope("ping", JSONObject().put("origin", "android")))
+                var gotPong = false
+                for (attempt in 0 until 4) {
+                    val replyRaw = live.receiveControlJsonOrNull() ?: error("Peer closed before pong")
+                    val replyEnv = JSONObject(replyRaw)
+                    when (replyEnv.optString("type")) {
+                        "pong" -> { gotPong = true; break }
+                        "ping" -> {
+                            val pingId = replyEnv.optString("id").takeIf { it.isNotBlank() }
+                            live.sendControlJson(envelope("pong", JSONObject().put("origin", "android"), replyTo = pingId))
+                        }
+                        "duplicate_close" -> return@use
+                    }
+                }
+                require(gotPong) { "Expected pong" }
+                val firstRttMs = SystemClock.elapsedRealtime() - firstPingMono
+                val handshakeMs = SystemClock.elapsedRealtime() - startMono
+
+                if (isAlreadyTrusted) {
+                    lastSummary = "已连接「$hostName」"
+                    LivePeerRegistry.markConnected(peerId, lastSummary)
+                } else {
+                    lastSummary = "等待确认「$hostName」"
+                    LivePeerRegistry.showSasPrompt(
+                        PendingSasPrompt(peerId, hostName, platform, host, port, requireNotNull(derivedSas))
+                    )
+                }
+                blackBox.log(
+                    monoMs = SystemClock.elapsedRealtime(),
+                    level = "info",
+                    subsystem = if (isAlreadyTrusted) "session" else "pairing",
+                    event = if (isAlreadyTrusted) "live_${channelTag}_reconnect_ok" else "live_${channelTag}_mtls_sas_ok",
+                    peerDeviceId = peerId,
+                    details = mapOf(
+                        "channel" to channelTag,
+                        "tls" to live.peer.protocol,
+                        "effectiveVersion" to effectiveVersion.toString(),
+                        "handshakeMs" to handshakeMs.toString(),
+                        "rttMs" to firstRttMs.toString()
+                    )
+                )
+
+                // Event-driven blocking read loop.
+                // Windows PC sends ping every 15s (70s watchdog); Android-to-Android offloads idle
+                // keep-alive to Linux kernel TCP KeepAlive (285s / 20s / 3).
+                if (platform == "android") {
+                    live.applyKernelTcpKeepAlive(idleSec = 285, intervalSec = 20, count = 3)
+                    live.setReadTimeout(360_000)
+                } else {
+                    live.setReadTimeout(IDLE_READ_TIMEOUT_MS)
+                }
+                var pongSeq = 0L
+                while (activeClients[peerId] === live) {
+                    val incomingRaw = live.receiveControlJsonOrNull() ?: error("Peer closed connection")
+                    if (activeClients[peerId] !== live) break
+                    val env = JSONObject(incomingRaw)
+                    when (env.optString("type")) {
+                        "ping" -> {
+                            val pingId = env.optString("id").takeIf { it.isNotBlank() }
+                            runWithShortWakeLock("coval:pong", 5_000L) {
+                                live.sendControlJson(
+                                    envelope("pong", JSONObject().put("origin", "android"), replyTo = pingId)
+                                )
+                            }
+                            pongSeq++
+                            blackBox.log(
+                                monoMs = SystemClock.elapsedRealtime(),
+                                level = "info",
+                                subsystem = "session",
+                                event = "heartbeat_pong_sent",
+                                peerDeviceId = peerId,
+                                details = mapOf("seq" to pongSeq.toString())
+                            )
+                        }
+                        "pong" -> {
+                            blackBox.log(
+                                monoMs = SystemClock.elapsedRealtime(),
+                                level = "info",
+                                subsystem = "session",
+                                event = "heartbeat_pong_received",
+                                peerDeviceId = peerId
+                            )
+                        }
+                    }
+                }
+            }
+        }.onFailure { err ->
+            val peerId = connectedPeerId
+            val currentLive = liveRef
+            if (peerId != null) {
+                val removedCurrent = if (currentLive != null) {
+                    activeClients.remove(peerId, currentLive)
+                } else {
+                    activeClients.remove(peerId) != null
+                }
+                if (removedCurrent) {
+                    LivePeerRegistry.markDisconnected(peerId)
+                    blackBox.log(
+                        monoMs = SystemClock.elapsedRealtime(),
+                        level = "warn",
+                        subsystem = "session",
+                        event = "link_disconnected",
+                        peerDeviceId = peerId,
+                        errorCode = err.javaClass.simpleName,
+                        details = mapOf("msg" to (err.message ?: "closed"))
+                    )
+                    if (!userDisconnectedPeers.contains(peerId)) {
+                        disconnectCallback?.invoke(peerId, host, port, err.javaClass.simpleName)
+                    }
+                }
+            } else {
+                lastSummary = "未能连接到目标设备"
+                LivePeerRegistry.updatePairingState(lastSummary)
+                blackBox.log(
+                    monoMs = SystemClock.elapsedRealtime(),
+                    level = "warn",
+                    subsystem = "transport",
+                    event = "live_${channelTag}_mtls_failed",
+                    errorCode = err.javaClass.simpleName,
+                    details = mapOf("host" to host, "port" to port.toString(), "msg" to (err.message ?: "none"))
+                )
+                if (isAlreadyTrusted && expectedPeerId != null && !userDisconnectedPeers.contains(expectedPeerId)) {
+                    disconnectCallback?.invoke(expectedPeerId, host, port, err.javaClass.simpleName)
+                }
+            }
+        }
+        liveRef?.let { activeHostClients.remove("$host:$port", it) }
+    }
+
+    private fun runWithShortWakeLock(tag: String, timeoutMs: Long, block: () -> Unit) {
+        val exec = wakeLockExecutor
+        if (exec != null) {
+            exec(tag, timeoutMs, block)
+        } else {
+            block()
+        }
+    }
+
+    private fun envelope(
+        type: String,
+        payload: JSONObject,
+        explicitId: String? = null,
+        replyTo: String? = null
+    ): String {
+        val id = explicitId ?: "msg-%08d".format(msgSeq.incrementAndGet())
+        return JSONObject().apply {
+            put("v", 5)
+            put("id", id)
+            if (replyTo != null) put("replyTo", replyTo)
+            put("monoMs", SystemClock.elapsedRealtime())
+            put("type", type)
+            put("payload", payload)
+        }.toString()
+    }
+}

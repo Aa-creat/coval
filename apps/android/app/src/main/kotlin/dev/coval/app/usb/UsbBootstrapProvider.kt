@@ -7,6 +7,13 @@ import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
 import android.os.Process
+import android.os.SystemClock
+import dev.coval.app.network.LivePeerRegistry
+import dev.coval.app.service.LinkForegroundService
+import dev.coval.app.service.UsbHandshakeRunner
+import dev.coval.app.service.UsbWakeBus
+import dev.coval.core.session.BlackBoxLogger
+import java.io.File
 
 object UsbCallerUidGuard {
     private const val ROOT_UID = 0
@@ -27,8 +34,35 @@ class UsbBootstrapProvider : ContentProvider() {
         if (method == "wake_usb") {
             val port = extras?.getInt("port", 0) ?: 0
             require(port in 1..65535) { "Invalid loopback USB tunnel port: $port" }
-            // Phase 1 notifies PeerManager single reconnect loop to dial 127.0.0.1:port with mTLS verification.
-            return Bundle().apply { putBoolean("accepted", true) }
+            val nowMonoMs = SystemClock.elapsedRealtime()
+            UsbWakeBus.notifyUsbTunnelReady(port, nowMonoMs)
+            val fgsStarted = context?.let { LinkForegroundService.startSafely(it, usbPort = port) } ?: false
+            return Bundle().apply {
+                putBoolean("accepted", true)
+                putBoolean("serviceStarted", fgsStarted)
+                putInt("port", port)
+            }
+        }
+        if (method == "dial_lan") {
+            val host = extras?.getString("host")?.trim().orEmpty()
+            val port = extras?.getInt("port", 47820) ?: 47820
+            require(host.isNotEmpty() && port in 1..65535) { "Invalid LAN endpoint: $host:$port" }
+            val ctx = context ?: return null
+            val logger = BlackBoxLogger(File(ctx.filesDir, "blackbox"))
+            UsbHandshakeRunner.dialLanAsync(host, port, logger)
+            return Bundle().apply {
+                putBoolean("accepted", true)
+                putString("host", host)
+                putInt("port", port)
+                putInt("discoveredCount", LivePeerRegistry.snapshot().size)
+            }
+        }
+        if (method == "list_discovered") {
+            val peers = LivePeerRegistry.snapshot()
+            return Bundle().apply {
+                putInt("count", peers.size)
+                putString("summary", peers.joinToString(";") { "${it.deviceName}@${it.hostAddress}:${it.controlPort}" })
+            }
         }
         return null
     }

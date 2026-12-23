@@ -1,0 +1,379 @@
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
+using Coval.Core.Security;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
+using Microsoft.UI.Xaml.Media.Imaging;
+
+namespace Coval.App;
+
+internal sealed record AppSettings(
+    string BackdropMode,
+    ElementTheme ThemeMode,
+    int WindowX,
+    int WindowY,
+    int WindowWidth,
+    int WindowHeight,
+    bool IsPaneOpen,
+    string LastPageTag);
+
+internal static class AppLocalState
+{
+    public static string GetDataDir()
+    {
+        string dir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Coval");
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    public static AppSettings LoadSettings()
+    {
+        string path = Path.Combine(GetDataDir(), "settings.txt");
+        string backdrop = "mica";
+        ElementTheme theme = ElementTheme.Default;
+        int winX = int.MinValue, winY = int.MinValue, winW = 1060, winH = 720;
+        bool paneOpen = true;
+        string lastPage = "devices";
+        if (!File.Exists(path))
+        {
+            return new AppSettings(backdrop, theme, winX, winY, winW, winH, paneOpen, lastPage);
+        }
+
+        foreach (string line in File.ReadAllLines(path))
+        {
+            int sep = line.IndexOf('=');
+            if (sep <= 0) continue;
+            string key = line[..sep].Trim();
+            string val = line[(sep + 1)..].Trim();
+            switch (key)
+            {
+                case "backdrop" when val is "mica" or "mica_alt" or "acrylic":
+                    backdrop = val;
+                    break;
+                case "theme":
+                    theme = val switch
+                    {
+                        "light" => ElementTheme.Light,
+                        "dark" => ElementTheme.Dark,
+                        _ => ElementTheme.Default
+                    };
+                    break;
+                case "win_x" when int.TryParse(val, out int x): winX = x; break;
+                case "win_y" when int.TryParse(val, out int y): winY = y; break;
+                case "win_w" when int.TryParse(val, out int w) && w >= 640 && w <= 3840: winW = w; break;
+                case "win_h" when int.TryParse(val, out int h) && h >= 480 && h <= 2160: winH = h; break;
+                case "pane_open" when bool.TryParse(val, out bool po): paneOpen = po; break;
+                case "last_page" when val is "devices" or "features" or "settings": lastPage = val; break;
+            }
+        }
+        return new AppSettings(backdrop, theme, winX, winY, winW, winH, paneOpen, lastPage);
+    }
+
+    public static void SaveSettings(AppSettings s)
+    {
+        string path = Path.Combine(GetDataDir(), "settings.txt");
+        string themeStr = s.ThemeMode switch
+        {
+            ElementTheme.Light => "light",
+            ElementTheme.Dark => "dark",
+            _ => "default"
+        };
+        List<string> lines =
+        [
+            $"backdrop={s.BackdropMode}",
+            $"theme={themeStr}",
+            $"win_w={s.WindowWidth}",
+            $"win_h={s.WindowHeight}",
+            $"pane_open={s.IsPaneOpen}",
+            $"last_page={s.LastPageTag}"
+        ];
+        if (s.WindowX > -10000 && s.WindowY > -10000)
+        {
+            lines.Add($"win_x={s.WindowX}");
+            lines.Add($"win_y={s.WindowY}");
+        }
+        File.WriteAllLines(path, lines);
+    }
+
+    public static DeviceIdentity LoadOrCreatePersistentIdentity()
+    {
+        string pfxPath = Path.Combine(GetDataDir(), "identity.pfx");
+        if (File.Exists(pfxPath))
+        {
+            try
+            {
+                byte[] pfx = File.ReadAllBytes(pfxPath);
+                X509Certificate2 cert = X509CertificateLoader.LoadPkcs12(
+                    pfx,
+                    password: null,
+                    X509KeyStorageFlags.Exportable | X509KeyStorageFlags.UserKeySet);
+                return new DeviceIdentity(cert);
+            }
+            catch { }
+        }
+
+        DeviceIdentity created = DeviceIdentity.Generate(Environment.MachineName);
+        try
+        {
+            byte[] pfx = created.Certificate.Export(X509ContentType.Pfx);
+            File.WriteAllBytes(pfxPath, pfx);
+        }
+        catch { }
+        return created;
+    }
+
+    public static void LoadTrustStore(TrustStore trustStore)
+    {
+        string storePath = Path.Combine(GetDataDir(), "trust-store.txt");
+        if (!File.Exists(storePath)) return;
+        foreach (string line in File.ReadAllLines(storePath))
+        {
+            int sep = line.IndexOf('|');
+            if (sep <= 0) continue;
+            string id = line[..sep].Trim();
+            string name = line[(sep + 1)..].Trim();
+            if (id.Length == 64 && name.Length > 0)
+            {
+                trustStore.Trust(id, name, Environment.TickCount64);
+            }
+        }
+    }
+
+    public static void SaveTrustStore(TrustStore trustStore)
+    {
+        string storePath = Path.Combine(GetDataDir(), "trust-store.txt");
+        IReadOnlyList<TrustedPeerRecord> trusted = trustStore.ListTrusted();
+        IEnumerable<string> lines = trusted.Select(p => $"{p.DeviceId}|{p.DisplayName.Replace('|', ' ')}");
+        File.WriteAllLines(storePath, lines);
+    }
+
+    public static (string Ip, IPAddress? Broadcast) ResolvePhysicalLanIpv4()
+    {
+        string[] virtualHints =
+        [
+            "vEthernet", "WSL", "Hyper-V", "VMware", "VirtualBox",
+            "Docker", "Tailscale", "ZeroTier", "TAP", "TUN", "Clash", "Mihomo", "Meta"
+        ];
+        string? fallbackIp = null;
+        IPAddress? fallbackBcast = null;
+
+        foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (ni.OperationalStatus != OperationalStatus.Up ||
+                ni.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
+                ni.NetworkInterfaceType == NetworkInterfaceType.Tunnel)
+            {
+                continue;
+            }
+            string desc = $"{ni.Name} {ni.Description}";
+            if (virtualHints.Any(h => desc.Contains(h, StringComparison.OrdinalIgnoreCase))) continue;
+
+            IPInterfaceProperties props = ni.GetIPProperties();
+            bool hasGateway = props.GatewayAddresses.Any(g =>
+                g.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.Any.Equals(g.Address));
+
+            foreach (UnicastIPAddressInformation ip in props.UnicastAddresses)
+            {
+                if (ip.Address.AddressFamily != AddressFamily.InterNetwork || IPAddress.IsLoopback(ip.Address)) continue;
+                string ipStr = ip.Address.ToString();
+                if (ipStr.StartsWith("169.254.", StringComparison.Ordinal)) continue;
+                IPAddress? bcast = ComputeSubnetBroadcast(ip.Address, ip.IPv4Mask);
+                if (hasGateway) return (ipStr, bcast);
+                fallbackIp ??= ipStr;
+                fallbackBcast ??= bcast;
+            }
+        }
+        return (fallbackIp ?? "127.0.0.1", fallbackBcast);
+    }
+
+    private static IPAddress? ComputeSubnetBroadcast(IPAddress address, IPAddress? mask)
+    {
+        if (mask is null) return null;
+        byte[] ipBytes = address.GetAddressBytes();
+        byte[] maskBytes = mask.GetAddressBytes();
+        if (ipBytes.Length != 4 || maskBytes.Length != 4) return null;
+        byte[] bcast = new byte[4];
+        for (int i = 0; i < 4; i++) bcast[i] = (byte)(ipBytes[i] | ~maskBytes[i]);
+        return new IPAddress(bcast);
+    }
+
+    public static Button CreatePrimaryButton(string text)
+    {
+        var btn = new Button { Content = text };
+        if (Application.Current.Resources.TryGetValue("AccentButtonStyle", out object? styleObj) && styleObj is Style style)
+        {
+            btn.Style = style;
+        }
+        return btn;
+    }
+
+    public static StackPanel CreatePageContainer(string title)
+    {
+        var panel = new StackPanel
+        {
+            Padding = new Thickness(28, 38, 28, 24),
+            Spacing = 16,
+            ChildrenTransitions = [new EntranceThemeTransition { FromVerticalOffset = 18 }]
+        };
+        panel.Children.Add(new TextBlock { Text = title, FontSize = 26, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        return panel;
+    }
+
+    public static Border CreateFluentCard(string title, string subtitle)
+    {
+        var stack = new StackPanel { Spacing = 6 };
+        stack.Children.Add(new TextBlock { Text = title, FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        stack.Children.Add(new TextBlock { Text = subtitle, TextWrapping = TextWrapping.Wrap, Opacity = 0.8 });
+        return WrapFluentCard(stack);
+    }
+
+    public static StackPanel CreateSidebarBrandHeader()
+    {
+        var row = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 10,
+            Padding = new Thickness(12, 10, 12, 10),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        string pngPath = Path.Combine(AppContext.BaseDirectory, "Assets", "coval.png");
+        if (File.Exists(pngPath))
+        {
+            row.Children.Add(new Image { Source = new BitmapImage(new Uri(pngPath)), Width = 28, Height = 28 });
+        }
+        var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        titles.Children.Add(new TextBlock { Text = "Coval", FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        titles.Children.Add(new TextBlock { Text = "多设备协同套件", FontSize = 11, Opacity = 0.7 });
+        row.Children.Add(titles);
+        return row;
+    }
+
+    public static Border CreateMetricTile(string label, string value)
+    {
+        var stack = new StackPanel { Spacing = 4 };
+        stack.Children.Add(new TextBlock { Text = label, FontSize = 12, Opacity = 0.7 });
+        stack.Children.Add(new TextBlock { Text = value, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+        return new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(12, 10, 12, 10),
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(16, 128, 128, 128)),
+            BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(28, 128, 128, 128)),
+            Child = stack
+        };
+    }
+
+    public static Border WrapFluentCard(UIElement child) => new()
+    {
+        CornerRadius = new CornerRadius(12),
+        BorderThickness = new Thickness(1),
+        Padding = new Thickness(20, 18, 20, 18),
+        Child = child,
+        Background = new SolidColorBrush(Windows.UI.Color.FromArgb(22, 128, 128, 128)),
+        BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(36, 128, 128, 128))
+    };
+
+    public static Border BuildPairedDeviceCard(TrustedPeerRecord peer, bool isConnected, Action onRemove)
+    {
+        var cardStack = new StackPanel { Spacing = 14 };
+        var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14, VerticalAlignment = VerticalAlignment.Center };
+        var iconBadge = new Border
+        {
+            Width = 44,
+            Height = 44,
+            CornerRadius = new CornerRadius(10),
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(24, 128, 128, 128)),
+            Child = new SymbolIcon(Symbol.CellPhone)
+        };
+        header.Children.Add(iconBadge);
+
+        var titleStack = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        titleStack.Children.Add(new TextBlock { Text = peer.DisplayName, FontSize = 18, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        titleStack.Children.Add(new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(10, 3, 10, 3),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Background = new SolidColorBrush(isConnected
+                ? Windows.UI.Color.FromArgb(45, 34, 197, 94)
+                : Windows.UI.Color.FromArgb(40, 148, 163, 184)),
+            Child = new TextBlock { Text = isConnected ? "● 已连接" : "● 已断开", FontSize = 12 }
+        });
+        header.Children.Add(titleStack);
+        cardStack.Children.Add(header);
+
+        var metricsGrid = new Grid { ColumnSpacing = 10 };
+        for (int i = 0; i < 3; i++) metricsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Border m1 = CreateMetricTile("连接方式", "Wi-Fi 直连");
+        Border m2 = CreateMetricTile("安全通道", "端到端加密");
+        Border m3 = CreateMetricTile("连接状态", isConnected ? "实时在线" : "未连接");
+        Grid.SetColumn(m1, 0); Grid.SetColumn(m2, 1); Grid.SetColumn(m3, 2);
+        metricsGrid.Children.Add(m1); metricsGrid.Children.Add(m2); metricsGrid.Children.Add(m3);
+        cardStack.Children.Add(metricsGrid);
+
+        var removeBtn = new Button { Content = "取消配对" };
+        removeBtn.Click += (_, _) => onRemove();
+        cardStack.Children.Add(removeBtn);
+
+        return WrapFluentCard(cardStack);
+    }
+
+    public static FrameworkElement BuildResponsiveTwoColumn(UIElement primary, UIElement secondary, bool singleColumn)
+    {
+        if (singleColumn)
+        {
+            var stack = new StackPanel { Spacing = 16 };
+            stack.Children.Add(primary);
+            stack.Children.Add(secondary);
+            return stack;
+        }
+        var grid = new Grid { ColumnSpacing = 16, RowSpacing = 16 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn((FrameworkElement)primary, 0);
+        Grid.SetColumn((FrameworkElement)secondary, 1);
+        grid.Children.Add(primary);
+        grid.Children.Add(secondary);
+        return grid;
+    }
+
+    public static ScrollViewer BuildSettingsView(
+        string backdropMode,
+        ElementTheme themeMode,
+        Action<string> onSelectBackdrop,
+        Action<ElementTheme> onSelectTheme)
+    {
+        StackPanel root = CreatePageContainer("设置");
+        var backdropPanel = new StackPanel { Spacing = 12 };
+        backdropPanel.Children.Add(new TextBlock { Text = "窗口背景材质", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        var backdropRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        foreach ((string key, string label) in new[] { ("mica", "云母"), ("mica_alt", "云母增强"), ("acrylic", "亚克力") })
+        {
+            Button btn = backdropMode == key ? CreatePrimaryButton(label) : new Button { Content = label };
+            btn.Click += (_, _) => onSelectBackdrop(key);
+            backdropRow.Children.Add(btn);
+        }
+        backdropPanel.Children.Add(backdropRow);
+        root.Children.Add(WrapFluentCard(backdropPanel));
+
+        var themePanel = new StackPanel { Spacing = 12 };
+        themePanel.Children.Add(new TextBlock { Text = "应用外观", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        var themeRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        foreach ((ElementTheme theme, string label) in new[] { (ElementTheme.Default, "跟随系统"), (ElementTheme.Light, "浅色"), (ElementTheme.Dark, "深色") })
+        {
+            Button btn = themeMode == theme ? CreatePrimaryButton(label) : new Button { Content = label };
+            btn.Click += (_, _) => onSelectTheme(theme);
+            themeRow.Children.Add(btn);
+        }
+        themePanel.Children.Add(themeRow);
+        root.Children.Add(WrapFluentCard(themePanel));
+        return new ScrollViewer { Content = root };
+    }
+}

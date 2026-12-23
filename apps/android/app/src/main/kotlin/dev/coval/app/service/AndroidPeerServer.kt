@@ -1,0 +1,233 @@
+package dev.coval.app.service
+
+import android.content.Context
+import android.os.Build
+import android.os.SystemClock
+import dev.coval.app.network.LivePeerRegistry
+import dev.coval.app.network.PendingSasPrompt
+import dev.coval.app.security.AndroidIdentityStore
+import dev.coval.app.security.AndroidTrustStore
+import dev.coval.core.session.BlackBoxLogger
+import dev.coval.core.transport.LanTlsClient
+import dev.coval.core.transport.LanTlsServer
+import dev.coval.core.transport.SasPairingResponder
+import org.json.JSONObject
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Accepts inbound mTLS connections on Android (from Windows PCs or other Android devices),
+ * supporting bidirectional pairing (SAS responder) and dual-mode Android-to-Android keep-alive
+ * (active heartbeat when awake + kernel TCP KeepAlive 285s/20s/3 offload).
+ */
+class AndroidPeerServer(
+    private val context: Context,
+    private val blackBox: BlackBoxLogger,
+    private val withShortWakeLock: (tag: String, timeoutMs: Long, block: () -> Unit) -> Unit
+) {
+    private val running = AtomicBoolean(false)
+    private val executor = Executors.newCachedThreadPool()
+    private val bootId = UUID.randomUUID().toString().replace("-", "")
+    private val connSeq = AtomicLong(0L)
+    private val msgSeq = AtomicLong(0L)
+    @Volatile
+    private var server: LanTlsServer? = null
+
+    fun start(port: Int = LanTlsServer.DEFAULT_PORT) {
+        if (!running.compareAndSet(false, true)) return
+        executor.execute {
+            runCatching {
+                val identity = AndroidIdentityStore.loadOrCreate()
+                val srv = LanTlsServer.bind(port = port, keyManagers = identity.keyManagers)
+                server = srv
+                blackBox.log(
+                    SystemClock.elapsedRealtime(),
+                    "info",
+                    "transport",
+                    "android_tls_server_started",
+                    details = mapOf("port" to srv.boundPort.toString())
+                )
+                while (running.get()) {
+                    val client = runCatching { srv.acceptClient(10_000) }
+                        .onFailure { err ->
+                            if (running.get() && err !is java.net.SocketTimeoutException) {
+                                blackBox.log(
+                                    SystemClock.elapsedRealtime(),
+                                    "warn",
+                                    "transport",
+                                    "android_tls_accept_failed",
+                                    errorCode = err.javaClass.simpleName,
+                                    details = mapOf("msg" to (err.message ?: "error").take(120))
+                                )
+                            }
+                        }
+                        .getOrNull() ?: continue
+                    executor.execute { handleIncomingPeer(client, identity.deviceId, identity.spkiFingerprint) }
+                }
+            }.onFailure { err ->
+                if (running.get()) {
+                    blackBox.log(
+                        SystemClock.elapsedRealtime(),
+                        "warn",
+                        "transport",
+                        "android_tls_server_error",
+                        errorCode = err.javaClass.simpleName,
+                        details = mapOf("msg" to (err.message ?: "error"))
+                    )
+                }
+            }
+        }
+    }
+
+    fun stop() {
+        running.set(false)
+        runCatching { server?.close() }
+        server = null
+    }
+
+    private fun handleIncomingPeer(live: LanTlsClient, localDeviceId: String, localSpkiFp: ByteArray) {
+        val peerId = live.peer.remoteDeviceId
+        val remoteHost = live.remoteHostAddress
+        var remotePlatform = "unknown"
+        runCatching {
+            live.use { conn ->
+                val helloRaw = conn.receiveControlJsonOrNull() ?: error("Peer closed before hello")
+                val helloEnv = JSONObject(helloRaw)
+                require(helloEnv.getString("type") == "hello") { "Expected hello" }
+                val helloPayload = helloEnv.getJSONObject("payload")
+                val remoteManifest = helloPayload.getJSONObject("capabilityManifest")
+                val peerName = remoteManifest.optString("deviceName", "附近设备")
+                remotePlatform = remoteManifest.optString("platform", "unknown")
+
+                val localManifest = JSONObject().apply {
+                    put("deviceId", localDeviceId)
+                    put("deviceName", Build.MODEL ?: "Android")
+                    put("platform", "android")
+                    put("protocolVersion", 5)
+                    put("activeTier", 1)
+                    put("powerScore", 60)
+                    put("features", JSONObject().apply {
+                        put("cloudFilesVfs", false)
+                        put("thumbnails", false)
+                        put("clipboardAutoPush", false)
+                        put("notificationsInlineReply", false)
+                        put("sctpScreenCast", false)
+                        put("virtualWebcam", false)
+                        put("tier2MultiWindow", false)
+                    })
+                }
+                val ackPayload = JSONObject().apply {
+                    put("protocolVersion", 5)
+                    put("minSupportedVersion", 5)
+                    put("effectiveVersion", 5)
+                    put("deviceId", localDeviceId)
+                    put("bootId", bootId)
+                    put("connSeq", connSeq.incrementAndGet())
+                    put("powerScore", 60)
+                    put("capabilityManifest", localManifest)
+                }
+                conn.sendControlJson(envelope("hello_ack", ackPayload, replyTo = helloEnv.optString("id")))
+
+                val isTrusted = AndroidTrustStore.loadAll(context).any { it.deviceId == peerId }
+                if (isTrusted) {
+                    if (remotePlatform == "android" && UsbHandshakeRunner.hasActiveClient(peerId)) {
+                        if (localDeviceId > peerId) {
+                            // Higher deviceId keeps its outbound connection; close duplicate inbound.
+                            return@use
+                        } else {
+                            // Lower deviceId yields its outbound connection and keeps inbound.
+                            UsbHandshakeRunner.closeOutboundSilently(peerId)
+                        }
+                    }
+                    LivePeerRegistry.markConnected(peerId, "已连接「$peerName」")
+                }
+
+                // For Android-to-Android, enable kernel TCP KeepAlive (285s / 20s / 3)
+                // and long read timeout so sleeping mobile peers stay linked with minimal battery cost.
+                if (remotePlatform == "android") {
+                    conn.applyKernelTcpKeepAlive(idleSec = 285, intervalSec = 20, count = 3)
+                    conn.setReadTimeout(360_000)
+                } else {
+                    conn.setReadTimeout(70_000)
+                }
+
+                while (running.get()) {
+                    val raw = conn.receiveControlJsonOrNull() ?: break
+                    val env = JSONObject(raw)
+                    when (env.optString("type")) {
+                        "sas_commit" -> {
+                            val commitHex = env.getJSONObject("payload").getString("commitHex")
+                            val responder = SasPairingResponder(live.peer.remoteSpkiFingerprint, localSpkiFp)
+                            val nonceRespHex = responder.onInitiatorCommit(commitHex)
+                            conn.sendControlJson(
+                                envelope(
+                                    "sas_reply_nonce",
+                                    JSONObject().put("nonceResponderHex", nonceRespHex),
+                                    replyTo = env.optString("id")
+                                )
+                            )
+                            val revealRaw = conn.receiveControlJsonOrNull() ?: break
+                            val revealEnv = JSONObject(revealRaw)
+                            if (revealEnv.optString("type") != "sas_reveal") break
+                            val nonceInitHex = revealEnv.getJSONObject("payload").getString("nonceInitiatorHex")
+                            val sasCode = responder.verifyRevealAndDerive(nonceInitHex).getOrThrow()
+                            conn.sendControlJson(
+                                envelope(
+                                    "pairing_confirm",
+                                    JSONObject().put("sasCode", sasCode),
+                                    replyTo = revealEnv.optString("id")
+                                )
+                            )
+                            blackBox.log(
+                                SystemClock.elapsedRealtime(),
+                                "info",
+                                "pairing",
+                                "inbound_sas_prompt_shown",
+                                peerDeviceId = peerId,
+                                details = mapOf("peerName" to peerName, "platform" to remotePlatform)
+                            )
+                            LivePeerRegistry.showSasPrompt(
+                                PendingSasPrompt(peerId, peerName, remotePlatform, remoteHost, 47820, sasCode)
+                            )
+                        }
+                        "ping" -> {
+                            val pingId = env.optString("id").takeIf { it.isNotBlank() }
+                            withShortWakeLock("coval:srv_pong", 5_000L) {
+                                conn.sendControlJson(
+                                    envelope("pong", JSONObject().put("origin", "android"), replyTo = pingId)
+                                )
+                            }
+                            if (AndroidTrustStore.loadAll(context).any { it.deviceId == peerId }) {
+                                LivePeerRegistry.markConnected(peerId, "已连接「$peerName」")
+                            }
+                        }
+                    }
+                }
+            }
+        }.onFailure { err ->
+            blackBox.log(
+                SystemClock.elapsedRealtime(),
+                "warn",
+                "session",
+                "inbound_peer_closed",
+                peerDeviceId = peerId,
+                errorCode = err.javaClass.simpleName
+            )
+        }
+        if (!UsbHandshakeRunner.hasActiveClient(peerId)) {
+            LivePeerRegistry.markDisconnected(peerId)
+        }
+    }
+
+    private fun envelope(type: String, payload: JSONObject, replyTo: String? = null): String =
+        JSONObject().apply {
+            put("v", 5)
+            put("id", "srv-%08d".format(msgSeq.incrementAndGet()))
+            if (!replyTo.isNullOrBlank()) put("replyTo", replyTo)
+            put("monoMs", SystemClock.elapsedRealtime())
+            put("type", type)
+            put("payload", payload)
+        }.toString()
+}

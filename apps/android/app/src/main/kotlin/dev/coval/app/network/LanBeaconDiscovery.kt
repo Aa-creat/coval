@@ -1,0 +1,235 @@
+package dev.coval.app.network
+
+import android.os.Build
+import android.os.SystemClock
+import dev.coval.app.security.AndroidIdentityStore
+import dev.coval.core.session.BlackBoxLogger
+import org.json.JSONObject
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.NetworkInterface
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+
+data class DiscoveredPeer(
+    val deviceId: String,
+    val deviceName: String,
+    val platform: String,
+    val hostAddress: String,
+    val controlPort: Int,
+    val powerScore: Int,
+    val lastSeenMonoMs: Long
+)
+
+data class PendingSasPrompt(
+    val peerDeviceId: String,
+    val peerName: String,
+    val platform: String,
+    val hostAddress: String,
+    val controlPort: Int,
+    val sasCode: String
+)
+
+object LivePeerRegistry {
+    private val peers = ConcurrentHashMap<String, DiscoveredPeer>()
+    private val connectedIds = ConcurrentHashMap.newKeySet<String>()
+    private val listeners = CopyOnWriteArrayList<(List<DiscoveredPeer>) -> Unit>()
+
+    @Volatile
+    var lastPairingStatus: String = ""
+        private set
+
+    @Volatile
+    var pendingSas: PendingSasPrompt? = null
+        private set
+
+    @Volatile
+    var strangerDiscoveryActive: Boolean = false
+        private set
+
+    @Volatile
+    var appForegroundActive: Boolean = false
+        private set
+
+    fun setStrangerDiscoveryActive(active: Boolean) {
+        strangerDiscoveryActive = active
+        notifyChanged()
+    }
+
+    fun setAppForegroundActive(active: Boolean) {
+        appForegroundActive = active
+    }
+
+    fun onPeerDiscovered(peer: DiscoveredPeer) {
+        peers[peer.deviceId] = peer
+        notifyChanged()
+    }
+
+    fun markConnected(deviceId: String, status: String) {
+        connectedIds.add(deviceId)
+        lastPairingStatus = status
+        pendingSas = null
+        notifyChanged()
+    }
+
+    fun markDisconnected(deviceId: String) {
+        connectedIds.remove(deviceId)
+        notifyChanged()
+    }
+
+    fun connectedSnapshot(): Set<String> = connectedIds.toSet()
+
+    fun showSasPrompt(prompt: PendingSasPrompt) {
+        pendingSas = prompt
+        notifyChanged()
+    }
+
+    fun updatePairingState(status: String) {
+        lastPairingStatus = status
+        notifyChanged()
+    }
+
+    fun clearSasPrompt() {
+        pendingSas = null
+        notifyChanged()
+    }
+
+    fun snapshot(): List<DiscoveredPeer> {
+        val now = SystemClock.elapsedRealtime()
+        peers.entries.removeIf { now - it.value.lastSeenMonoMs > 30_000L }
+        return peers.values.sortedBy { it.deviceId }
+    }
+
+    fun addListener(listener: (List<DiscoveredPeer>) -> Unit) {
+        listeners.add(listener)
+    }
+
+    fun removeListener(listener: (List<DiscoveredPeer>) -> Unit) {
+        listeners.remove(listener)
+    }
+
+    private fun notifyChanged() {
+        val snap = snapshot()
+        listeners.forEach { it(snap) }
+    }
+}
+
+class LanBeaconScanner(
+    private val blackBox: BlackBoxLogger,
+    private val beaconPort: Int = DEFAULT_BEACON_PORT
+) {
+    companion object {
+        const val DEFAULT_BEACON_PORT = 47821
+    }
+
+    private val running = AtomicBoolean(false)
+    private var socket: DatagramSocket? = null
+
+    fun start() {
+        if (!running.compareAndSet(false, true)) return
+        val localId = runCatching { AndroidIdentityStore.loadOrCreate().deviceId }.getOrDefault("")
+
+        Thread({
+            runCatching {
+                val sock = DatagramSocket(null).apply {
+                    reuseAddress = true
+                    broadcast = true
+                    soTimeout = 1_500
+                    bind(InetSocketAddress(beaconPort))
+                }
+                socket = sock
+                val buf = ByteArray(2048)
+                var lastBroadcastMono = 0L
+
+                while (running.get()) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (localId.length == 64 &&
+                        (LivePeerRegistry.strangerDiscoveryActive || LivePeerRegistry.appForegroundActive) &&
+                        now - lastBroadcastMono >= 2_500L
+                    ) {
+                        lastBroadcastMono = now
+                        sendLocalBeacon(sock, localId)
+                    }
+                    try {
+                        val packet = DatagramPacket(buf, buf.size)
+                        sock.receive(packet)
+                        val json = String(packet.data, 0, packet.length, StandardCharsets.UTF_8)
+                        val obj = JSONObject(json)
+                        if (obj.optInt("v") != 5) continue
+                        val peerId = obj.optString("deviceId", "")
+                        if (peerId.length != 64 || peerId == localId) continue
+                        val peer = DiscoveredPeer(
+                            deviceId = peerId,
+                            deviceName = obj.optString("deviceName", "附近设备"),
+                            platform = obj.optString("platform", "unknown"),
+                            hostAddress = packet.address.hostAddress ?: continue,
+                            controlPort = obj.optInt("controlPort", 47820),
+                            powerScore = obj.optInt("powerScore", 50),
+                            lastSeenMonoMs = SystemClock.elapsedRealtime()
+                        )
+                        LivePeerRegistry.onPeerDiscovered(peer)
+                    } catch (_: java.net.SocketTimeoutException) {
+                        // Periodic receive timeout for clean loop check & beacon broadcast.
+                    } catch (_: Exception) {
+                        // Ignore malformed UDP datagrams.
+                    }
+                }
+            }.onFailure { err ->
+                blackBox.log(
+                    SystemClock.elapsedRealtime(),
+                    "warn",
+                    "transport",
+                    "lan_beacon_error",
+                    errorCode = err.javaClass.simpleName
+                )
+            }
+        }, "coval-lan-beacon").start()
+    }
+
+    fun stop() {
+        running.set(false)
+        runCatching { socket?.close() }
+        socket = null
+    }
+
+    private fun sendLocalBeacon(sock: DatagramSocket, localDeviceId: String) {
+        val payload = JSONObject().apply {
+            put("v", 5)
+            put("deviceId", localDeviceId)
+            put("deviceName", Build.MODEL ?: "Android")
+            put("platform", "android")
+            put("controlPort", 47820)
+            put("powerScore", 60)
+        }.toString().toByteArray(StandardCharsets.UTF_8)
+
+        val targets = LinkedHashSet<InetAddress>()
+        runCatching {
+            val ifaces = NetworkInterface.getNetworkInterfaces()
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                val name = iface.name.lowercase()
+                if (!iface.isUp || iface.isLoopback ||
+                    name.startsWith("tun") || name.startsWith("ccmni") ||
+                    name.startsWith("rmnet") || name.startsWith("vgate") ||
+                    name.startsWith("dummy")
+                ) continue
+                for (ia in iface.interfaceAddresses) {
+                    val addr = ia.address
+                    val brd = ia.broadcast
+                    if (addr is Inet4Address && !addr.isLoopbackAddress && brd != null) {
+                        targets.add(brd)
+                    }
+                }
+            }
+        }
+        runCatching { targets.add(InetAddress.getByName("255.255.255.255")) }
+        for (dest in targets) {
+            runCatching { sock.send(DatagramPacket(payload, payload.size, dest, beaconPort)) }
+        }
+    }
+}
