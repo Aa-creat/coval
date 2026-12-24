@@ -28,7 +28,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
-data class DeviceClipboardState(val deviceKey: String, val deviceName: String, val preview: String, val fullText: String, val timeText: String)
+data class DeviceClipboardState(val deviceKey: String, val deviceName: String, val preview: String, val fullText: String, val timeText: String, val createdAtMs: Long = System.currentTimeMillis())
 data class RemoteVfsEntry(val name: String, val posixPath: String, val isDirectory: Boolean, val sizeBytes: Long, val modifiedMs: Long = 0L)
 data class RemoteVfsReadChunk(val ok: Boolean, val eof: Boolean, val totalSize: Long, val data: ByteArray, val error: String?)
 
@@ -136,10 +136,10 @@ object AndroidSynergyHub {
         val normalized = text.replace("\r\n", "\n")
         val hash = sha256Hex(normalized)
         val now = SystemClock.elapsedRealtime()
-        recordDedupClipboard(hash, dev.coval.app.security.AndroidDeviceInfo.getDeviceName(context), text)
         if (hash == lastClipHash && now - lastClipMonoMs < 15_000L) return
         lastClipHash = hash
         lastClipMonoMs = now
+        recordDedupClipboard(hash, dev.coval.app.security.AndroidDeviceInfo.getDeviceName(context), text)
         broadcastClipboardInternal(text, hash)
     }
 
@@ -285,7 +285,7 @@ object AndroidSynergyHub {
             errMsg = "目录不存在或未授予所有文件访问权限"
         } else {
             val children = target.listFiles()?.filter { !it.name.startsWith(".") } ?: emptyList()
-            val sorted = children.sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase(Locale.ROOT) })).take(512)
+            val sorted = children.sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase(Locale.ROOT) })).take(4096)
             val prefix = safePath.trimEnd('/')
             sorted.forEach { f ->
                 arr.put(JSONObject().apply {
@@ -407,11 +407,12 @@ object AndroidSynergyHub {
 
     private fun recordDedupClipboard(contentHash: String, deviceName: String, text: String) {
         val preview = text.replace('\r', ' ').replace('\n', ' ').trim().let { if (it.length > 140) it.take(140) + "..." else it }
-        val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        val nowWall = System.currentTimeMillis()
+        val cutoff = nowWall - 86_400_000L
+        val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(nowWall))
         synchronized(clipItemsList) {
-            clipItemsList.removeAll { it.deviceKey == contentHash }
-            clipItemsList.add(0, DeviceClipboardState(contentHash, deviceName, preview, text, time))
-            while (clipItemsList.size > 30) clipItemsList.removeAt(clipItemsList.lastIndex)
+            clipItemsList.removeAll { it.deviceKey == contentHash || it.createdAtMs < cutoff }
+            clipItemsList.add(0, DeviceClipboardState(contentHash, deviceName, preview, text, time, nowWall))
             _deviceClipboards.value = clipItemsList.toList()
         }
     }

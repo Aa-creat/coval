@@ -243,6 +243,7 @@ internal sealed class LanHubEngine : IDisposable
 
                 if (_trustStore.IsTrusted(peerId))
                 {
+                    if (_trustStore.ListTrusted().Any(p => p.DeviceId == peerId && p.DisplayName != peerName)) { _trustStore.Trust(peerId, peerName, MonotonicClock.NowMs()); AppLocalState.SaveTrustStore(_trustStore); }
                     lock (_activePeerConnTokens) { _activePeerConnTokens[peerId] = myToken; }
                     SetStatus($"已连接「{peerName}」");
                 }

@@ -13,7 +13,7 @@ using Windows.ApplicationModel.DataTransfer;
 
 namespace Coval.App;
 
-internal sealed record DeviceClipboardState(string DeviceKey, string DeviceName, string Preview, string FullText, string TimeText);
+internal sealed record DeviceClipboardState(string DeviceKey, string DeviceName, string Preview, string FullText, string TimeText, long CreatedAtMs);
 
 internal sealed class Phase2SynergyHub : IDisposable
 {
@@ -143,14 +143,13 @@ internal sealed class Phase2SynergyHub : IDisposable
             long now = MonotonicClock.NowMs();
             lock (_clipLock)
             {
-                UpsertDedupClipboardLocked(hash, Environment.MachineName, text);
                 if (hash == _lastAppliedClipHash && now - _lastAppliedClipMonoMs < 15_000)
                 {
-                    StateChanged?.Invoke();
                     return;
                 }
                 _lastAppliedClipHash = hash;
                 _lastAppliedClipMonoMs = now;
+                UpsertDedupClipboardLocked(hash, Environment.MachineName, text);
             }
             StateChanged?.Invoke();
             await BroadcastClipboardAsync(text, hash).ConfigureAwait(false);
@@ -286,19 +285,23 @@ internal sealed class Phase2SynergyHub : IDisposable
         vfsPanel.Children.Add(actions);
         root.Children.Add(AppLocalState.WrapFluentCard(vfsPanel));
 
-        // Card 2: Multi-device Real-time Clipboard (All content, deduped by normalized hash)
+        // Card 2: Multi-device Real-time Clipboard (Unlimited count, 24h retention, deduped by normalized hash)
         var clipPanel = new StackPanel { Spacing = 10 };
         clipPanel.Children.Add(new TextBlock { Text = "多端剪贴板", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        clipPanel.Children.Add(new TextBlock { Text = "汇总展示所有设备的剪贴板内容（相同内容自动去重不重复展示）。", TextWrapping = TextWrapping.Wrap, Opacity = 0.78 });
+        clipPanel.Children.Add(new TextBlock { Text = "展示最近 24 小时内所有设备的全部剪贴板内容（无条数上限，相同内容自动去重）。", TextWrapping = TextWrapping.Wrap, Opacity = 0.78 });
         List<DeviceClipboardState> items;
-        lock (_clipLock) { items = [.. _clipItems]; }
+        lock (_clipLock)
+        {
+            PruneExpiredClipboardsLocked();
+            items = [.. _clipItems];
+        }
         if (items.Count == 0)
         {
             clipPanel.Children.Add(new TextBlock { Text = "暂无同步内容，在任意设备复制文本即可查看。", Opacity = 0.68 });
         }
         else
         {
-            foreach (DeviceClipboardState item in items.Take(20))
+            foreach (DeviceClipboardState item in items)
             {
                 clipPanel.Children.Add(AppLocalState.CreateMetricTile($"{item.DeviceName} · {item.TimeText}", item.Preview));
             }
@@ -309,11 +312,17 @@ internal sealed class Phase2SynergyHub : IDisposable
 
     private void UpsertDedupClipboardLocked(string contentHash, string deviceName, string text)
     {
+        PruneExpiredClipboardsLocked();
         string preview = text.Replace("\r", " ").Replace("\n", " ").Trim();
         if (preview.Length > 140) preview = preview[..140] + "...";
         _clipItems.RemoveAll(x => x.DeviceKey == contentHash);
-        _clipItems.Insert(0, new DeviceClipboardState(contentHash, deviceName, preview, text, DateTime.Now.ToString("HH:mm:ss")));
-        if (_clipItems.Count > 30) _clipItems.RemoveAt(_clipItems.Count - 1);
+        _clipItems.Insert(0, new DeviceClipboardState(contentHash, deviceName, preview, text, DateTime.Now.ToString("HH:mm:ss"), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+    }
+
+    private void PruneExpiredClipboardsLocked()
+    {
+        long cutoff = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 86_400_000L;
+        _clipItems.RemoveAll(x => x.CreatedAtMs < cutoff);
     }
 
     public void Dispose()

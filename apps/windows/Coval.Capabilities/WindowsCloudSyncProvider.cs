@@ -369,7 +369,8 @@ public sealed class WindowsCloudSyncProvider : IDisposable
                             Offset = cursor,
                             Length = data.Length
                         };
-                        CldApiNative.CfExecute(in opInfo, ref opParams);
+                        int dataHr = CldApiNative.CfExecute(in opInfo, ref opParams);
+                        LogSync($"OnFetchData path={posixPath} off={cursor} len={data.Length} hr=0x{dataHr:X8}");
                     }
                     finally
                     {
@@ -434,17 +435,7 @@ public sealed class WindowsCloudSyncProvider : IDisposable
         CldApiNative.CfExecute(in opInfo, ref opParams);
     }
 
-    private static void LogSync(string msg)
-    {
-        try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "coval-sync-debug.log"), $"{DateTime.Now:HH:mm:ss.fff} {msg}{Environment.NewLine}"); } catch { }
-    }
+    private static void LogSync(string msg) { try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "coval-sync-debug.log"), $"{DateTime.Now:HH:mm:ss.fff} {msg}\n"); } catch { } }
 
-    public void Dispose()
-    {
-        if (_isConnected)
-        {
-            CldApiNative.CfDisconnectSyncRoot(_connectionKey);
-            _isConnected = false;
-        }
-    }
+    public void Dispose() { if (_isConnected) { CldApiNative.CfDisconnectSyncRoot(_connectionKey); _isConnected = false; } }
 }

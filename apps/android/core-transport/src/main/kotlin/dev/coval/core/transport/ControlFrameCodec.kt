@@ -9,7 +9,7 @@ import java.nio.charset.StandardCharsets
 
 object ControlFrameCodec {
     const val LENGTH_PREFIX_BYTES = 4
-    const val MAX_PAYLOAD_BYTES = 65_536 + 4_096
+    const val MAX_PAYLOAD_BYTES = 4 * 1024 * 1024
 
     fun encodeUtf8Json(json: String): ByteArray {
         val payload = json.toByteArray(StandardCharsets.UTF_8)

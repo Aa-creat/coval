@@ -6,7 +6,7 @@ namespace Coval.Core.Protocol;
 public static class ControlFrameCodec
 {
     public const int LengthPrefixBytes = 4;
-    public const int MaxPayloadBytes = 65_536 + 4_096;
+    public const int MaxPayloadBytes = 4 * 1024 * 1024;
 
     public static byte[] Encode(ControlEnvelope envelope)
     {
