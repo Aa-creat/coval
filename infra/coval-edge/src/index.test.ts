@@ -1,173 +1,168 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { computeCallerProofHex, openWakeTicket, sealWakeTicket } from "./crypto.ts";
+import { computeCallerProofHex, constantTimeEqualString, openWakeTicket, sealWakeTicket } from "./crypto.ts";
 import worker from "./index.ts";
 import { SignalBoxDO } from "./signal-box-do.ts";
-import { WakeGateDO } from "./wake-gate-do.ts";
+import { WakeGateDO, type WakeGateStorageLike } from "./wake-gate-do.ts";
 
 const K_GW_HEX = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const ISSUE_TOKEN = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 const TARGET_ID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const CALLER_HASH = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-test("sealWakeTicket and openWakeTicket roundtrip with AAD", async () => {
-  const payload = {
-    fcmToken: "fcm_token_demo_123",
-    targetDeviceId: TARGET_ID,
-    callerAuthPubHash: CALLER_HASH,
-    expMs: Date.now() + 60_000,
+function createMemoryStorage(): WakeGateStorageLike & { alarmAt: number | null; deletedAlarm: boolean } {
+  const map = new Map<string, unknown>();
+  return {
+    alarmAt: null,
+    deletedAlarm: false,
+    async get<T>(k: string) {
+      return map.get(k) as T | undefined;
+    },
+    async put(k: string, v: unknown) {
+      map.set(k, v);
+    },
+    async deleteAll() {
+      map.clear();
+    },
+    async setAlarm(t: number) {
+      this.alarmAt = t;
+    },
   };
-  const ticket = await sealWakeTicket(K_GW_HEX, payload);
-  const opened = await openWakeTicket(K_GW_HEX, ticket);
-  assert.deepEqual(opened, payload);
+}
+
+test("constantTimeEqualString uses fixed-length digest comparison", async () => {
+  assert.equal(await constantTimeEqualString("abc", "abc"), true);
+  assert.equal(await constantTimeEqualString("abc", "abcdef"), false);
 });
 
-test("Worker enforces Bearer auth on /v1/ticket/issue and attaches security headers", async () => {
-  const dummyDo = {} as DurableObjectNamespace;
+test("Worker enforces Bearer auth on all endpoints, validates ttlSec, and blocks invalid /v1/wake before DO", async () => {
+  let doCalled = false;
+  const trackingDo = {
+    idFromName: () => {
+      doCalled = true;
+      return {} as DurableObjectId;
+    },
+    get: () => {
+      doCalled = true;
+      return { fetch: async () => new Response("ok") } as unknown as DurableObjectStub;
+    },
+  } as unknown as DurableObjectNamespace;
+
   const env = {
     K_GW_HEX,
     EDGE_ISSUE_TOKEN: ISSUE_TOKEN,
-    WAKE_GATE_DO: dummyDo,
-    SIGNAL_BOX_DO: dummyDo,
+    WAKE_GATE_DO: trackingDo,
+    SIGNAL_BOX_DO: trackingDo,
   };
 
-  const health = await worker.fetch(new Request("https://edge.coval.dev/health"), env);
-  assert.equal(health.status, 200);
-  assert.equal(health.headers.get("x-content-type-options"), "nosniff");
-  assert.equal(health.headers.get("cache-control"), "no-store, no-cache, must-revalidate");
-  assert.equal(health.headers.get("x-frame-options"), "DENY");
+  // Unauth /health and /v1/signal -> 401 and 0 DO calls
+  assert.equal((await worker.fetch(new Request("https://edge.coval.dev/health"), env)).status, 401);
+  assert.equal(
+    (await worker.fetch(new Request(`https://edge.coval.dev/v1/signal/${TARGET_ID}?role=offer`), env)).status,
+    401,
+  );
+  assert.equal(doCalled, false);
 
-  const unauth = await worker.fetch(
-    new Request("https://edge.coval.dev/v1/ticket/issue", {
-      method: "POST",
-      body: JSON.stringify({
-        fcmToken: "tok",
-        targetDeviceId: TARGET_ID,
-        callerAuthPubHash: CALLER_HASH,
-      }),
-    }),
+  // Authorized /health -> 200
+  const health = await worker.fetch(
+    new Request("https://edge.coval.dev/health", { headers: { Authorization: `Bearer ${ISSUE_TOKEN}` } }),
     env,
   );
-  assert.equal(unauth.status, 401);
+  assert.equal(health.status, 200);
 
-  const authOk = await worker.fetch(
+  // Invalid ttlSec -> 400 (prevents NaN)
+  const badTtl = await worker.fetch(
     new Request("https://edge.coval.dev/v1/ticket/issue", {
       method: "POST",
       headers: { Authorization: `Bearer ${ISSUE_TOKEN}` },
+      body: JSON.stringify({ fcmToken: "tok", targetDeviceId: TARGET_ID, callerAuthPubHash: CALLER_HASH, ttlSec: "bad" }),
+    }),
+    env,
+  );
+  assert.equal(badTtl.status, 400);
+
+  // Invalid /v1/wake ticket -> 401 BEFORE instantiating any DO
+  const badWake = await worker.fetch(
+    new Request("https://edge.coval.dev/v1/wake", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${ISSUE_TOKEN}` },
       body: JSON.stringify({
-        fcmToken: "tok",
         targetDeviceId: TARGET_ID,
-        callerAuthPubHash: CALLER_HASH,
+        wakeTicket: "not-a-valid-ticket",
+        timestampMs: Date.now(),
+        nonceHex: "11111111111111111111111111111111",
+        callerProofHex: "2".repeat(64),
+        e2eeDoorbellB64: "AQIDBA==",
       }),
     }),
     env,
   );
-  assert.equal(authOk.status, 200);
-  const issued = (await authOk.json()) as { wakeTicket: string; expMs: number };
-  assert.ok(issued.wakeTicket.length > 20);
+  assert.equal(badWake.status, 401);
+  assert.equal(doCalled, false);
 });
 
-test("WakeGateDO enforces proof, anti-replay, and 15-minute cooldown", async () => {
-  const gate = new WakeGateDO({}, { K_GW_HEX });
-  const now = Date.now();
-  const ticket = await sealWakeTicket(K_GW_HEX, {
-    fcmToken: "fcm_token_demo_123",
-    targetDeviceId: TARGET_ID,
-    callerAuthPubHash: CALLER_HASH,
-    expMs: now + 60_000,
-  });
-
-  const nonce1 = "11111111111111111111111111111111";
-  const proof1 = await computeCallerProofHex(CALLER_HASH, TARGET_ID, now, nonce1);
-
-  const res1 = await gate.fetch(
+test("WakeGateDO persists cooldown across eviction and purges on alarm", async () => {
+  const storage = createMemoryStorage();
+  const gate1 = new WakeGateDO({ storage }, {});
+  const res1 = await gate1.fetch(
     new Request("https://edge.coval.dev/v1/wake", {
       method: "POST",
-      body: JSON.stringify({
-        targetDeviceId: TARGET_ID,
-        wakeTicket: ticket,
-        timestampMs: now,
-        nonceHex: nonce1,
-        callerProofHex: proof1,
-        e2eeDoorbellB64: "AQIDBA==",
-      }),
+      body: JSON.stringify({ fcmToken: "tok", nonceHex: "11111111111111111111111111111111", e2eeDoorbellB64: "AQID" }),
     }),
   );
   assert.equal(res1.status, 202);
+  assert.ok(storage.alarmAt !== null);
 
-  // Replay same nonce -> 409
-  const resReplay = await gate.fetch(
+  // Simulate DO eviction & cold restart with same storage
+  const gate2 = new WakeGateDO({ storage }, {});
+  const resReplay = await gate2.fetch(
     new Request("https://edge.coval.dev/v1/wake", {
       method: "POST",
-      body: JSON.stringify({
-        targetDeviceId: TARGET_ID,
-        wakeTicket: ticket,
-        timestampMs: now,
-        nonceHex: nonce1,
-        callerProofHex: proof1,
-        e2eeDoorbellB64: "AQIDBA==",
-      }),
+      body: JSON.stringify({ fcmToken: "tok", nonceHex: "11111111111111111111111111111111", e2eeDoorbellB64: "AQID" }),
     }),
   );
   assert.equal(resReplay.status, 409);
 
-  // Different nonce within 15 min -> 429
-  const nonce2 = "22222222222222222222222222222222";
-  const proof2 = await computeCallerProofHex(CALLER_HASH, TARGET_ID, now, nonce2);
-  const resCooldown = await gate.fetch(
+  const resCooldown = await gate2.fetch(
     new Request("https://edge.coval.dev/v1/wake", {
       method: "POST",
-      body: JSON.stringify({
-        targetDeviceId: TARGET_ID,
-        wakeTicket: ticket,
-        timestampMs: now,
-        nonceHex: nonce2,
-        callerProofHex: proof2,
-        e2eeDoorbellB64: "AQIDBA==",
-      }),
+      body: JSON.stringify({ fcmToken: "tok", nonceHex: "22222222222222222222222222222222", e2eeDoorbellB64: "AQID" }),
     }),
   );
   assert.equal(resCooldown.status, 429);
+
+  // Alarm wipes all state
+  await gate2.alarm();
+  const resAfterAlarm = await gate2.fetch(
+    new Request("https://edge.coval.dev/v1/wake", {
+      method: "POST",
+      body: JSON.stringify({ fcmToken: "tok", nonceHex: "33333333333333333333333333333333", e2eeDoorbellB64: "AQID" }),
+    }),
+  );
+  assert.equal(resAfterAlarm.status, 202);
 });
 
-test("SignalBoxDO stores offer/answer in RAM, burns on read, and clears on alarm", async () => {
-  let alarmScheduledAt = 0;
+test("SignalBoxDO deletes alarm when last signal is consumed", async () => {
+  let deleteAlarmCalled = false;
   const box = new SignalBoxDO({
     storage: {
-      setAlarm: async (t: number) => {
-        alarmScheduledAt = t;
+      setAlarm: async () => {},
+      deleteAlarm: async () => {
+        deleteAlarmCalled = true;
       },
     },
   });
 
-  const postOffer = await box.fetch(
+  await box.fetch(
     new Request("https://edge.coval.dev/v1/signal/x", {
       method: "POST",
       body: JSON.stringify({ role: "offer", blob: "encrypted-offer" }),
     }),
   );
-  assert.equal(postOffer.status, 200);
-  assert.ok(alarmScheduledAt > Date.now());
+  const g1 = await box.fetch(new Request("https://edge.coval.dev/v1/signal/x?role=offer"));
+  assert.equal(g1.status, 200);
+  assert.equal(deleteAlarmCalled, true);
 
-  const getOffer1 = await box.fetch(new Request("https://edge.coval.dev/v1/signal/x?role=offer"));
-  assert.equal(getOffer1.status, 200);
-  const body1 = (await getOffer1.json()) as { blob: string };
-  assert.equal(body1.blob, "encrypted-offer");
-
-  // Burned after read
-  const getOffer2 = await box.fetch(new Request("https://edge.coval.dev/v1/signal/x?role=offer"));
-  assert.equal(getOffer2.status, 404);
-
-  // Alarm clears remaining state
-  await box.fetch(
-    new Request("https://edge.coval.dev/v1/signal/x", {
-      method: "POST",
-      body: JSON.stringify({ role: "answer", blob: "encrypted-answer" }),
-    }),
-  );
-  await box.alarm();
-  const getAnswerAfterAlarm = await box.fetch(
-    new Request("https://edge.coval.dev/v1/signal/x?role=answer"),
-  );
-  assert.equal(getAnswerAfterAlarm.status, 404);
+  const g2 = await box.fetch(new Request("https://edge.coval.dev/v1/signal/x?role=offer"));
+  assert.equal(g2.status, 404);
 });

@@ -11,6 +11,7 @@ interface SignalSlot {
 export interface DOStateLike {
   storage: {
     setAlarm(scheduledTime: number): Promise<void>;
+    deleteAlarm(): Promise<void>;
   };
 }
 
@@ -77,6 +78,7 @@ export class SignalBoxDO {
 
       if (!this.slot.offerBlob && !this.slot.answerBlob) {
         this.alarmArmed = false;
+        await this.state.storage.deleteAlarm();
       }
 
       return secureJson({ role, blob }, 200);

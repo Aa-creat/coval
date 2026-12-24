@@ -100,9 +100,11 @@ internal static class EdgeSettingsStore
             statusText.Text = "正在检测服务连通性...";
             try
             {
-                var client = new EdgeDoorbellClient();
-                bool ok = await client.CheckHealthAsync(uri);
-                statusText.Text = ok ? "连通测试成功，服务在线" : "服务响应异常，请检查地址";
+                string pfxPath = Path.Combine(AppLocalState.GetDataDir(), "edge-client.pfx");
+                using HttpClient http = EdgeDoorbellClient.CreateHttpClientWithOptionalPfx(pfxPath);
+                var client = new EdgeDoorbellClient(http);
+                bool ok = await client.CheckHealthAsync(uri, tokenBox.Password);
+                statusText.Text = ok ? "连通测试成功，双向认证已通过" : "服务拒绝访问，请检查令牌或客户端证书";
             }
             catch
             {

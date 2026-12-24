@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import dev.coval.core.transport.EdgeDoorbellClient
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -141,9 +142,10 @@ fun EdgeRelaySettingsCard() {
                         statusText = "正在检测服务连通性..."
                         scope.launch {
                             val ok = withContext(Dispatchers.IO) {
-                                runCatching { EdgeDoorbellClient.checkHealth(trimmed) }.getOrDefault(false)
+                                val pfxFile = File(context.filesDir, "edge-client.pfx")
+                                runCatching { EdgeDoorbellClient.checkHealth(trimmed, issueToken, pfxFile) }.getOrDefault(false)
                             }
-                            statusText = if (ok) "连通测试成功，服务在线" else "无法连接该地址，请检查网络"
+                            statusText = if (ok) "连通测试成功，双向认证已通过" else "服务拒绝访问，请检查令牌或客户端证书"
                         }
                     },
                     shape = RoundedCornerShape(20.dp)

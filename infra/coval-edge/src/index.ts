@@ -1,8 +1,10 @@
 import {
   constantTimeEqualString,
   isHexString,
+  openWakeTicket,
   sealWakeTicket,
   secureJson,
+  verifyCallerProofHex,
 } from "./crypto.ts";
 import { SignalBoxDO } from "./signal-box-do.ts";
 import { WakeGateDO } from "./wake-gate-do.ts";
@@ -22,10 +24,23 @@ interface TicketIssueBody {
   fcmToken: string;
   targetDeviceId: string;
   callerAuthPubHash: string;
-  ttlSec?: number;
+  ttlSec?: unknown;
+}
+
+interface WakeRequestBody {
+  targetDeviceId: string;
+  wakeTicket: string;
+  timestampMs: number;
+  nonceHex: string;
+  callerProofHex: string;
+  e2eeDoorbellB64: string;
 }
 
 const MAX_TTL_SEC = 30 * 24 * 3600;
+const SKEW_WINDOW_MS = 60_000;
+const MAX_TICKET_LEN = 2048;
+const MAX_DOORBELL_B64_LEN = 768;
+const BASE64_RE = /^[A-Za-z0-9+/_-]+={0,2}$/;
 const MAX_TICKET_BODY_BYTES = 4 * 1024;
 const MAX_WAKE_BODY_BYTES = 8 * 1024;
 const MAX_SIGNAL_BODY_BYTES = 20 * 1024;
@@ -34,40 +49,39 @@ async function readBoundedText(request: Request, maxBytes: number): Promise<stri
   const cl = request.headers.get("content-length");
   if (cl !== null) {
     const n = Number(cl);
-    if (!Number.isFinite(n) || n > maxBytes) {
-      return null;
-    }
+    if (!Number.isFinite(n) || n > maxBytes) return null;
   }
   const buf = await request.arrayBuffer();
-  if (buf.byteLength > maxBytes) {
-    return null;
-  }
+  if (buf.byteLength > maxBytes) return null;
   return new TextDecoder().decode(buf);
+}
+
+async function isAuthorizedBearer(request: Request, env: Env): Promise<boolean> {
+  if (!env.EDGE_ISSUE_TOKEN) return false;
+  const authHeader = request.headers.get("authorization") ?? "";
+  return constantTimeEqualString(authHeader, `Bearer ${env.EDGE_ISSUE_TOKEN}`);
 }
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
 
+    // Require Bearer token across all routes (defense-in-depth behind Cloudflare mTLS WAF).
+    if (!env.EDGE_ISSUE_TOKEN) {
+      return secureJson({ error: "service_unavailable" }, 503);
+    }
+    if (!(await isAuthorizedBearer(request, env))) {
+      return secureJson({ error: "unauthorized" }, 401);
+    }
+
     if (request.method === "GET" && url.pathname === "/health") {
       return secureJson({ ok: true }, 200);
     }
 
     if (request.method === "POST" && url.pathname === "/v1/ticket/issue") {
-      if (!env.K_GW_HEX || !env.EDGE_ISSUE_TOKEN) {
-        return secureJson({ error: "service_unavailable" }, 503);
-      }
-
-      const authHeader = request.headers.get("authorization") ?? "";
-      const expectedHeader = `Bearer ${env.EDGE_ISSUE_TOKEN}`;
-      if (!constantTimeEqualString(authHeader, expectedHeader)) {
-        return secureJson({ error: "unauthorized" }, 401);
-      }
-
+      if (!env.K_GW_HEX) return secureJson({ error: "service_unavailable" }, 503);
       const rawText = await readBoundedText(request, MAX_TICKET_BODY_BYTES);
-      if (rawText === null) {
-        return secureJson({ error: "payload_too_large" }, 413);
-      }
+      if (rawText === null) return secureJson({ error: "payload_too_large" }, 413);
 
       let body: Partial<TicketIssueBody>;
       try {
@@ -88,7 +102,15 @@ export default {
         return secureJson({ error: "invalid_ticket_request" }, 400);
       }
 
-      const ttlSec = Math.min(Math.max(body.ttlSec ?? MAX_TTL_SEC, 60), MAX_TTL_SEC);
+      let rawTtl = MAX_TTL_SEC;
+      if (body.ttlSec !== undefined) {
+        if (typeof body.ttlSec !== "number" || !Number.isFinite(body.ttlSec)) {
+          return secureJson({ error: "invalid_ttl_sec" }, 400);
+        }
+        rawTtl = body.ttlSec;
+      }
+
+      const ttlSec = Math.min(Math.max(Math.floor(rawTtl), 60), MAX_TTL_SEC);
       const expMs = Date.now() + ttlSec * 1000;
       const wakeTicket = await sealWakeTicket(env.K_GW_HEX, {
         fcmToken: body.fcmToken,
@@ -101,32 +123,79 @@ export default {
     }
 
     if (request.method === "POST" && url.pathname === "/v1/wake") {
+      if (!env.K_GW_HEX) return secureJson({ error: "service_unavailable" }, 503);
       const rawText = await readBoundedText(request, MAX_WAKE_BODY_BYTES);
-      if (rawText === null) {
-        return secureJson({ error: "payload_too_large" }, 413);
-      }
+      if (rawText === null) return secureJson({ error: "payload_too_large" }, 413);
 
-      let targetDeviceId = "";
+      let body: Partial<WakeRequestBody>;
       try {
-        const parsed = JSON.parse(rawText) as { targetDeviceId?: unknown };
-        if (typeof parsed.targetDeviceId === "string") {
-          targetDeviceId = parsed.targetDeviceId.toLowerCase();
-        }
+        body = JSON.parse(rawText) as Partial<WakeRequestBody>;
       } catch {
         return secureJson({ error: "invalid_json" }, 400);
       }
 
-      if (!isHexString(targetDeviceId, 64)) {
-        return secureJson({ error: "invalid_target_device_id" }, 400);
+      if (
+        typeof body.targetDeviceId !== "string" ||
+        !isHexString(body.targetDeviceId, 64) ||
+        typeof body.wakeTicket !== "string" ||
+        body.wakeTicket.length === 0 ||
+        body.wakeTicket.length > MAX_TICKET_LEN ||
+        typeof body.timestampMs !== "number" ||
+        !Number.isFinite(body.timestampMs) ||
+        typeof body.nonceHex !== "string" ||
+        !isHexString(body.nonceHex, 32) ||
+        typeof body.callerProofHex !== "string" ||
+        typeof body.e2eeDoorbellB64 !== "string" ||
+        body.e2eeDoorbellB64.length === 0 ||
+        body.e2eeDoorbellB64.length > MAX_DOORBELL_B64_LEN ||
+        !BASE64_RE.test(body.e2eeDoorbellB64)
+      ) {
+        return secureJson({ error: "invalid_request_fields" }, 400);
       }
 
-      const id = env.WAKE_GATE_DO.idFromName(targetDeviceId);
+      // Pre-verify ticket, expiry, skew window & HMAC proof BEFORE instantiating any Durable Object.
+      const now = Date.now();
+      if (Math.abs(now - body.timestampMs) > SKEW_WINDOW_MS) {
+        return secureJson({ error: "timestamp_out_of_window" }, 401);
+      }
+
+      let ticket;
+      try {
+        ticket = await openWakeTicket(env.K_GW_HEX, body.wakeTicket);
+      } catch {
+        return secureJson({ error: "unauthorized" }, 401);
+      }
+
+      const normalizedTarget = body.targetDeviceId.toLowerCase();
+      if (ticket.expMs <= now) {
+        return secureJson({ error: "wake_ticket_expired" }, 401);
+      }
+      if (ticket.targetDeviceId.toLowerCase() !== normalizedTarget) {
+        return secureJson({ error: "forbidden" }, 403);
+      }
+
+      const proofOk = await verifyCallerProofHex(
+        ticket.callerAuthPubHash,
+        normalizedTarget,
+        body.timestampMs,
+        body.nonceHex.toLowerCase(),
+        body.callerProofHex,
+      );
+      if (!proofOk) {
+        return secureJson({ error: "forbidden" }, 403);
+      }
+
+      const id = env.WAKE_GATE_DO.idFromName(normalizedTarget);
       const stub = env.WAKE_GATE_DO.get(id);
       return stub.fetch(
         new Request(request.url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: rawText,
+          body: JSON.stringify({
+            fcmToken: ticket.fcmToken,
+            nonceHex: body.nonceHex.toLowerCase(),
+            e2eeDoorbellB64: body.e2eeDoorbellB64,
+          }),
         }),
       );
     }
@@ -137,13 +206,11 @@ export default {
         return secureJson({ error: "invalid_rendezvous_id" }, 400);
       }
 
+      const id = env.SIGNAL_BOX_DO.idFromName(rendezvousId);
+      const stub = env.SIGNAL_BOX_DO.get(id);
       if (request.method === "POST") {
         const rawText = await readBoundedText(request, MAX_SIGNAL_BODY_BYTES);
-        if (rawText === null) {
-          return secureJson({ error: "payload_too_large" }, 413);
-        }
-        const id = env.SIGNAL_BOX_DO.idFromName(rendezvousId);
-        const stub = env.SIGNAL_BOX_DO.get(id);
+        if (rawText === null) return secureJson({ error: "payload_too_large" }, 413);
         return stub.fetch(
           new Request(request.url, {
             method: "POST",
@@ -152,9 +219,6 @@ export default {
           }),
         );
       }
-
-      const id = env.SIGNAL_BOX_DO.idFromName(rendezvousId);
-      const stub = env.SIGNAL_BOX_DO.get(id);
       return stub.fetch(request);
     }
 

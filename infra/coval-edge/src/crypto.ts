@@ -74,7 +74,7 @@ export function base64UrlDecode(input: string): Uint8Array {
   return bytes;
 }
 
-export function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
+export function constantTimeEqualBytes(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) {
     return false;
   }
@@ -85,10 +85,15 @@ export function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
   return diff === 0;
 }
 
-export function constantTimeEqualString(a: string, b: string): boolean {
-  const aBytes = TEXT_ENCODER.encode(a);
-  const bBytes = TEXT_ENCODER.encode(b);
-  return constantTimeEqual(aBytes, bBytes);
+/**
+ * Constant-time string comparison via fixed 32-byte SHA-256 digests to prevent length side-channels.
+ */
+export async function constantTimeEqualString(a: string, b: string): Promise<boolean> {
+  const [da, db] = await Promise.all([
+    crypto.subtle.digest("SHA-256", TEXT_ENCODER.encode(a)),
+    crypto.subtle.digest("SHA-256", TEXT_ENCODER.encode(b)),
+  ]);
+  return constantTimeEqualBytes(new Uint8Array(da), new Uint8Array(db));
 }
 
 async function importAesKey(kGwHex: string): Promise<CryptoKey> {
@@ -154,7 +159,7 @@ export async function computeCallerProofHex(
     false,
     ["sign"],
   );
-  const msg = TEXT_ENCODER.encode(`coval-wake-v5|${targetDeviceId}|${timestampMs}|${nonceHex}`);
+  const msg = TEXT_ENCODER.encode(`coval-wake-v5|${targetDeviceId.toLowerCase()}|${timestampMs}|${nonceHex.toLowerCase()}`);
   const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, msg));
   return bytesToHex(sig);
 }
@@ -175,5 +180,5 @@ export async function verifyCallerProofHex(
     timestampMs,
     nonceHex,
   );
-  return constantTimeEqual(hexToBytes(expectedHex), hexToBytes(callerProofHex));
+  return constantTimeEqualBytes(hexToBytes(expectedHex), hexToBytes(callerProofHex));
 }

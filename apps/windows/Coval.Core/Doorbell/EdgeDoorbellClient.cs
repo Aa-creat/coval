@@ -1,5 +1,6 @@
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -44,6 +45,20 @@ public sealed class EdgeDoorbellClient
         _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
     }
 
+    public static HttpClient CreateHttpClientWithOptionalPfx(string? pfxPath, string password = "")
+    {
+        var handler = new HttpClientHandler();
+        if (!string.IsNullOrWhiteSpace(pfxPath) && File.Exists(pfxPath))
+        {
+            X509Certificate2 cert = X509CertificateLoader.LoadPkcs12FromFile(
+                pfxPath,
+                password,
+                X509KeyStorageFlags.UserKeySet);
+            handler.ClientCertificates.Add(cert);
+        }
+        return new HttpClient(handler, disposeHandler: true) { Timeout = TimeSpan.FromSeconds(8) };
+    }
+
     public static string ComputeCallerProofHex(
         string callerAuthPubHashHex,
         string targetDeviceIdHex,
@@ -56,11 +71,16 @@ public sealed class EdgeDoorbellClient
         return Convert.ToHexStringLower(mac);
     }
 
-    public async Task<bool> CheckHealthAsync(Uri baseUri, CancellationToken cancellationToken = default)
+    public async Task<bool> CheckHealthAsync(Uri baseUri, string? bearerToken = null, CancellationToken cancellationToken = default)
     {
         EnsureHttps(baseUri);
         Uri target = new(EnsureTrailingSlash(baseUri), "health");
-        using HttpResponseMessage res = await _http.GetAsync(target, cancellationToken).ConfigureAwait(false);
+        using var req = new HttpRequestMessage(HttpMethod.Get, target);
+        if (!string.IsNullOrWhiteSpace(bearerToken))
+        {
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken.Trim());
+        }
+        using HttpResponseMessage res = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
         return res.IsSuccessStatusCode;
     }
 
@@ -100,6 +120,7 @@ public sealed class EdgeDoorbellClient
         string wakeTicket,
         ReadOnlyMemory<byte> pairKey32,
         string wakeMessage,
+        string? bearerToken = null,
         CancellationToken cancellationToken = default)
     {
         EnsureHttps(baseUri);
@@ -120,8 +141,15 @@ public sealed class EdgeDoorbellClient
 
         Uri target = new(EnsureTrailingSlash(baseUri), "v1/wake");
         string json = JsonSerializer.Serialize(payload, EdgeJsonContext.Default.EdgeWakeRequest);
-        using var content = new StringContent(json, Encoding.UTF8, "application/json");
-        using HttpResponseMessage res = await _http.PostAsync(target, content, cancellationToken).ConfigureAwait(false);
+        using var req = new HttpRequestMessage(HttpMethod.Post, target)
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json")
+        };
+        if (!string.IsNullOrWhiteSpace(bearerToken))
+        {
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken.Trim());
+        }
+        using HttpResponseMessage res = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
         int? retryAfter = res.Headers.RetryAfter?.Delta is TimeSpan ts ? (int)Math.Ceiling(ts.TotalSeconds) : null;
         return new EdgeWakeResult((int)res.StatusCode, res.IsSuccessStatusCode, retryAfter);
     }

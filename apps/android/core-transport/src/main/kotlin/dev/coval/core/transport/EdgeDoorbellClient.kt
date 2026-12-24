@@ -1,10 +1,15 @@
 package dev.coval.core.transport
 
+import java.io.File
+import java.io.FileInputStream
 import java.net.URL
+import java.security.KeyStore
 import java.security.SecureRandom
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
 
 data class EdgeWakeOutcome(
     val statusCode: Int,
@@ -31,12 +36,16 @@ object EdgeDoorbellClient {
         return bytesToHex(mac.doFinal(payload.toByteArray(Charsets.UTF_8)))
     }
 
-    fun checkHealth(baseUrl: String): Boolean {
+    fun checkHealth(baseUrl: String, bearerToken: String? = null, clientPfxFile: File? = null): Boolean {
         val normalized = requireHttpsBaseUrl(baseUrl)
         val conn = (URL("${normalized}health").openConnection() as HttpsURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 6_000
             readTimeout = 6_000
+            if (!bearerToken.isNullOrBlank()) {
+                setRequestProperty("Authorization", "Bearer ${bearerToken.trim()}")
+            }
+            applyOptionalClientCert(this, clientPfxFile)
         }
         return try {
             conn.responseCode in 200..299
@@ -51,7 +60,9 @@ object EdgeDoorbellClient {
         callerAuthPubHashHex: String,
         wakeTicket: String,
         e2eeDoorbellB64: String,
-        timestampMs: Long = System.currentTimeMillis()
+        timestampMs: Long = System.currentTimeMillis(),
+        bearerToken: String? = null,
+        clientPfxFile: File? = null
     ): EdgeWakeOutcome {
         val normalized = requireHttpsBaseUrl(baseUrl)
         val nonceBytes = ByteArray(16).also { secureRandom.nextBytes(it) }
@@ -74,6 +85,10 @@ object EdgeDoorbellClient {
             connectTimeout = 8_000
             readTimeout = 8_000
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            if (!bearerToken.isNullOrBlank()) {
+                setRequestProperty("Authorization", "Bearer ${bearerToken.trim()}")
+            }
+            applyOptionalClientCert(this, clientPfxFile)
         }
         return try {
             conn.outputStream.use { it.write(bodyJson.toByteArray(Charsets.UTF_8)) }
@@ -83,6 +98,17 @@ object EdgeDoorbellClient {
         } finally {
             conn.disconnect()
         }
+    }
+
+    private fun applyOptionalClientCert(conn: HttpsURLConnection, pfxFile: File?) {
+        if (pfxFile == null || !pfxFile.exists()) return
+        val ks = KeyStore.getInstance("PKCS12")
+        FileInputStream(pfxFile).use { ks.load(it, charArrayOf()) }
+        val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+        kmf.init(ks, charArrayOf())
+        val ctx = SSLContext.getInstance("TLS")
+        ctx.init(kmf.keyManagers, null, secureRandom)
+        conn.sslSocketFactory = ctx.socketFactory
     }
 
     internal fun requireHttpsBaseUrl(baseUrl: String): String {
