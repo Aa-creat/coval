@@ -19,9 +19,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -30,10 +31,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import dev.coval.app.ui.theme.CovalThemeStore
 import dev.coval.app.ui.theme.ThemePreference
@@ -52,6 +58,21 @@ fun SettingsTab(
     onExportDiagnosticSnapshot: () -> Unit,
     isExpandedScreen: Boolean = false
 ) {
+    val context = LocalContext.current
+    var showPermissionsPage by remember { mutableStateOf(false) }
+
+    if (showPermissionsPage) {
+        PermissionsSubPage(
+            onBack = { showPermissionsPage = false },
+            onRequestNotificationPermission = onRequestNotificationPermission,
+            onRequestBatteryOptimizationExemption = onRequestBatteryOptimizationExemption,
+            onOpenAppBackgroundSettings = onOpenAppBackgroundSettings,
+            isExpandedScreen = isExpandedScreen
+        )
+        return
+    }
+
+    val (grantedCount, totalCount) = countGrantedPermissions(context)
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
@@ -166,70 +187,45 @@ fun SettingsTab(
             }
         }
 
-        // Connection & Notification Permissions Card
+        // Permissions Submenu Entry Card
         Surface(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { showPermissionsPage = true },
             shape = RoundedCornerShape(28.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Notifications,
+                        imageVector = Icons.Rounded.Security,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary
                     )
-                    Text(text = "连接与通知", style = MaterialTheme.typography.titleLarge)
-                }
-
-                Text(
-                    text = if (hasNotificationPermission) "通知权限：已授权，常驻连接状态正常显示" else "通知权限：未授权，建议开启以保持后台稳定",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                if (!hasNotificationPermission) {
-                    Button(
-                        onClick = onRequestNotificationPermission,
-                        shape = RoundedCornerShape(20.dp)
-                    ) {
-                        Text("授予通知权限")
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(text = "权限管理", style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            text = "已获得 $grantedCount / $totalCount 项核心权限 · 点开查看并一键跳转授权",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
-
-                Text(
-                    text = if (isBatteryOptimizationIgnored) {
-                        "电池优化白名单：已加入。若息屏或切后台仍断连，请在下方系统设置 → 耗电管理中开启「允许完全后台行为」"
-                    } else {
-                        "后台保活：受系统省电限制，建议放行电池优化并在系统「耗电管理」中开启「允许完全后台行为」"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = "进入权限管理",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-
-                if (!isBatteryOptimizationIgnored) {
-                    Button(
-                        onClick = onRequestBatteryOptimizationExemption,
-                        shape = RoundedCornerShape(20.dp)
-                    ) {
-                        Text("放行后台电池优化")
-                    }
-                }
-
-                OutlinedButton(
-                    onClick = onOpenAppBackgroundSettings,
-                    shape = RoundedCornerShape(20.dp)
-                ) {
-                    Text("前往系统后台运行设置")
-                }
             }
         }
 

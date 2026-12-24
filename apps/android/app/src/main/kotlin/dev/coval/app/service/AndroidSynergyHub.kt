@@ -9,18 +9,23 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.DocumentsContract
+import android.util.Base64
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 data class ClipHistoryRecord(
@@ -34,49 +39,74 @@ data class RemoteVfsEntry(
     val name: String,
     val posixPath: String,
     val isDirectory: Boolean,
-    val sizeBytes: Long
+    val sizeBytes: Long,
+    val modifiedMs: Long = 0L
 )
 
-data class RemoteVfsViewState(
-    val peerId: String? = null,
-    val peerName: String? = null,
-    val currentPath: String = "/",
-    val statusText: String = "点击下方在线设备即可浏览其共享目录",
-    val entries: List<RemoteVfsEntry> = emptyList()
+data class RemoteVfsReadChunk(
+    val ok: Boolean,
+    val eof: Boolean,
+    val totalSize: Long,
+    val data: ByteArray,
+    val error: String?
 )
 
 object AndroidSynergyHub {
+    const val DOCUMENTS_AUTHORITY = "dev.coval.app.documents"
+    const val MAX_READ_CHUNK_BYTES = 192 * 1024
     private const val MAX_INLINE_CLIP_BYTES = 64 * 1024
+    private const val VFS_TIMEOUT_MS = 8_000L
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newCachedThreadPool()
     private val msgSeq = AtomicLong(1)
     private val activeSenders = ConcurrentHashMap<String, (String) -> Unit>()
+    private val pendingVfsList = ConcurrentHashMap<String, CompletableFuture<Pair<Boolean, List<RemoteVfsEntry>>>>()
+    private val pendingVfsRead = ConcurrentHashMap<String, CompletableFuture<RemoteVfsReadChunk>>()
+    private val pendingVfsMutate = ConcurrentHashMap<String, CompletableFuture<Boolean>>()
 
     @Volatile private var appContext: Context? = null
+    @Volatile private var clipListenerRegistered = false
     @Volatile private var lastClipHash: String = ""
     @Volatile private var lastClipMonoMs: Long = 0L
 
     private val _clipHistory = MutableStateFlow<List<ClipHistoryRecord>>(emptyList())
     val clipHistory: StateFlow<List<ClipHistoryRecord>> = _clipHistory.asStateFlow()
 
-    private val _vfsState = MutableStateFlow(RemoteVfsViewState())
-    val vfsState: StateFlow<RemoteVfsViewState> = _vfsState.asStateFlow()
-
     private val _onlinePeerIds = MutableStateFlow<Set<String>>(emptySet())
     val onlinePeerIds: StateFlow<Set<String>> = _onlinePeerIds.asStateFlow()
 
     fun init(context: Context) {
-        appContext = context.applicationContext
+        val ctx = context.applicationContext
+        appContext = ctx
+        if (!clipListenerRegistered) {
+            clipListenerRegistered = true
+            mainHandler.post {
+                runCatching {
+                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@runCatching
+                    cm.addPrimaryClipChangedListener { autoSyncSystemClipboard(ctx) }
+                }
+            }
+        }
     }
 
     fun registerSender(peerId: String, sender: (String) -> Unit) {
         activeSenders[peerId] = sender
         _onlinePeerIds.value = activeSenders.keys.toSet()
+        notifyDocumentsRootsChanged()
     }
 
     fun unregisterSender(peerId: String, sender: (String) -> Unit) {
         activeSenders.remove(peerId, sender)
         _onlinePeerIds.value = activeSenders.keys.toSet()
+        notifyDocumentsRootsChanged()
+    }
+
+    private fun notifyDocumentsRootsChanged() {
+        val ctx = appContext ?: return
+        runCatching {
+            ctx.contentResolver.notifyChange(DocumentsContract.buildRootsUri(DOCUMENTS_AUTHORITY), null)
+        }
     }
 
     fun handleIncomingControl(
@@ -85,39 +115,59 @@ object AndroidSynergyHub {
         env: JSONObject,
         replySender: (String) -> Unit
     ) {
+        val replyTo = env.optString("replyTo", "")
         when (env.optString("type")) {
             "clipboard_push" -> handleIncomingClipboard(peerName, env.optJSONObject("payload") ?: return)
             "vfs_list" -> handleIncomingVfsList(env, replySender)
-            "vfs_list_result" -> handleIncomingVfsListResult(peerId, peerName, env.optJSONObject("payload") ?: return)
+            "vfs_list_result" -> pendingVfsList.remove(replyTo)?.complete(parseVfsListResult(env.optJSONObject("payload")))
+            "vfs_read" -> handleIncomingVfsRead(env, replySender)
+            "vfs_read_result" -> pendingVfsRead.remove(replyTo)?.complete(parseVfsReadResult(env.optJSONObject("payload")))
+            "vfs_mutate" -> handleIncomingVfsMutate(env, replySender)
+            "vfs_mutate_result" -> pendingVfsMutate.remove(replyTo)?.complete(env.optJSONObject("payload")?.optBoolean("ok", false) == true)
         }
     }
 
-    fun sendCurrentSystemClipboard(context: Context): String {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            ?: return "无法访问系统剪贴板"
-        val clip = cm.primaryClip ?: return "当前剪贴板为空"
+    fun autoSyncSystemClipboard(context: Context) {
+        if (activeSenders.isEmpty()) return
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        val clip = runCatching { cm.primaryClip }.getOrNull() ?: return
         val desc = clip.description
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             desc?.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
-        ) {
-            return "已拦截敏感密码类剪贴板内容"
-        }
-        if (clip.itemCount == 0) return "当前剪贴板为空"
-        val text = clip.getItemAt(0).coerceToText(context)?.toString().orEmpty()
-        return broadcastClipboardText(text)
+        ) return
+        if (clip.itemCount == 0) return
+        val text = runCatching { clip.getItemAt(0).coerceToText(context)?.toString() }.getOrNull().orEmpty()
+        if (text.isBlank() || isBlockedSensitive(text) || text.toByteArray(Charsets.UTF_8).size > MAX_INLINE_CLIP_BYTES) return
+
+        val hash = sha256Hex(text)
+        val now = SystemClock.elapsedRealtime()
+        if (hash == lastClipHash && now - lastClipMonoMs < 5_000L) return
+        lastClipHash = hash
+        lastClipMonoMs = now
+        broadcastClipboardInternal(text, hash)
     }
 
-    fun broadcastClipboardText(text: String): String {
+    fun sendCurrentSystemClipboard(context: Context): String {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return "无法访问系统剪贴板"
+        val clip = cm.primaryClip ?: return "当前剪贴板为空"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            clip.description?.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
+        ) return "已拦截敏感密码类剪贴板内容"
+        if (clip.itemCount == 0) return "当前剪贴板为空"
+        val text = clip.getItemAt(0).coerceToText(context)?.toString().orEmpty()
         if (text.isBlank()) return "内容为空，未发送"
         if (isBlockedSensitive(text)) return "已拦截私钥/敏感内容"
         if (text.toByteArray(Charsets.UTF_8).size > MAX_INLINE_CLIP_BYTES) return "文本超过 64 KB 上限"
         if (activeSenders.isEmpty()) return "当前无在线设备"
-
         val hash = sha256Hex(text)
         lastClipHash = hash
         lastClipMonoMs = SystemClock.elapsedRealtime()
-        recordHistory(Build.MODEL ?: "本机", text)
+        val count = broadcastClipboardInternal(text, hash)
+        return "已同步至 $count 台在线设备"
+    }
 
+    private fun broadcastClipboardInternal(text: String, hash: String): Int {
+        recordHistory(Build.MODEL ?: "本机", text)
         val payload = JSONObject().apply {
             put("text", text)
             put("sha256", hash)
@@ -126,55 +176,90 @@ object AndroidSynergyHub {
         }
         val frame = buildEnvelope("clipboard_push", payload)
         val targets = activeSenders.values.toList()
-        ioExecutor.execute {
-            targets.forEach { send -> runCatching { send(frame) } }
-        }
-        return "已发送至 ${targets.size} 台在线设备"
+        ioExecutor.execute { targets.forEach { send -> runCatching { send(frame) } } }
+        return targets.size
     }
 
-    fun browseRemoteVfs(peerId: String, peerName: String, rawPath: String) {
+    fun requestRemoteVfsListBlocking(peerId: String, rawPath: String): List<RemoteVfsEntry>? {
+        val sender = activeSenders[peerId] ?: return null
         val safePath = normalizeSafePosixPath(rawPath)
-        val sender = activeSenders[peerId]
-        if (sender == null) {
-            _vfsState.value = RemoteVfsViewState(peerId, peerName, safePath, "「$peerName」当前未在线", emptyList())
-            return
-        }
-        _vfsState.value = RemoteVfsViewState(peerId, peerName, safePath, "正在加载 $safePath ...", emptyList())
-        val frame = buildEnvelope("vfs_list", JSONObject().put("path", safePath))
-        ioExecutor.execute {
-            runCatching { sender(frame) }.onFailure {
-                _vfsState.value = RemoteVfsViewState(peerId, peerName, safePath, "请求目录失败", emptyList())
-            }
+        val reqId = "vl-${msgSeq.incrementAndGet()}"
+        val future = CompletableFuture<Pair<Boolean, List<RemoteVfsEntry>>>()
+        pendingVfsList[reqId] = future
+        val frame = buildEnvelope("vfs_list", JSONObject().put("path", safePath), explicitId = reqId)
+        return try {
+            sender(frame)
+            val res = future.get(VFS_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            if (res.first) res.second else null
+        } catch (_: Exception) {
+            null
+        } finally {
+            pendingVfsList.remove(reqId)
         }
     }
 
-    fun browseLocalSharedFolder(rawPath: String) {
+    fun requestRemoteVfsReadBlocking(peerId: String, rawPath: String, offset: Long, length: Int): RemoteVfsReadChunk? {
+        val sender = activeSenders[peerId] ?: return null
         val safePath = normalizeSafePosixPath(rawPath)
-        val result = listLocalSharedDirectory(safePath)
-        _vfsState.value = RemoteVfsViewState(
-            peerId = "__local__",
-            peerName = "本机目录",
-            currentPath = result.first,
-            statusText = "${result.first}（共 ${result.second.size} 项）",
-            entries = result.second
-        )
+        val reqId = "vr-${msgSeq.incrementAndGet()}"
+        val future = CompletableFuture<RemoteVfsReadChunk>()
+        pendingVfsRead[reqId] = future
+        val payload = JSONObject().apply {
+            put("path", safePath)
+            put("offset", offset)
+            put("length", length.coerceIn(1, MAX_READ_CHUNK_BYTES))
+        }
+        val frame = buildEnvelope("vfs_read", payload, explicitId = reqId)
+        return try {
+            sender(frame)
+            future.get(VFS_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (_: Exception) {
+            null
+        } finally {
+            pendingVfsRead.remove(reqId)
+        }
+    }
+
+    fun requestRemoteVfsMutateBlocking(
+        peerId: String,
+        op: String,
+        rawPath: String,
+        targetPath: String? = null,
+        offset: Long = 0L,
+        data: ByteArray? = null
+    ): Boolean {
+        val sender = activeSenders[peerId] ?: return false
+        val reqId = "vm-${msgSeq.incrementAndGet()}"
+        val future = CompletableFuture<Boolean>()
+        pendingVfsMutate[reqId] = future
+        val payload = JSONObject().apply {
+            put("op", op)
+            put("path", normalizeSafePosixPath(rawPath))
+            if (targetPath != null) put("targetPath", normalizeSafePosixPath(targetPath))
+            if (offset > 0L) put("offset", offset)
+            if (data != null) put("dataB64", Base64.encodeToString(data, Base64.NO_WRAP))
+        }
+        val frame = buildEnvelope("vfs_mutate", payload, explicitId = reqId)
+        return try {
+            sender(frame)
+            future.get(VFS_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (_: Exception) {
+            false
+        } finally {
+            pendingVfsMutate.remove(reqId)
+        }
     }
 
     private fun handleIncomingClipboard(peerName: String, payload: JSONObject) {
         val text = payload.optString("text", "")
-        val sensitive = payload.optBoolean("isSensitive", false)
-        if (sensitive || text.isEmpty() || isBlockedSensitive(text)) return
+        if (payload.optBoolean("isSensitive", false) || text.isEmpty() || isBlockedSensitive(text)) return
         if (text.toByteArray(Charsets.UTF_8).size > MAX_INLINE_CLIP_BYTES) return
-
         val hash = sha256Hex(text)
         val now = SystemClock.elapsedRealtime()
         if (hash == lastClipHash && now - lastClipMonoMs < 5_000L) return
         lastClipHash = hash
         lastClipMonoMs = now
-
-        val source = payload.optString("sourceDeviceName").ifBlank { peerName }
-        recordHistory(source, text)
-
+        recordHistory(payload.optString("sourceDeviceName").ifBlank { peerName }, text)
         val ctx = appContext ?: return
         mainHandler.post {
             runCatching {
@@ -184,23 +269,40 @@ object AndroidSynergyHub {
         }
     }
 
+    private fun resolveAndroidRootFile(safePath: String): File? {
+        val extRoot = Environment.getExternalStorageDirectory()
+        val target = if (safePath == "/") extRoot else File(extRoot, safePath.trimStart('/'))
+        val canonRoot = runCatching { extRoot.canonicalPath }.getOrNull() ?: return null
+        val canonTarget = runCatching { target.canonicalPath }.getOrNull() ?: return null
+        return if (canonTarget == canonRoot || canonTarget.startsWith("$canonRoot/")) target else null
+    }
+
     private fun handleIncomingVfsList(reqEnv: JSONObject, replySender: (String) -> Unit) {
-        val reqPath = reqEnv.optJSONObject("payload")?.optString("path", "/") ?: "/"
-        val safePath = normalizeSafePosixPath(reqPath)
-        val (resolvedPath, entries, errMsg) = listLocalSharedDirectoryTriple(safePath)
+        val safePath = normalizeSafePosixPath(reqEnv.optJSONObject("payload")?.optString("path", "/"))
+        val target = resolveAndroidRootFile(safePath)
         val arr = JSONArray()
-        entries.forEach { e ->
-            arr.put(JSONObject().apply {
-                put("name", e.name)
-                put("posixPath", e.posixPath)
-                put("isDirectory", e.isDirectory)
-                put("sizeBytes", e.sizeBytes)
-                put("modifiedMs", System.currentTimeMillis())
-            })
+        var ok = true
+        var errMsg: String? = null
+        if (target == null || !target.exists() || !target.isDirectory) {
+            ok = false
+            errMsg = "目录不存在或未授予所有文件访问权限"
+        } else {
+            val children = target.listFiles()?.filter { !it.name.startsWith(".") } ?: emptyList()
+            val sorted = children.sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase(Locale.ROOT) })).take(512)
+            val prefix = safePath.trimEnd('/')
+            sorted.forEach { f ->
+                arr.put(JSONObject().apply {
+                    put("name", f.name)
+                    put("posixPath", if (prefix.isEmpty()) "/${f.name}" else "$prefix/${f.name}")
+                    put("isDirectory", f.isDirectory)
+                    put("sizeBytes", if (f.isFile) f.length() else 0L)
+                    put("modifiedMs", f.lastModified())
+                })
+            }
         }
         val payload = JSONObject().apply {
-            put("path", resolvedPath)
-            put("ok", errMsg == null)
+            put("path", safePath)
+            put("ok", ok)
             if (errMsg != null) put("error", errMsg) else put("error", JSONObject.NULL)
             put("entries", arr)
         }
@@ -208,91 +310,108 @@ object AndroidSynergyHub {
         ioExecutor.execute { runCatching { replySender(frame) } }
     }
 
-    private fun handleIncomingVfsListResult(peerId: String, peerName: String, payload: JSONObject) {
-        val path = payload.optString("path", "/")
+    private fun handleIncomingVfsRead(reqEnv: JSONObject, replySender: (String) -> Unit) {
+        val p = reqEnv.optJSONObject("payload")
+        val safePath = normalizeSafePosixPath(p?.optString("path", "/"))
+        val offset = p?.optLong("offset", 0L) ?: 0L
+        val length = (p?.optInt("length", MAX_READ_CHUNK_BYTES) ?: MAX_READ_CHUNK_BYTES).coerceIn(1, MAX_READ_CHUNK_BYTES)
+        val target = resolveAndroidRootFile(safePath)
+        val payload = JSONObject().apply {
+            put("path", safePath)
+            put("offset", offset)
+            if (target == null || !target.isFile) {
+                put("ok", false); put("eof", true); put("totalSize", 0L); put("error", "文件不存在")
+            } else {
+                runCatching {
+                    RandomAccessFile(target, "r").use { raf ->
+                        val total = raf.length()
+                        if (offset < 0L || offset >= total) {
+                            put("ok", true); put("eof", true); put("totalSize", total); put("dataB64", "")
+                        } else {
+                            raf.seek(offset)
+                            val toRead = minOf(length.toLong(), total - offset).toInt()
+                            val buf = ByteArray(toRead)
+                            val read = raf.read(buf)
+                            val actual = if (read <= 0) ByteArray(0) else if (read == toRead) buf else buf.copyOf(read)
+                            put("ok", true)
+                            put("eof", offset + actual.size >= total)
+                            put("totalSize", total)
+                            put("dataB64", Base64.encodeToString(actual, Base64.NO_WRAP))
+                        }
+                    }
+                }.onFailure { ex ->
+                    put("ok", false); put("eof", true); put("totalSize", 0L); put("error", ex.message ?: "读取失败")
+                }
+            }
+        }
+        val frame = buildEnvelope("vfs_read_result", payload, replyTo = reqEnv.optString("id"))
+        ioExecutor.execute { runCatching { replySender(frame) } }
+    }
+
+    private fun handleIncomingVfsMutate(reqEnv: JSONObject, replySender: (String) -> Unit) {
+        val p = reqEnv.optJSONObject("payload")
+        val op = p?.optString("op", "").orEmpty()
+        val target = resolveAndroidRootFile(normalizeSafePosixPath(p?.optString("path", "/")))
+        var ok = false
+        var errMsg: String? = null
+        if (target == null) {
+            errMsg = "无效路径"
+        } else {
+            runCatching {
+                when (op) {
+                    "mkdir" -> ok = target.mkdirs() || target.isDirectory
+                    "delete" -> ok = if (target.isDirectory) target.deleteRecursively() else target.delete()
+                    "rename" -> {
+                        val dst = resolveAndroidRootFile(normalizeSafePosixPath(p?.optString("targetPath", "/")))
+                        ok = dst != null && target.renameTo(dst)
+                    }
+                    "write_chunk" -> {
+                        target.parentFile?.mkdirs()
+                        val offset = p?.optLong("offset", 0L) ?: 0L
+                        val data = p?.optString("dataB64", "").orEmpty().let { if (it.isEmpty()) ByteArray(0) else Base64.decode(it, Base64.DEFAULT) }
+                        RandomAccessFile(target, "rw").use { raf ->
+                            if (offset == 0L) raf.setLength(0L)
+                            raf.seek(offset)
+                            raf.write(data)
+                        }
+                        ok = true
+                    }
+                    else -> errMsg = "不支持的操作"
+                }
+            }.onFailure { errMsg = it.message }
+        }
+        val payload = JSONObject().apply {
+            put("ok", ok)
+            if (errMsg != null) put("error", errMsg) else put("error", JSONObject.NULL)
+        }
+        val frame = buildEnvelope("vfs_mutate_result", payload, replyTo = reqEnv.optString("id"))
+        ioExecutor.execute { runCatching { replySender(frame) } }
+    }
+
+    private fun parseVfsListResult(payload: JSONObject?): Pair<Boolean, List<RemoteVfsEntry>> {
+        if (payload == null) return false to emptyList()
         val ok = payload.optBoolean("ok", false)
-        val err = payload.optString("error", "")
         val arr = payload.optJSONArray("entries") ?: JSONArray()
         val list = buildList {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                add(
-                    RemoteVfsEntry(
-                        name = obj.optString("name"),
-                        posixPath = obj.optString("posixPath"),
-                        isDirectory = obj.optBoolean("isDirectory", false),
-                        sizeBytes = obj.optLong("sizeBytes", 0L)
-                    )
-                )
+                add(RemoteVfsEntry(obj.optString("name"), obj.optString("posixPath"), obj.optBoolean("isDirectory"), obj.optLong("sizeBytes"), obj.optLong("modifiedMs")))
             }
         }
-        _vfsState.value = RemoteVfsViewState(
-            peerId = peerId,
-            peerName = peerName,
-            currentPath = path,
-            statusText = if (ok) "$path（共 ${list.size} 项）" else "读取失败：$err",
-            entries = list
-        )
+        return ok to list
     }
 
-    private fun listLocalSharedDirectory(safePath: String): Pair<String, List<RemoteVfsEntry>> {
-        val t = listLocalSharedDirectoryTriple(safePath)
-        return t.first to t.second
-    }
-
-    private fun listLocalSharedDirectoryTriple(safePath: String): Triple<String, List<RemoteVfsEntry>, String?> {
-        val roots = linkedMapOf<String, File>()
-        val extRoot = Environment.getExternalStorageDirectory()
-        listOf("Download", "Pictures", "Documents", "DCIM", "Music").forEach { name ->
-            val dir = File(extRoot, name)
-            if (dir.exists() && dir.isDirectory) roots[name] = dir
-        }
-        appContext?.getExternalFilesDir(null)?.let { appDir ->
-            if (appDir.exists()) roots["CovalFiles"] = appDir
-        }
-
-        if (safePath == "/") {
-            val top = roots.keys.map { alias ->
-                RemoteVfsEntry(alias, "/$alias", true, 0L)
-            }
-            return Triple("/", top, null)
-        }
-
-        val segments = safePath.trimStart('/').split('/').filter { it.isNotEmpty() }
-        val baseDir = segments.firstOrNull()?.let { roots[it] }
-            ?: return Triple(safePath, emptyList(), "目录不存在")
-
-        var target = baseDir
-        for (i in 1 until segments.size) {
-            target = File(target, segments[i])
-        }
-        val canonicalBase = runCatching { baseDir.canonicalPath }.getOrNull()
-        val canonicalTarget = runCatching { target.canonicalPath }.getOrNull()
-        if (canonicalBase == null || canonicalTarget == null || !canonicalTarget.startsWith(canonicalBase) || !target.isDirectory) {
-            return Triple(safePath, emptyList(), "路径无效或无权限")
-        }
-
-        val children = target.listFiles()?.filter { !it.isHidden } ?: emptyList()
-        val sorted = children.sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase(Locale.ROOT) })).take(64)
-        val prefix = safePath.trimEnd('/')
-        val entries = sorted.map { f ->
-            RemoteVfsEntry(
-                name = f.name,
-                posixPath = "$prefix/${f.name}",
-                isDirectory = f.isDirectory,
-                sizeBytes = if (f.isFile) f.length() else 0L
-            )
-        }
-        return Triple(safePath, entries, null)
+    private fun parseVfsReadResult(payload: JSONObject?): RemoteVfsReadChunk {
+        if (payload == null) return RemoteVfsReadChunk(false, true, 0L, ByteArray(0), "空响应")
+        val b64 = payload.optString("dataB64", "")
+        val data = if (b64.isEmpty()) ByteArray(0) else Base64.decode(b64, Base64.DEFAULT)
+        return RemoteVfsReadChunk(payload.optBoolean("ok"), payload.optBoolean("eof", true), payload.optLong("totalSize"), data, payload.optString("error").takeIf { it.isNotBlank() })
     }
 
     private fun recordHistory(sourceName: String, text: String) {
-        val preview = text.replace('\r', ' ').replace('\n', ' ').trim().let {
-            if (it.length > 100) it.take(100) + "..." else it
-        }
+        val preview = text.replace('\r', ' ').replace('\n', ' ').trim().let { if (it.length > 100) it.take(100) + "..." else it }
         val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
-        val updated = (listOf(ClipHistoryRecord(sourceName, preview, text, time)) + _clipHistory.value).take(20)
-        _clipHistory.value = updated
+        _clipHistory.value = (listOf(ClipHistoryRecord(sourceName, preview, text, time)) + _clipHistory.value).take(20)
     }
 
     private fun isBlockedSensitive(text: String): Boolean =
@@ -300,9 +419,8 @@ object AndroidSynergyHub {
 
     fun normalizeSafePosixPath(rawPath: String?): String {
         if (rawPath.isNullOrBlank() || rawPath == "/") return "/"
-        val cleaned = rawPath.replace('\\', '/').trim()
         val stack = ArrayDeque<String>()
-        cleaned.split('/').forEach { part ->
+        rawPath.replace('\\', '/').trim().split('/').forEach { part ->
             when {
                 part.isEmpty() || part == "." -> Unit
                 part == ".." -> if (stack.isNotEmpty()) stack.removeLast()
@@ -313,14 +431,12 @@ object AndroidSynergyHub {
     }
 
     private fun sha256Hex(text: String): String =
-        MessageDigest.getInstance("SHA-256")
-            .digest(text.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
+        MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
-    private fun buildEnvelope(type: String, payload: JSONObject, replyTo: String? = null): String =
+    private fun buildEnvelope(type: String, payload: JSONObject, explicitId: String? = null, replyTo: String? = null): String =
         JSONObject().apply {
             put("v", 5)
-            put("id", "syn-%08d".format(msgSeq.incrementAndGet()))
+            put("id", explicitId ?: "syn-%08d".format(msgSeq.incrementAndGet()))
             if (!replyTo.isNullOrBlank()) put("replyTo", replyTo)
             put("monoMs", SystemClock.elapsedRealtime())
             put("type", type)

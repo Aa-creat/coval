@@ -15,22 +15,25 @@ namespace Coval.App;
 
 internal sealed record ClipboardHistoryItem(string SourceName, string Preview, string FullText, string TimeText);
 
-internal sealed class Phase2SynergyHub
+internal sealed class Phase2SynergyHub : IDisposable
 {
     private readonly ConcurrentDictionary<string, LanTlsSessionTransport> _activeTransports = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<VfsListResultPayload>> _pendingVfs = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<VfsListResultPayload>> _pendingVfsList = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<VfsReadResultPayload>> _pendingVfsRead = new(StringComparer.Ordinal);
     private readonly List<ClipboardHistoryItem> _clipHistory = [];
     private readonly object _clipLock = new();
+    private readonly WindowsCloudSyncProvider _cloudSync;
     private DispatcherQueue? _dispatcher;
     private string _lastAppliedClipHash = string.Empty;
     private long _lastAppliedClipMonoMs;
-    private string? _selectedVfsPeerId;
-    private string _currentVfsPath = "/";
-    private string _vfsStatus = "选择已连接设备即可实时浏览其共享目录";
-    private IReadOnlyList<VfsEntryDto> _currentVfsEntries = [];
     private bool _clipboardHooked;
 
     public event Action? StateChanged;
+
+    public Phase2SynergyHub()
+    {
+        _cloudSync = new WindowsCloudSyncProvider(RequestRemoteVfsListAsync, RequestRemoteVfsReadAsync);
+    }
 
     public void AttachUiDispatcher(DispatcherQueue dispatcher)
     {
@@ -40,13 +43,13 @@ internal sealed class Phase2SynergyHub
             _clipboardHooked = true;
             Clipboard.ContentChanged += OnLocalClipboardChanged;
         }
-        SingleSyncRootManager.EnsureRootDirectory();
+        _cloudSync.Start();
     }
 
     public void RegisterTransport(string peerId, string peerName, LanTlsSessionTransport transport)
     {
         _activeTransports[peerId] = transport;
-        SingleSyncRootManager.EnsureDeviceVirtualFolder(peerName);
+        _cloudSync.MountDeviceRoot(peerId, peerName);
     }
 
     public void UnregisterTransport(string peerId, LanTlsSessionTransport transport)
@@ -65,11 +68,24 @@ internal sealed class Phase2SynergyHub
                 await HandleIncomingVfsListAsync(transport, env, ct).ConfigureAwait(false);
                 break;
             case "vfs_list_result":
-                if (env.ReplyTo is not null && _pendingVfs.TryRemove(env.ReplyTo, out var tcs))
+                if (env.ReplyTo is not null && _pendingVfsList.TryRemove(env.ReplyTo, out var listTcs))
                 {
                     VfsListResultPayload? res = env.Payload.Deserialize(Phase2JsonContext.Default.VfsListResultPayload);
-                    if (res is not null) tcs.TrySetResult(res);
+                    if (res is not null) listTcs.TrySetResult(res);
                 }
+                break;
+            case "vfs_read":
+                await HandleIncomingVfsReadAsync(transport, env, ct).ConfigureAwait(false);
+                break;
+            case "vfs_read_result":
+                if (env.ReplyTo is not null && _pendingVfsRead.TryRemove(env.ReplyTo, out var readTcs))
+                {
+                    VfsReadResultPayload? res = env.Payload.Deserialize(Phase2JsonContext.Default.VfsReadResultPayload);
+                    if (res is not null) readTcs.TrySetResult(res);
+                }
+                break;
+            case "vfs_mutate":
+                await HandleIncomingVfsMutateAsync(transport, env, ct).ConfigureAwait(false);
                 break;
         }
     }
@@ -150,145 +166,132 @@ internal sealed class Phase2SynergyHub
     {
         VfsListRequestPayload? req = reqEnv.Payload.Deserialize(Phase2JsonContext.Default.VfsListRequestPayload);
         string safePath = ClipboardGuard.NormalizeSafePosixPath(req?.Path);
-        VfsListResultPayload result = SingleSyncRootManager.ListLocalSharedFolder(safePath);
+        VfsListResultPayload result = SingleSyncRootManager.ListLocalRoot(safePath);
         JsonElement elem = JsonSerializer.SerializeToElement(result, Phase2JsonContext.Default.VfsListResultPayload);
         long now = MonotonicClock.NowMs();
         var resp = new ControlEnvelope(5, $"vfs-{now}-{Random.Shared.Next(1000, 9999)}", reqEnv.Id, now, "vfs_list_result", elem);
         await transport.SendControlAsync(resp, ct).ConfigureAwait(false);
     }
 
-    public async Task BrowseRemoteVfsAsync(string peerId, string posixPath)
+    private async Task HandleIncomingVfsReadAsync(LanTlsSessionTransport transport, ControlEnvelope reqEnv, CancellationToken ct)
     {
-        _selectedVfsPeerId = peerId;
+        VfsReadRequestPayload? req = reqEnv.Payload.Deserialize(Phase2JsonContext.Default.VfsReadRequestPayload);
+        string safePath = ClipboardGuard.NormalizeSafePosixPath(req?.Path);
+        VfsReadResultPayload result = SingleSyncRootManager.ReadLocalFileChunk(safePath, req?.Offset ?? 0, req?.Length ?? SingleSyncRootManager.MaxReadChunkBytes);
+        JsonElement elem = JsonSerializer.SerializeToElement(result, Phase2JsonContext.Default.VfsReadResultPayload);
+        long now = MonotonicClock.NowMs();
+        var resp = new ControlEnvelope(5, $"vfr-{now}-{Random.Shared.Next(1000, 9999)}", reqEnv.Id, now, "vfs_read_result", elem);
+        await transport.SendControlAsync(resp, ct).ConfigureAwait(false);
+    }
+
+    private async Task HandleIncomingVfsMutateAsync(LanTlsSessionTransport transport, ControlEnvelope reqEnv, CancellationToken ct)
+    {
+        VfsMutateRequestPayload? req = reqEnv.Payload.Deserialize(Phase2JsonContext.Default.VfsMutateRequestPayload);
+        VfsMutateResultPayload result = req is null
+            ? new VfsMutateResultPayload(false, "无效请求")
+            : SingleSyncRootManager.MutateLocalPath(req);
+        JsonElement elem = JsonSerializer.SerializeToElement(result, Phase2JsonContext.Default.VfsMutateResultPayload);
+        long now = MonotonicClock.NowMs();
+        var resp = new ControlEnvelope(5, $"vfm-{now}-{Random.Shared.Next(1000, 9999)}", reqEnv.Id, now, "vfs_mutate_result", elem);
+        await transport.SendControlAsync(resp, ct).ConfigureAwait(false);
+    }
+
+    public async Task<VfsListResultPayload?> RequestRemoteVfsListAsync(string peerId, string posixPath)
+    {
+        if (!_activeTransports.TryGetValue(peerId, out LanTlsSessionTransport? transport) || !transport.IsConnected) return null;
         string safePath = ClipboardGuard.NormalizeSafePosixPath(posixPath);
-        _currentVfsPath = safePath;
-        if (!_activeTransports.TryGetValue(peerId, out LanTlsSessionTransport? transport) || !transport.IsConnected)
-        {
-            _vfsStatus = "该设备当前未在线";
-            _currentVfsEntries = [];
-            StateChanged?.Invoke();
-            return;
-        }
-
-        _vfsStatus = $"正在加载 {safePath} ...";
-        StateChanged?.Invoke();
-
         long now = MonotonicClock.NowMs();
         string reqId = $"vfsq-{now}-{Random.Shared.Next(1000, 9999)}";
         var tcs = new TaskCompletionSource<VfsListResultPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pendingVfs[reqId] = tcs;
+        _pendingVfsList[reqId] = tcs;
         try
         {
             JsonElement elem = JsonSerializer.SerializeToElement(new VfsListRequestPayload(safePath), Phase2JsonContext.Default.VfsListRequestPayload);
-            var env = new ControlEnvelope(5, reqId, null, now, "vfs_list", elem);
-            await transport.SendControlAsync(env, CancellationToken.None).ConfigureAwait(false);
-
+            await transport.SendControlAsync(new ControlEnvelope(5, reqId, null, now, "vfs_list", elem), CancellationToken.None).ConfigureAwait(false);
             using var cts = new CancellationTokenSource(SingleSyncRootLayout.FetchDataProgressTimeoutMs);
             await using var reg = cts.Token.Register(() => tcs.TrySetCanceled());
-            VfsListResultPayload res = await tcs.Task.ConfigureAwait(false);
-            _currentVfsPath = res.Path;
-            _currentVfsEntries = res.Entries;
-            _vfsStatus = res.Ok ? $"{res.Path}（共 {res.Entries.Count} 项）" : $"读取失败：{res.Error}";
+            return await tcs.Task.ConfigureAwait(false);
         }
-        catch
+        catch { return null; }
+        finally { _pendingVfsList.TryRemove(reqId, out _); }
+    }
+
+    public async Task<VfsReadResultPayload?> RequestRemoteVfsReadAsync(string peerId, string posixPath, long offset, int length)
+    {
+        if (!_activeTransports.TryGetValue(peerId, out LanTlsSessionTransport? transport) || !transport.IsConnected) return null;
+        string safePath = ClipboardGuard.NormalizeSafePosixPath(posixPath);
+        long now = MonotonicClock.NowMs();
+        string reqId = $"vfrq-{now}-{Random.Shared.Next(1000, 9999)}";
+        var tcs = new TaskCompletionSource<VfsReadResultPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pendingVfsRead[reqId] = tcs;
+        try
         {
-            _vfsStatus = "读取远端目录超时（8 秒）";
-            _currentVfsEntries = [];
+            JsonElement elem = JsonSerializer.SerializeToElement(new VfsReadRequestPayload(safePath, offset, length), Phase2JsonContext.Default.VfsReadRequestPayload);
+            await transport.SendControlAsync(new ControlEnvelope(5, reqId, null, now, "vfs_read", elem), CancellationToken.None).ConfigureAwait(false);
+            using var cts = new CancellationTokenSource(SingleSyncRootLayout.FetchDataProgressTimeoutMs);
+            await using var reg = cts.Token.Register(() => tcs.TrySetCanceled());
+            return await tcs.Task.ConfigureAwait(false);
         }
-        finally
-        {
-            _pendingVfs.TryRemove(reqId, out _);
-            _dispatcher?.TryEnqueue(() => StateChanged?.Invoke());
-        }
+        catch { return null; }
+        finally { _pendingVfsRead.TryRemove(reqId, out _); }
     }
 
     public ScrollViewer BuildFeaturesView(IReadOnlyList<TrustedPeerRecord> trustedPeers, Func<string, bool> isOnline)
     {
         StackPanel root = AppLocalState.CreatePageContainer("协同功能");
 
-        // Card 1: Multi-device Clipboard
-        var clipPanel = new StackPanel { Spacing = 10 };
-        clipPanel.Children.Add(new TextBlock { Text = "多端实时剪贴板", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        clipPanel.Children.Add(new TextBlock { Text = "在本机复制文本会自动同步到所有在线设备；敏感私钥与受保护内容会自动拦截。", TextWrapping = TextWrapping.Wrap, Opacity = 0.78 });
-        var sendRow = new Grid { ColumnSpacing = 10 };
-        sendRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        sendRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var quickBox = new TextBox { PlaceholderText = "输入要立即推送到已连设备剪贴板的文本..." };
-        Button sendBtn = AppLocalState.CreatePrimaryButton("发送到设备");
-        sendBtn.Click += async (_, _) =>
-        {
-            if (string.IsNullOrWhiteSpace(quickBox.Text)) return;
-            string txt = quickBox.Text;
-            quickBox.Text = string.Empty;
-            lock (_clipLock) { AddHistoryLocked(Environment.MachineName, txt); }
-            StateChanged?.Invoke();
-            await BroadcastClipboardAsync(txt);
-        };
-        Grid.SetColumn(quickBox, 0); Grid.SetColumn(sendBtn, 1);
-        sendRow.Children.Add(quickBox); sendRow.Children.Add(sendBtn);
-        clipPanel.Children.Add(sendRow);
-
-        List<ClipboardHistoryItem> items;
-        lock (_clipLock) { items = [.. _clipHistory]; }
-        if (items.Count == 0)
-        {
-            clipPanel.Children.Add(new TextBlock { Text = "暂无同步记录，复制任意文本即可体验跨设备同步。", Opacity = 0.68 });
-        }
-        else
-        {
-            foreach (ClipboardHistoryItem item in items.Take(5))
-            {
-                clipPanel.Children.Add(AppLocalState.CreateMetricTile($"{item.SourceName} · {item.TimeText}", item.Preview));
-            }
-        }
-        root.Children.Add(AppLocalState.WrapFluentCard(clipPanel));
-
-        // Card 2: Single SyncRoot & Remote VFS Browser
+        // Card 1: Native Windows Explorer Cloud Drive (Mount Full Device Roots)
         var vfsPanel = new StackPanel { Spacing = 10 };
-        vfsPanel.Children.Add(new TextBlock { Text = "设备文件云盘", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        vfsPanel.Children.Add(new TextBlock { Text = $"统一本地目录：{SingleSyncRootLayout.GetRootPath()}", Opacity = 0.78, TextWrapping = TextWrapping.Wrap });
+        vfsPanel.Children.Add(new TextBlock { Text = "设备文件云盘（资源管理器原生挂载）", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        vfsPanel.Children.Add(new TextBlock
+        {
+            Text = $"{_cloudSync.StatusSummary}\n已在线设备的完整根目录会直接挂载在资源管理器中，可像本地文件夹一样直接打开、复制、剪切与粘贴。",
+            TextWrapping = TextWrapping.Wrap,
+            Opacity = 0.78
+        });
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-        var openRootBtn = new Button { Content = "打开 Coval 云盘目录" };
+        Button openRootBtn = AppLocalState.CreatePrimaryButton("在资源管理器中打开 Coval");
         openRootBtn.Click += (_, _) =>
         {
             string dir = SingleSyncRootManager.EnsureRootDirectory();
             try { Process.Start(new ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true }); } catch { }
         };
         actions.Children.Add(openRootBtn);
+
         foreach (TrustedPeerRecord peer in trustedPeers)
         {
             if (!isOnline(peer.DeviceId)) continue;
-            Button peerBtn = _selectedVfsPeerId == peer.DeviceId ? AppLocalState.CreatePrimaryButton($"浏览 {peer.DisplayName}") : new Button { Content = $"浏览 {peer.DisplayName}" };
-            peerBtn.Click += (_, _) => _ = BrowseRemoteVfsAsync(peer.DeviceId, "/");
+            var peerBtn = new Button { Content = $"打开「{peer.DisplayName}」根目录" };
+            string peerDir = SingleSyncRootLayout.GetDeviceVirtualFolderPath(peer.DisplayName);
+            peerBtn.Click += (_, _) =>
+            {
+                _cloudSync.MountDeviceRoot(peer.DeviceId, peer.DisplayName);
+                try { Process.Start(new ProcessStartInfo("explorer.exe", peerDir) { UseShellExecute = true }); } catch { }
+            };
             actions.Children.Add(peerBtn);
         }
         vfsPanel.Children.Add(actions);
-        vfsPanel.Children.Add(new TextBlock { Text = _vfsStatus, FontSize = 12, Opacity = 0.75 });
-
-        if (_selectedVfsPeerId is not null && _currentVfsPath != "/")
-        {
-            var upBtn = new Button { Content = "⬆ 返回上级目录" };
-            upBtn.Click += (_, _) => _ = BrowseRemoteVfsAsync(_selectedVfsPeerId, ClipboardGuard.NormalizeSafePosixPath(_currentVfsPath + "/.."));
-            vfsPanel.Children.Add(upBtn);
-        }
-
-        foreach (VfsEntryDto entry in _currentVfsEntries.Take(24))
-        {
-            string label = entry.IsDirectory ? $"📁 {entry.Name}" : $"📄 {entry.Name} ({FormatSize(entry.SizeBytes)})";
-            if (entry.IsDirectory && _selectedVfsPeerId is not null)
-            {
-                var dirBtn = new Button { Content = label, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left };
-                string targetPath = entry.PosixPath;
-                dirBtn.Click += (_, _) => _ = BrowseRemoteVfsAsync(_selectedVfsPeerId, targetPath);
-                vfsPanel.Children.Add(dirBtn);
-            }
-            else
-            {
-                vfsPanel.Children.Add(new TextBlock { Text = label, Margin = new Thickness(6, 2, 0, 2), Opacity = 0.88 });
-            }
-        }
         root.Children.Add(AppLocalState.WrapFluentCard(vfsPanel));
+
+        // Card 2: Multi-device Real-time Clipboard
+        var clipPanel = new StackPanel { Spacing = 10 };
+        clipPanel.Children.Add(new TextBlock { Text = "多端实时剪贴板", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        clipPanel.Children.Add(new TextBlock { Text = "本机复制会自动推送到所有在线设备；收到手机或平板复制的内容会自动写入本机剪贴板。", TextWrapping = TextWrapping.Wrap, Opacity = 0.78 });
+        List<ClipboardHistoryItem> items;
+        lock (_clipLock) { items = [.. _clipHistory]; }
+        if (items.Count == 0)
+        {
+            clipPanel.Children.Add(new TextBlock { Text = "暂无同步记录，在任意设备复制文本即可自动同步。", Opacity = 0.68 });
+        }
+        else
+        {
+            foreach (ClipboardHistoryItem item in items.Take(6))
+            {
+                clipPanel.Children.Add(AppLocalState.CreateMetricTile($"{item.SourceName} · {item.TimeText}", item.Preview));
+            }
+        }
+        root.Children.Add(AppLocalState.WrapFluentCard(clipPanel));
         return new ScrollViewer { Content = root };
     }
 
@@ -300,8 +303,13 @@ internal sealed class Phase2SynergyHub
         if (_clipHistory.Count > 20) _clipHistory.RemoveAt(_clipHistory.Count - 1);
     }
 
-    private static string FormatSize(long bytes) =>
-        bytes < 1024 ? $"{bytes} B" :
-        bytes < 1024 * 1024 ? $"{bytes / 1024.0:F1} KB" :
-        $"{bytes / (1024.0 * 1024.0):F1} MB";
+    public void Dispose()
+    {
+        if (_clipboardHooked)
+        {
+            Clipboard.ContentChanged -= OnLocalClipboardChanged;
+            _clipboardHooked = false;
+        }
+        _cloudSync.Dispose();
+    }
 }

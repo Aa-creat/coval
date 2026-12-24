@@ -20,6 +20,7 @@
         android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
     <application
         android:icon="@mipmap/ic_launcher"
@@ -63,6 +64,18 @@
             android:name=".usb.UsbBootstrapProvider"
             android:authorities="${applicationId}.usbbootstrap"
             android:exported="true" />
+
+        <!-- Native Android Storage Access Framework (SAF) provider: mounts connected remote device roots directly inside system Files app -->
+        <provider
+            android:name=".vfs.CovalDocumentsProvider"
+            android:authorities="${applicationId}.documents"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
 
         <!-- On-demand isolated IME process for native cross-screen Chinese/Unicode input -->
         <service

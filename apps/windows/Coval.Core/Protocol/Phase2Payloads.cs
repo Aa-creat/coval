@@ -26,11 +26,40 @@ public sealed record VfsListResultPayload(
     [property: JsonPropertyName("error")] string? Error,
     [property: JsonPropertyName("entries")] IReadOnlyList<VfsEntryDto> Entries);
 
+public sealed record VfsReadRequestPayload(
+    [property: JsonPropertyName("path")] string Path,
+    [property: JsonPropertyName("offset")] long Offset,
+    [property: JsonPropertyName("length")] int Length);
+
+public sealed record VfsReadResultPayload(
+    [property: JsonPropertyName("path")] string Path,
+    [property: JsonPropertyName("offset")] long Offset,
+    [property: JsonPropertyName("ok")] bool Ok,
+    [property: JsonPropertyName("eof")] bool Eof,
+    [property: JsonPropertyName("totalSize")] long TotalSize,
+    [property: JsonPropertyName("dataB64")] string? DataB64,
+    [property: JsonPropertyName("error")] string? Error);
+
+public sealed record VfsMutateRequestPayload(
+    [property: JsonPropertyName("op")] string Op,
+    [property: JsonPropertyName("path")] string Path,
+    [property: JsonPropertyName("targetPath")] string? TargetPath = null,
+    [property: JsonPropertyName("offset")] long Offset = 0,
+    [property: JsonPropertyName("dataB64")] string? DataB64 = null);
+
+public sealed record VfsMutateResultPayload(
+    [property: JsonPropertyName("ok")] bool Ok,
+    [property: JsonPropertyName("error")] string? Error);
+
 [JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(ClipboardPushPayload))]
 [JsonSerializable(typeof(VfsListRequestPayload))]
 [JsonSerializable(typeof(VfsEntryDto))]
 [JsonSerializable(typeof(VfsListResultPayload))]
+[JsonSerializable(typeof(VfsReadRequestPayload))]
+[JsonSerializable(typeof(VfsReadResultPayload))]
+[JsonSerializable(typeof(VfsMutateRequestPayload))]
+[JsonSerializable(typeof(VfsMutateResultPayload))]
 public sealed partial class Phase2JsonContext : JsonSerializerContext;
 
 public static class ClipboardGuard

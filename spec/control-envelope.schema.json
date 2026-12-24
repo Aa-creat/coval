@@ -51,6 +51,8 @@
         "vfs_list_result",
         "vfs_stat",
         "vfs_stat_result",
+        "vfs_read",
+        "vfs_read_result",
         "vfs_mutate",
         "vfs_mutate_result",
         "rtc_signal",

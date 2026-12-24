@@ -3,6 +3,8 @@ package dev.coval.app.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.provider.DocumentsContract
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,18 +22,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ContentPaste
-import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -55,20 +52,14 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
     LaunchedEffect(Unit) { AndroidSynergyHub.init(context) }
 
     val clipHistory by AndroidSynergyHub.clipHistory.collectAsState()
-    val vfsState by AndroidSynergyHub.vfsState.collectAsState()
     val connectedIds by AndroidSynergyHub.onlinePeerIds.collectAsState()
     val trustedPeers = remember(connectedIds) { AndroidTrustStore.loadAll(context) }
     val onlinePeers = remember(trustedPeers, connectedIds) {
         trustedPeers.filter { connectedIds.contains(it.deviceId) }
     }
-
-    var manualClipInput by remember { mutableStateOf("") }
     var feedbackBanner by remember { mutableStateOf<String?>(null) }
 
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.TopCenter
-    ) {
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -92,100 +83,7 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
                 }
             }
 
-            // Card 1: Real-time Multi-device Clipboard
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(28.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(Icons.Rounded.ContentPaste, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text(text = "多端实时剪贴板", style = MaterialTheme.typography.titleLarge)
-                    }
-                    Text(
-                        text = "收到电脑或其他设备复制的内容会自动写入本机剪贴板；敏感密码内容会自动拦截。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
-                            onClick = { feedbackBanner = AndroidSynergyHub.sendCurrentSystemClipboard(context) },
-                            shape = RoundedCornerShape(20.dp)
-                        ) {
-                            Icon(Icons.Rounded.Send, contentDescription = null)
-                            Spacer(Modifier.padding(horizontal = 4.dp))
-                            Text("发送本机剪贴板")
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = manualClipInput,
-                            onValueChange = { manualClipInput = it },
-                            placeholder = { Text("或输入文本立即发送到已连设备") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilledTonalButton(
-                            onClick = {
-                                feedbackBanner = AndroidSynergyHub.broadcastClipboardText(manualClipInput)
-                                manualClipInput = ""
-                            },
-                            shape = RoundedCornerShape(16.dp)
-                        ) {
-                            Text("推送")
-                        }
-                    }
-
-                    if (clipHistory.isEmpty()) {
-                        Text(
-                            text = "暂无同步记录",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        clipHistory.take(5).forEach { rec ->
-                            Surface(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                        cm?.setPrimaryClip(ClipData.newPlainText("Coval", rec.fullText))
-                                        feedbackBanner = "已重新复制到本机剪贴板"
-                                    },
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh
-                            ) {
-                                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                                    Text(
-                                        text = "${rec.sourceName} · ${rec.timeText}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    Text(
-                                        text = rec.preview,
-                                        style = MaterialTheme.typography.bodyMedium
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Card 2: Cross-Device VFS Browser
+            // Card 1: System Files App Native Root Mount (SAF DocumentsProvider)
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(28.dp),
@@ -200,99 +98,101 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Icon(Icons.Rounded.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text(text = "设备文件浏览", style = MaterialTheme.typography.titleLarge)
+                        Text(text = "系统文件管理挂载", style = MaterialTheme.typography.titleLarge)
                     }
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        onlinePeers.forEach { peer ->
-                            val selected = vfsState.peerId == peer.deviceId
-                            if (selected) {
-                                Button(
-                                    onClick = { AndroidSynergyHub.browseRemoteVfs(peer.deviceId, peer.deviceName, "/") },
-                                    shape = RoundedCornerShape(20.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Computer, contentDescription = null)
-                                    Spacer(Modifier.padding(horizontal = 3.dp))
-                                    Text(peer.deviceName)
-                                }
-                            } else {
-                                FilledTonalButton(
-                                    onClick = { AndroidSynergyHub.browseRemoteVfs(peer.deviceId, peer.deviceName, "/") },
-                                    shape = RoundedCornerShape(20.dp)
-                                ) {
-                                    Text(peer.deviceName)
-                                }
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = { AndroidSynergyHub.browseLocalSharedFolder("/") },
-                            shape = RoundedCornerShape(20.dp)
-                        ) {
-                            Text("本机目录")
-                        }
-                    }
-
                     Text(
-                        text = vfsState.statusText,
-                        style = MaterialTheme.typography.bodySmall,
+                        text = "已在线设备的完整根目录已原生挂载至系统「文件」应用，可直接在系统文件管理器中浏览、打开、复制、剪切与粘贴。",
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    if (vfsState.peerId != null && vfsState.currentPath != "/") {
-                        OutlinedButton(
-                            onClick = {
-                                val parent = AndroidSynergyHub.normalizeSafePosixPath("${vfsState.currentPath}/..")
-                                if (vfsState.peerId == "__local__") {
-                                    AndroidSynergyHub.browseLocalSharedFolder(parent)
-                                } else {
-                                    AndroidSynergyHub.browseRemoteVfs(vfsState.peerId!!, vfsState.peerName ?: "设备", parent)
-                                }
-                            },
-                            shape = RoundedCornerShape(16.dp)
+                    if (onlinePeers.isEmpty()) {
+                        Text(
+                            text = "当前暂无在线设备，连上电脑或其他设备后将自动挂载其根目录。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(Icons.Rounded.ArrowUpward, contentDescription = null)
-                            Spacer(Modifier.padding(horizontal = 4.dp))
-                            Text("返回上级")
+                            onlinePeers.forEach { peer ->
+                                Button(
+                                    onClick = {
+                                        val ok = openSystemFilesForPeer(context, peer.deviceId)
+                                        if (!ok) {
+                                            feedbackBanner = "请打开系统「文件」应用并在侧边栏选择「${peer.deviceName}」"
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(20.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Computer, contentDescription = null)
+                                    Spacer(Modifier.padding(horizontal = 4.dp))
+                                    Text("在系统文件中打开「${peer.deviceName}」")
+                                }
+                            }
                         }
                     }
+                }
+            }
 
-                    vfsState.entries.take(24).forEach { entry ->
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(enabled = entry.isDirectory) {
-                                    val pid = vfsState.peerId ?: return@clickable
-                                    if (pid == "__local__") {
-                                        AndroidSynergyHub.browseLocalSharedFolder(entry.posixPath)
-                                    } else {
-                                        AndroidSynergyHub.browseRemoteVfs(pid, vfsState.peerName ?: "设备", entry.posixPath)
-                                    }
-                                },
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            // Card 2: Automatic Multi-device Clipboard
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.ContentPaste, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text(text = "多端自动剪贴板", style = MaterialTheme.typography.titleLarge)
+                    }
+                    Text(
+                        text = "收到电脑或其他设备复制的内容会自动写入本机剪贴板；在本机复制后切回或停留于 Coval 会自动推送至所有在线设备（自动拦截敏感密码）。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    FilledTonalButton(
+                        onClick = { feedbackBanner = AndroidSynergyHub.sendCurrentSystemClipboard(context) },
+                        shape = RoundedCornerShape(20.dp)
+                    ) {
+                        Text("立即同步当前剪贴板")
+                    }
+
+                    if (clipHistory.isEmpty()) {
+                        Text(
+                            text = "暂无同步记录",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        clipHistory.take(6).forEach { rec ->
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("Coval", rec.fullText))
+                                        feedbackBanner = "已复制到本机剪贴板"
+                                    },
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh
                             ) {
-                                Icon(
-                                    imageVector = if (entry.isDirectory) Icons.Rounded.Folder else Icons.Rounded.Description,
-                                    contentDescription = null,
-                                    tint = if (entry.isDirectory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(text = entry.name, style = MaterialTheme.typography.titleSmall)
-                                    if (!entry.isDirectory) {
-                                        Text(
-                                            text = formatFileSize(entry.sizeBytes),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
+                                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                    Text(
+                                        text = "${rec.sourceName} · ${rec.timeText}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(text = rec.preview, style = MaterialTheme.typography.bodyMedium)
                                 }
                             }
                         }
@@ -305,8 +205,17 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
     }
 }
 
-private fun formatFileSize(bytes: Long): String = when {
-    bytes < 1024L -> "$bytes B"
-    bytes < 1024L * 1024L -> String.format("%.1f KB", bytes / 1024.0)
-    else -> String.format("%.1f MB", bytes / (1024.0 * 1024.0))
+private fun openSystemFilesForPeer(context: Context, peerId: String): Boolean {
+    val rootUri = DocumentsContract.buildRootUri(AndroidSynergyHub.DOCUMENTS_AUTHORITY, peerId)
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(rootUri, DocumentsContract.Root.MIME_TYPE_ITEM)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+    }
+    return runCatching { context.startActivity(intent); true }.getOrElse {
+        val fallback = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            putExtra(DocumentsContract.EXTRA_INITIAL_URI, rootUri)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(fallback); true }.getOrDefault(false)
+    }
 }

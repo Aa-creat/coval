@@ -440,4 +440,9 @@ class MainActivity : ComponentActivity() {
     private fun openAppBackgroundSettings() {
         runCatching { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
     }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) dev.coval.app.service.AndroidSynergyHub.autoSyncSystemClipboard(this)
+    }
 }
