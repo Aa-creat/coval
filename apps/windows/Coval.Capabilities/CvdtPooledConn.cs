@@ -1,0 +1,143 @@
+using System.Buffers.Binary;
+using System.Collections.Concurrent;
+using Coval.Core.Protocol;
+using Coval.Core.Transport;
+using Coval.Core.Vfs;
+
+namespace Coval.Capabilities;
+
+internal sealed class CvdtPooledConn : IDisposable
+{
+    private readonly LanTlsSessionTransport _transport;
+    private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly ConcurrentDictionary<uint, PendingStream> _pending = new();
+    private readonly CancellationTokenSource _cts = new();
+    private volatile bool _alive = true;
+
+    public bool IsAlive => _alive && _transport.IsConnected;
+    public int InflightCount => _pending.Count;
+    public long LastUsedMonoMs = Environment.TickCount64;
+
+    public CvdtPooledConn(LanTlsSessionTransport transport)
+    {
+        _transport = transport;
+        _ = Task.Run(ReadLoopAsync);
+    }
+
+    public async Task<CvdtReadResult> ExecuteStreamAsync(uint streamId, byte[] reqFrame, CancellationToken ct)
+    {
+        LastUsedMonoMs = Environment.TickCount64;
+        var pending = new PendingStream();
+        _pending[streamId] = pending;
+        try
+        {
+            await _writeLock.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                await _transport.RawStream.WriteAsync(reqFrame, ct).ConfigureAwait(false);
+                await _transport.RawStream.FlushAsync(ct).ConfigureAwait(false);
+            }
+            finally { _writeLock.Release(); }
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _cts.Token);
+            timeoutCts.CancelAfter(8_000);
+            await using var reg = timeoutCts.Token.Register(() => pending.Tcs.TrySetResult(new CvdtReadResult(false, CovalFsError.Etimedout, [], true)));
+            return await pending.Tcs.Task.ConfigureAwait(false);
+        }
+        catch
+        {
+            _alive = false;
+            return new CvdtReadResult(false, CovalFsError.Estale, [], true);
+        }
+        finally
+        {
+            _pending.TryRemove(streamId, out _);
+            LastUsedMonoMs = Environment.TickCount64;
+        }
+    }
+
+    public async Task SendCancelAsync(uint streamId)
+    {
+        if (!_alive) return;
+        _pending.TryRemove(streamId, out var p);
+        p?.Tcs.TrySetResult(new CvdtReadResult(false, CovalFsError.Eio, [], true));
+        try
+        {
+            await _writeLock.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                await _transport.RawStream.WriteAsync(CvdtProtocol.BuildCancelReq(streamId)).ConfigureAwait(false);
+                await _transport.RawStream.FlushAsync().ConfigureAwait(false);
+            }
+            finally { _writeLock.Release(); }
+        }
+        catch { }
+    }
+
+    private async Task ReadLoopAsync()
+    {
+        byte[] hdrBuf = new byte[DataChunkHeader.SizeBytes];
+        try
+        {
+            while (!_cts.IsCancellationRequested && _alive)
+            {
+                if (!await CvdtProtocol.ReadExactAsync(_transport.RawStream, hdrBuf, _cts.Token).ConfigureAwait(false))
+                    break;
+                DataChunkHeader hdr = DataChunkHeader.ReadFrom(hdrBuf);
+                int len = (int)hdr.PayloadLen;
+
+                // Drain unknown/cancelled stream payloads cleanly without breaking framing.
+                if (!_pending.TryGetValue(hdr.StreamId, out PendingStream? pending))
+                {
+                    if (len > 0) await CvdtProtocol.DiscardExactAsync(_transport.RawStream, len, _cts.Token).ConfigureAwait(false);
+                    continue;
+                }
+
+                byte[] payload = len > 0 ? new byte[len] : [];
+                if (len > 0 && !await CvdtProtocol.ReadExactAsync(_transport.RawStream, payload, _cts.Token).ConfigureAwait(false))
+                    break;
+
+                var flags = (DataChunkFlags)hdr.Flags;
+                if ((flags & DataChunkFlags.Err) != 0)
+                {
+                    CovalFsError err = payload.Length >= 4 ? (CovalFsError)BinaryPrimitives.ReadUInt32BigEndian(payload) : CovalFsError.Eio;
+                    pending.Tcs.TrySetResult(new CvdtReadResult(false, err, [], true));
+                }
+                else if ((flags & DataChunkFlags.RstCancel) != 0)
+                {
+                    pending.Tcs.TrySetResult(new CvdtReadResult(false, CovalFsError.Eio, [], true));
+                }
+                else
+                {
+                    if (len > 0) pending.Buffer.Write(payload, 0, len);
+                    if ((flags & DataChunkFlags.Fin) != 0)
+                    {
+                        pending.Tcs.TrySetResult(new CvdtReadResult(true, CovalFsError.Ok, pending.Buffer.ToArray(), len == 0 || len < DataChunkHeader.MaxChunkPayloadBytes));
+                    }
+                }
+            }
+        }
+        catch { }
+        finally
+        {
+            _alive = false;
+            foreach (var kv in _pending) kv.Value.Tcs.TrySetResult(new CvdtReadResult(false, CovalFsError.Estale, [], true));
+            _pending.Clear();
+        }
+    }
+
+    public void Dispose()
+    {
+        _alive = false;
+        _cts.Cancel();
+        _ = _transport.DisposeAsync();
+        _writeLock.Dispose();
+        _cts.Dispose();
+    }
+
+    private sealed class PendingStream
+    {
+        public MemoryStream Buffer { get; } = new();
+        public TaskCompletionSource<CvdtReadResult> Tcs { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+}

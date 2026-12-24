@@ -1,6 +1,9 @@
 package dev.coval.core.transport
 
 import java.io.Closeable
+import java.io.InputStream
+import java.io.OutputStream
+import java.io.PushbackInputStream
 import java.net.InetSocketAddress
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -22,6 +25,10 @@ class LanTlsClient internal constructor(
     val peer: LiveTlsPeer
 ) : Closeable {
     private val writeLock = Any()
+    private val pushbackInput = PushbackInputStream(socket.inputStream, 4)
+
+    val rawInputStream: InputStream get() = pushbackInput
+    val rawOutputStream: OutputStream get() = socket.outputStream
 
     val remoteHostAddress: String
         get() = socket.inetAddress?.hostAddress ?: ""
@@ -125,6 +132,14 @@ class LanTlsClient internal constructor(
             true
         }.getOrDefault(false)
 
+    fun peekIsCvdtDataStream(): Boolean {
+        val first4 = ByteArray(4)
+        if (!CvdtProtocol.readExact(pushbackInput, first4)) return false
+        if (CvdtProtocol.isCvdtMagic(first4)) return true
+        pushbackInput.unread(first4)
+        return false
+    }
+
     fun sendControlJson(json: String) {
         synchronized(writeLock) {
             ControlFrameCodec.writeFrame(socket.outputStream, json)
@@ -132,7 +147,7 @@ class LanTlsClient internal constructor(
     }
 
     fun receiveControlJsonOrNull(): String? =
-        ControlFrameCodec.readFrameOrNull(socket.inputStream)
+        ControlFrameCodec.readFrameOrNull(pushbackInput)
 
     override fun close() {
         runCatching { socket.close() }

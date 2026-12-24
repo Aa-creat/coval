@@ -14,6 +14,7 @@ public sealed class LanTlsSessionTransport : ISessionTransport
 {
     private readonly TcpClient _tcpClient;
     private readonly SslStream _sslStream;
+    private Stream _readStream;
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     private readonly PriorityChunkScheduler _chunkScheduler = new();
 
@@ -21,6 +22,8 @@ public sealed class LanTlsSessionTransport : ISessionTransport
     public string PeerDeviceId { get; }
     public string RemoteDeviceId => PeerDeviceId;
     public byte[] RemoteSpkiFingerprint { get; }
+    public string RemoteHostAddress => (_tcpClient.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? string.Empty;
+    public Stream RawStream => _sslStream;
     public bool IsMediaStreamingActive { get; set; }
     public bool IsConnected => _tcpClient.Connected && _sslStream.IsAuthenticated;
 
@@ -32,6 +35,7 @@ public sealed class LanTlsSessionTransport : ISessionTransport
     {
         _tcpClient = tcpClient;
         _sslStream = sslStream;
+        _readStream = sslStream;
         LinkKind = linkKind;
         RemoteSpkiFingerprint = remoteSpkiFp;
         PeerDeviceId = Convert.ToHexStringLower(remoteSpkiFp);
@@ -156,8 +160,49 @@ public sealed class LanTlsSessionTransport : ISessionTransport
 
     public bool TryDequeueScheduledChunk(out QueuedChunk? chunk) => _chunkScheduler.TryDequeue(out chunk);
 
+    /// <summary>
+    /// Peeks the first 4 bytes after mTLS handshake to route "CVDT" binary data pool connections
+    /// on the same 47820 port without breaking existing control JSON framing.
+    /// </summary>
+    public async Task<bool> PeekIsCvdtDataStreamAsync(CancellationToken ct = default)
+    {
+        byte[] first4 = new byte[4];
+        bool ok = await Coval.Core.Vfs.CvdtProtocol.ReadExactAsync(_sslStream, first4, ct).ConfigureAwait(false);
+        if (!ok) return false;
+        if (Coval.Core.Vfs.CvdtProtocol.IsCvdtMagic(first4)) return true;
+        _readStream = new PrefixedReadStream(first4, _sslStream);
+        return false;
+    }
+
     public Task<ControlEnvelope?> ReceiveControlAsync(CancellationToken cancellationToken = default) =>
-        ControlFrameCodec.ReadFrameAsync(_sslStream, cancellationToken);
+        ControlFrameCodec.ReadFrameAsync(_readStream, cancellationToken);
+
+    private sealed class PrefixedReadStream(byte[] prefix, Stream inner) : Stream
+    {
+        private int _prefixPos;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) =>
+            ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_prefixPos < prefix.Length)
+            {
+                int copy = Math.Min(buffer.Length, prefix.Length - _prefixPos);
+                prefix.AsSpan(_prefixPos, copy).CopyTo(buffer.Span);
+                _prefixPos += copy;
+                return copy;
+            }
+            return await inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+        }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
 
     public async ValueTask DisposeAsync()
     {

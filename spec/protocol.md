@@ -72,8 +72,27 @@ mTLS 握手建立后，拨号方（Initiator）与监听方（Responder）首帧
 
 - **抢占与退让规则**：
   1. 发送调度器在每发完一个 `256 KiB` 分片后重新按 `priority` 升序出队，`HIGH` 请求可在任意分片边界无损插队 `BULK` 流；
-  2. **LAN / USB 模式**：由当前会话 `Dialer` 持控制面签发的一次性 `streamTicket` 向 `Anchor` 建立 `1..4` 条启用 TLS 1.3 Session Ticket 的温热数据连接（空闲 60 秒自动回收）；
+  2. **LAN / USB 模式**：复用 `47820` mTLS 端口建立 `1..4` 条温热二进制数据连接（空闲 60 秒自动回收），首帧采用魔数分流；
   3. **WAN 模式**：复用同一条 `PeerConnection` 内的可靠 `data` DataChannel；当该连接存在活跃音视频投屏流时，强制切换为**低水位退让模式（限制 `data.bufferedAmount <= 32768` [`32 KiB`]，且当 `SRTT > minRTT + 25ms` 时暂停发送 `BULK` 分片）**。
+
+### 3.3 同端口 `"CVDT"` 纯二进制随机读写子协议（Zero JSON / Zero Base64）
+为避免大文件随机读、100 MB ZIP 预览与 1 GB 视频拖动受控制面 JSON+Base64 队头阻塞影响，LAN/USB 数据连接复用 `47820` mTLS 端口，通过首 4 字节区分连接角色：
+- **控制连接**：首 4 字节为大端 `uint32 payloadLen`（上限 `8 MiB`，最高字节恒为 `0x00`）。
+- **数据连接首帧握手（Client → Server，固定 53 字节）**：
+  `[Magic "CVDT"(4B: 0x43564454)][ProtoVer(1B: 0x01)][SessionId(16B)][PoolToken(32B)]`
+  - `SessionId` = `SHA-256("coval-session-id-v1" || fp_init_32B || fp_resp_32B || bootId_init || bootId_resp || connSeq_be8)[0..16]`；
+  - `PoolToken` = `HMAC-SHA256(key = sessionKey, msg = "coval-data-pool-v1" || SessionId_16B)`，其中 `sessionKey = SHA-256("coval-session-key-v1" || fp_init_32B || fp_resp_32B || bootId_init || bootId_resp || connSeq_be8)`。
+  - **Server → Client 握手确认（4 字节）**：`[Status(1B): 0x00=OK, 0x01=ERR_AUTH, 0x02=ERR_STALE_SESSION, 0x03=ERR_VER][Reserved(3B: 0x000000)]`。
+- **请求帧（Client → Server，全双工复用，统一前缀 `[Op(1B)][StreamId(4B BE)]`）**：
+  - `0x01 READ_REQ`：`[Priority(2B BE)][Offset(8B BE)][Length(4B BE)][PathLen(2B BE)][PosixPath UTF-8]`（`Length <= 65536` 为轻量头块读，不触发预读放大）；
+  - `0x02 CANCEL_REQ`：无后续载荷（共 5B，毫秒级中止服务端在途读流）；
+  - `0x03 WRITE_REQ`：`[Flags(2B BE: 0x01=CREATE_TRUNCATE, 0x02=FLUSH)][Offset(8B BE)][DataLen(4B BE <= 262144)][PathLen(2B BE)][PosixPath UTF-8][RawBytes]`；
+  - `0x04 TRUNCATE_REQ`：`[NewSize(8B BE)][PathLen(2B BE)][PosixPath UTF-8]`；
+  - `0x05 FLUSH_CLOSE_REQ`：`[PathLen(2B BE)][PosixPath UTF-8]`（刷盘并释放服务端可写 FD）。
+- **响应帧（Server → Client，复用 20 字节 `DataChunkHeader`）**：
+  - `Flags` 位定义：`0x0001 = FIN`、`0x0002 = RST_CANCEL`、`0x0004 = ERR`（`PayloadLen=4`，携带 4B BE `CovalFsError`）、`0x0008 = RESUME`。
+  - **标准 `CovalFsError`（`uint32 BE`）**：`0=OK, 1=ENOENT, 2=EACCES, 3=EIO, 4=ESTALE, 5=ENOSPC, 6=EBUSY, 7=EEXIST, 8=EISDIR, 9=ENOTDIR, 10=ENOTEMPTY, 11=EINVAL, 12=ETIMEDOUT`。
+  - **帧边界与句柄安全铁律**：客户端收到已取消或未知 `streamId` 的残留块必须完整读完并静默丢弃 `payloadLen`；服务端会话断开时必须立即关闭并释放所有已打开的可写 FD。
 
 ---
 

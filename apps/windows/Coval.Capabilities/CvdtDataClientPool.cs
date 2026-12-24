@@ -1,0 +1,339 @@
+using System.Collections.Concurrent;
+using Coval.Core.Protocol;
+using Coval.Core.Security;
+using Coval.Core.Session;
+using Coval.Core.Transport;
+using Coval.Core.Vfs;
+
+namespace Coval.Capabilities;
+
+/// <summary>
+/// High-speed CVDT binary data client pool for Windows.
+/// Features: 1-4 warm mTLS data connections per peer, full-duplex frame draining,
+/// 16 MiB versioned RAM LRU cache (deviceId, path, size, mtime, blockIndex),
+/// Singleflight request deduplication, 64 KiB light head-read (no read-ahead amplification),
+/// sequential read-ahead (N+2, N+3) with instant CANCEL_REQ preemption on seek.
+/// </summary>
+public sealed class CvdtDataClientPool : IDisposable
+{
+    private const int MaxCacheBlocks = 256; // 256 * 256 KiB = 64 MiB
+    private const long ConnIdleTimeoutMs = 60_000;
+    private readonly DeviceIdentity _identity;
+    private readonly TrustStore _trustStore;
+    private readonly CvdtSessionRegistry _registry;
+    private readonly ConcurrentDictionary<string, List<CvdtPooledConn>> _peerConns = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, object> _peerConnLocks = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<BlockCacheKey, Task<CvdtReadResult>> _inflightReads = new();
+    private readonly ConcurrentDictionary<string, SeqTracker> _seqTrackers = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, ConcurrentDictionary<uint, CvdtPooledConn>> _activePrefetchStreams = new(StringComparer.Ordinal);
+    private readonly LinkedList<BlockCacheEntry> _lruList = new();
+    private readonly Dictionary<BlockCacheKey, LinkedListNode<BlockCacheEntry>> _lruMap = new();
+    private readonly object _cacheLock = new();
+    private int _nextStreamId = 1; // Odd IDs for initiator
+
+    public CvdtDataClientPool(DeviceIdentity identity, TrustStore trustStore, CvdtSessionRegistry registry)
+    {
+        _identity = identity;
+        _trustStore = trustStore;
+        _registry = registry;
+    }
+
+    public DataTransportProfile GetProfile(string peerId) => DataTransportProfile.LanDefault;
+
+    public async Task<CvdtReadResult> ReadAsync(
+        string peerId,
+        string posixPath,
+        long offset,
+        int length,
+        long knownSize,
+        long knownMtimeMs,
+        ushort priority = 0,
+        CancellationToken ct = default)
+    {
+        if (length <= 0 || offset < 0) return new CvdtReadResult(false, CovalFsError.Einval, [], true);
+        DataTransportProfile profile = GetProfile(peerId);
+
+        // Light head read (<= 64 KiB at offset 0) bypasses 256 KiB read-ahead amplification (e.g. EXIF / header probing).
+        if (offset == 0 && length <= CvdtProtocol.LightHeadReadThresholdBytes)
+        {
+            return await ExecuteRawReadWithRetryAsync(peerId, posixPath, 0, length, priority, ct).ConfigureAwait(false);
+        }
+
+        int blockSize = profile.MaxChunkSize;
+        long startBlock = offset / blockSize;
+        long endBlock = (offset + length - 1) / blockSize;
+        string trackerKey = $"{peerId}:{posixPath}";
+        SeqTracker tracker = _seqTrackers.GetOrAdd(trackerKey, _ => new SeqTracker());
+        bool isSequential = tracker.ObserveAndCheckSequential(startBlock);
+        if (!isSequential)
+        {
+            CancelActiveReads(peerId, posixPath);
+        }
+
+        using var ms = new MemoryStream(length);
+        bool eof = false;
+        for (long b = startBlock; b <= endBlock; b++)
+        {
+            CvdtReadResult blkRes = await ReadBlockSingleflightAsync(peerId, posixPath, b, blockSize, knownSize, knownMtimeMs, priority, ct).ConfigureAwait(false);
+            if (!blkRes.Ok) return blkRes;
+            long blkStart = b * blockSize;
+            int relStart = (int)Math.Max(0, offset - blkStart);
+            int avail = Math.Max(0, blkRes.Data.Length - relStart);
+            int need = (int)Math.Min(avail, length - ms.Length);
+            if (need > 0) ms.Write(blkRes.Data, relStart, need);
+            if (blkRes.Eof || blkRes.Data.Length < blockSize) { eof = true; break; }
+        }
+
+        if (isSequential && !eof && profile.PrefetchBlocks > 0)
+        {
+            for (int p = 1; p <= profile.PrefetchBlocks; p++)
+            {
+                long nextBlk = endBlock + p;
+                if (knownSize > 0 && nextBlk * blockSize >= knownSize) break;
+                _ = Task.Run(() => ReadBlockSingleflightAsync(peerId, posixPath, nextBlk, blockSize, knownSize, knownMtimeMs, priority: 100, CancellationToken.None));
+            }
+        }
+
+        return new CvdtReadResult(true, CovalFsError.Ok, ms.ToArray(), eof);
+    }
+
+    public async Task<CovalFsError> WriteAsync(string peerId, string posixPath, long offset, ReadOnlyMemory<byte> data, CvdtWriteFlags flags = CvdtWriteFlags.None, CancellationToken ct = default)
+    {
+        InvalidatePath(peerId, posixPath);
+        CvdtPooledConn? conn = await AcquireConnAsync(peerId, ct).ConfigureAwait(false);
+        if (conn is null) return CovalFsError.Estale;
+
+        int pos = 0;
+        int total = data.Length;
+        do
+        {
+            int sliceLen = Math.Min(total - pos, (int)DataChunkHeader.MaxChunkPayloadBytes);
+            uint sid = NextStreamId();
+            CvdtWriteFlags chunkFlags = pos == 0 ? flags : (flags & ~CvdtWriteFlags.CreateTruncate);
+            byte[] req = CvdtProtocol.BuildWriteReq(sid, chunkFlags, offset + pos, posixPath, data.Span.Slice(pos, sliceLen));
+            CvdtReadResult ack = await conn.ExecuteStreamAsync(sid, req, ct).ConfigureAwait(false);
+            if (!ack.Ok) return ack.Error;
+            pos += sliceLen;
+        } while (pos < total);
+        return CovalFsError.Ok;
+    }
+
+    public async Task<CovalFsError> TruncateAsync(string peerId, string posixPath, long newSize, CancellationToken ct = default)
+    {
+        InvalidatePath(peerId, posixPath);
+        CvdtPooledConn? conn = await AcquireConnAsync(peerId, ct).ConfigureAwait(false);
+        if (conn is null) return CovalFsError.Estale;
+        uint sid = NextStreamId();
+        CvdtReadResult ack = await conn.ExecuteStreamAsync(sid, CvdtProtocol.BuildTruncateReq(sid, newSize, posixPath), ct).ConfigureAwait(false);
+        return ack.Ok ? CovalFsError.Ok : ack.Error;
+    }
+
+    public async Task<CovalFsError> FlushCloseAsync(string peerId, string posixPath, CancellationToken ct = default)
+    {
+        CvdtPooledConn? conn = await AcquireConnAsync(peerId, ct).ConfigureAwait(false);
+        if (conn is null) return CovalFsError.Estale;
+        uint sid = NextStreamId();
+        CvdtReadResult ack = await conn.ExecuteStreamAsync(sid, CvdtProtocol.BuildFlushCloseReq(sid, posixPath), ct).ConfigureAwait(false);
+        return ack.Ok ? CovalFsError.Ok : ack.Error;
+    }
+
+    public void CancelActiveReads(string peerId, string posixPath)
+    {
+        string key = $"{peerId}:{posixPath}";
+        if (!_activePrefetchStreams.TryGetValue(key, out var map)) return;
+        foreach (var kv in map)
+        {
+            if (map.TryRemove(kv.Key, out CvdtPooledConn? conn))
+            {
+                _ = conn.SendCancelAsync(kv.Key);
+            }
+        }
+    }
+
+    public void InvalidatePath(string peerId, string posixPath)
+    {
+        lock (_cacheLock)
+        {
+            var toRemove = _lruMap.Keys.Where(k => k.PeerId == peerId && k.PosixPath == posixPath).ToList();
+            foreach (BlockCacheKey k in toRemove)
+            {
+                if (_lruMap.Remove(k, out var node)) _lruList.Remove(node);
+            }
+        }
+    }
+
+    public void ClosePeer(string peerId)
+    {
+        if (_peerConns.TryRemove(peerId, out var list))
+        {
+            lock (list)
+            {
+                foreach (CvdtPooledConn c in list) c.Dispose();
+                list.Clear();
+            }
+        }
+    }
+
+    private Task<CvdtReadResult> ReadBlockSingleflightAsync(
+        string peerId, string posixPath, long blockIndex, int blockSize, long knownSize, long knownMtimeMs, ushort priority, CancellationToken ct)
+    {
+        var key = new BlockCacheKey(peerId, posixPath, knownSize, knownMtimeMs, blockIndex);
+        if (TryGetCache(key, out byte[]? cached, out bool cachedEof))
+        {
+            return Task.FromResult(new CvdtReadResult(true, CovalFsError.Ok, cached!, cachedEof));
+        }
+
+        return _inflightReads.GetOrAdd(key, _ => FetchAndCacheBlockAsync(key, blockSize, priority, ct));
+    }
+
+    private async Task<CvdtReadResult> FetchAndCacheBlockAsync(BlockCacheKey key, int blockSize, ushort priority, CancellationToken ct)
+    {
+        try
+        {
+            CvdtReadResult res = await ExecuteRawReadWithRetryAsync(key.PeerId, key.PosixPath, key.BlockIndex * blockSize, blockSize, priority, ct).ConfigureAwait(false);
+            if (res.Ok) PutCache(key, res.Data, res.Eof);
+            return res;
+        }
+        finally
+        {
+            _inflightReads.TryRemove(key, out _);
+        }
+    }
+
+    private async Task<CvdtReadResult> ExecuteRawReadWithRetryAsync(string peerId, string posixPath, long offset, int length, ushort priority, CancellationToken ct)
+    {
+        bool trackPrefetch = priority >= 100;
+        var streamMap = trackPrefetch ? _activePrefetchStreams.GetOrAdd($"{peerId}:{posixPath}", _ => new ConcurrentDictionary<uint, CvdtPooledConn>()) : null;
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            CvdtPooledConn? conn = await AcquireConnAsync(peerId, ct).ConfigureAwait(false);
+            if (conn is null) return new CvdtReadResult(false, CovalFsError.Estale, [], true);
+            uint sid = NextStreamId();
+            if (streamMap is not null) streamMap[sid] = conn;
+            try
+            {
+                byte[] req = CvdtProtocol.BuildReadReq(sid, priority, offset, length, posixPath);
+                CvdtReadResult res = await conn.ExecuteStreamAsync(sid, req, ct).ConfigureAwait(false);
+                if (res.Ok || res.Error != CovalFsError.Estale) return res;
+            }
+            finally
+            {
+                streamMap?.TryRemove(sid, out _);
+            }
+        }
+        return new CvdtReadResult(false, CovalFsError.Eio, [], true);
+    }
+
+    private async Task<CvdtPooledConn?> AcquireConnAsync(string peerId, CancellationToken ct)
+    {
+        if (!_registry.TryGet(peerId, out ActivePeerDataEndpoint? ep) || ep is null || string.IsNullOrWhiteSpace(ep.RemoteHost))
+            return null;
+
+        List<CvdtPooledConn> list = _peerConns.GetOrAdd(peerId, _ => []);
+        object locker = _peerConnLocks.GetOrAdd(peerId, _ => new object());
+        int maxConns = Math.Max(GetProfile(peerId).MaxConcurrentConns, 6);
+
+        CvdtPooledConn? chosen = null;
+        bool shouldDial = false;
+        lock (locker)
+        {
+            long now = Environment.TickCount64;
+            list.RemoveAll(c =>
+            {
+                if (!c.IsAlive || (c.InflightCount == 0 && now - c.LastUsedMonoMs > ConnIdleTimeoutMs))
+                {
+                    c.Dispose();
+                    return true;
+                }
+                return false;
+            });
+            chosen = list.OrderBy(c => c.InflightCount).FirstOrDefault();
+            if (chosen is null || (chosen.InflightCount > 0 && list.Count < maxConns))
+            {
+                shouldDial = true;
+            }
+        }
+
+        if (!shouldDial && chosen is not null) return chosen;
+
+        try
+        {
+            LanTlsSessionTransport transport = await LanTlsSessionTransport.ConnectAsync(
+                ep.RemoteHost, ep.RemotePort, _identity, _trustStore, TransportLinkKind.Lan, peerId, ct).ConfigureAwait(false);
+            byte[] hs = CvdtProtocol.BuildHandshake(ep.Credentials);
+            await transport.RawStream.WriteAsync(hs, ct).ConfigureAwait(false);
+            await transport.RawStream.FlushAsync(ct).ConfigureAwait(false);
+            byte[] ack = new byte[CvdtProtocol.HandshakeAckBytes];
+            if (!await CvdtProtocol.ReadExactAsync(transport.RawStream, ack, ct).ConfigureAwait(false) || ack[0] != (byte)CvdtHandshakeStatus.Ok)
+            {
+                await transport.DisposeAsync().ConfigureAwait(false);
+                return chosen;
+            }
+            var created = new CvdtPooledConn(transport);
+            lock (locker) { list.Add(created); }
+            return created;
+        }
+        catch
+        {
+            return chosen;
+        }
+    }
+
+    private uint NextStreamId() => (uint)(Interlocked.Add(ref _nextStreamId, 2) & 0x7FFFFFFF);
+
+    private bool TryGetCache(BlockCacheKey key, out byte[]? data, out bool eof)
+    {
+        lock (_cacheLock)
+        {
+            if (_lruMap.TryGetValue(key, out var node))
+            {
+                _lruList.Remove(node);
+                _lruList.AddFirst(node);
+                data = node.Value.Data;
+                eof = node.Value.Eof;
+                return true;
+            }
+        }
+        data = null;
+        eof = false;
+        return false;
+    }
+
+    private void PutCache(BlockCacheKey key, byte[] data, bool eof)
+    {
+        lock (_cacheLock)
+        {
+            if (_lruMap.TryGetValue(key, out var existing))
+            {
+                _lruList.Remove(existing);
+                _lruMap.Remove(key);
+            }
+            var node = _lruList.AddFirst(new BlockCacheEntry(key, data, eof));
+            _lruMap[key] = node;
+            while (_lruList.Count > MaxCacheBlocks)
+            {
+                var last = _lruList.Last!;
+                _lruList.RemoveLast();
+                _lruMap.Remove(last.Value.Key);
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        foreach (string peerId in _peerConns.Keys.ToList()) ClosePeer(peerId);
+    }
+
+    private readonly record struct BlockCacheKey(string PeerId, string PosixPath, long FileSize, long MtimeMs, long BlockIndex);
+    private sealed record BlockCacheEntry(BlockCacheKey Key, byte[] Data, bool Eof);
+
+    private sealed class SeqTracker
+    {
+        private long _lastBlock = -100;
+        public bool ObserveAndCheckSequential(long block)
+        {
+            long prev = Interlocked.Exchange(ref _lastBlock, block);
+            return block == prev || block == prev + 1;
+        }
+    }
+}

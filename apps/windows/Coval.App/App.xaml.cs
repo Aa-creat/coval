@@ -4,7 +4,8 @@ namespace Coval.App;
 
 public partial class App : Application
 {
-    private Window? _mainWindow;
+    public static bool StartMinimized { get; set; }
+    private MainHubWindow? _mainWindow;
 
     public App()
     {
@@ -20,6 +21,9 @@ public partial class App : Application
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         _mainWindow = new MainHubWindow();
-        _mainWindow.Activate();
+        if (!StartMinimized)
+        {
+            _mainWindow.Activate();
+        }
     }
 }

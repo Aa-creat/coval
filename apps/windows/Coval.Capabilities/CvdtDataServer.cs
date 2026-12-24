@@ -1,0 +1,353 @@
+using System.Buffers.Binary;
+using System.Collections.Concurrent;
+using System.Text;
+using Coval.Core.Protocol;
+using Coval.Core.Vfs;
+
+namespace Coval.Capabilities;
+
+/// <summary>
+/// High-throughput zero-JSON/zero-Base64 CVDT binary server for Windows.
+/// Decouples reader/writer loops so CANCEL_REQ preempts in-flight streams in milliseconds,
+/// maintains a short-TTL read-only FileStream pool (FileShare.ReadWrite | Delete),
+/// and guarantees all open writable FDs are closed immediately on disconnect.
+/// </summary>
+public sealed class CvdtDataServer
+{
+    private const int MaxReadFdPool = 24;
+    private const long ReadFdIdleTtlMs = 8_000;
+    private readonly CvdtSessionRegistry _registry;
+
+    public CvdtDataServer(CvdtSessionRegistry registry) => _registry = registry;
+
+    public async Task HandleStreamAsync(string peerId, Stream stream, byte[] first4AlreadyRead, CancellationToken ct)
+    {
+        byte[] restHandshake = new byte[CvdtProtocol.HandshakeBytes - 4];
+        if (!await CvdtProtocol.ReadExactAsync(stream, restHandshake, ct).ConfigureAwait(false))
+            return;
+
+        byte protoVer = restHandshake[0];
+        ReadOnlySpan<byte> sessionId16 = restHandshake.AsSpan(1, 16);
+        ReadOnlySpan<byte> poolToken32 = restHandshake.AsSpan(17, 32);
+        CvdtHandshakeStatus status = _registry.ValidateHandshake(peerId, protoVer, sessionId16, poolToken32);
+
+        byte[] ack = [(byte)status, 0, 0, 0];
+        await stream.WriteAsync(ack, ct).ConfigureAwait(false);
+        await stream.FlushAsync(ct).ConfigureAwait(false);
+        if (status != CvdtHandshakeStatus.Ok) return;
+
+        var writeLock = new SemaphoreSlim(1, 1);
+        var cancelledStreams = new ConcurrentDictionary<uint, byte>();
+        var readPool = new ConcurrentDictionary<string, PooledReadHandle>(StringComparer.Ordinal);
+        var writeHandles = new ConcurrentDictionary<string, FileStream>(StringComparer.Ordinal);
+
+        using var connCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        try
+        {
+            byte[] opBuf = new byte[5];
+            while (!connCts.IsCancellationRequested)
+            {
+                if (!await CvdtProtocol.ReadExactAsync(stream, opBuf, connCts.Token).ConfigureAwait(false))
+                    break;
+
+                CvdtOp op = (CvdtOp)opBuf[0];
+                uint streamId = BinaryPrimitives.ReadUInt32BigEndian(opBuf.AsSpan(1, 4));
+                switch (op)
+                {
+                    case CvdtOp.CancelReq:
+                        cancelledStreams[streamId] = 1;
+                        break;
+                    case CvdtOp.ReadReq:
+                        await DispatchReadReqAsync(stream, streamId, writeLock, cancelledStreams, readPool, connCts.Token).ConfigureAwait(false);
+                        break;
+                    case CvdtOp.WriteReq:
+                        await HandleWriteReqAsync(stream, streamId, writeLock, readPool, writeHandles, connCts.Token).ConfigureAwait(false);
+                        break;
+                    case CvdtOp.TruncateReq:
+                        await HandleTruncateReqAsync(stream, streamId, writeLock, readPool, writeHandles, connCts.Token).ConfigureAwait(false);
+                        break;
+                    case CvdtOp.FlushCloseReq:
+                        await HandleFlushCloseReqAsync(stream, streamId, writeLock, writeHandles, connCts.Token).ConfigureAwait(false);
+                        break;
+                    default:
+                        return;
+                }
+            }
+        }
+        catch { }
+        finally
+        {
+            connCts.Cancel();
+            // Guarantee zero FD leaks or locked local files when session drops.
+            foreach (var kv in writeHandles)
+            {
+                try { kv.Value.Flush(); kv.Value.Dispose(); } catch { }
+            }
+            writeHandles.Clear();
+            foreach (var kv in readPool)
+            {
+                try { kv.Value.Dispose(); } catch { }
+            }
+            readPool.Clear();
+            writeLock.Dispose();
+        }
+    }
+
+    private static async Task DispatchReadReqAsync(
+        Stream stream,
+        uint streamId,
+        SemaphoreSlim writeLock,
+        ConcurrentDictionary<uint, byte> cancelledStreams,
+        ConcurrentDictionary<string, PooledReadHandle> readPool,
+        CancellationToken ct)
+    {
+        byte[] hdr = new byte[16];
+        if (!await CvdtProtocol.ReadExactAsync(stream, hdr, ct).ConfigureAwait(false)) return;
+        ushort priority = BinaryPrimitives.ReadUInt16BigEndian(hdr.AsSpan(0, 2));
+        long offset = BinaryPrimitives.ReadInt64BigEndian(hdr.AsSpan(2, 8));
+        int length = BinaryPrimitives.ReadInt32BigEndian(hdr.AsSpan(10, 4));
+        ushort pathLen = BinaryPrimitives.ReadUInt16BigEndian(hdr.AsSpan(14, 2));
+        byte[] pathBuf = new byte[pathLen];
+        if (!await CvdtProtocol.ReadExactAsync(stream, pathBuf, ct).ConfigureAwait(false)) return;
+        string posixPath = ClipboardGuard.NormalizeSafePosixPath(Encoding.UTF8.GetString(pathBuf));
+
+        // Execute streaming read asynchronously so the reader loop immediately stays free for CANCEL_REQ.
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                string? physical = SingleSyncRootManager.ResolveWindowsPhysicalPath(posixPath);
+                if (physical is null || !File.Exists(physical))
+                {
+                    await SendErrorAsync(stream, writeLock, streamId, (ulong)Math.Max(0, offset), priority, CovalFsError.Enoent, ct).ConfigureAwait(false);
+                    return;
+                }
+                if (length <= 0 || offset < 0)
+                {
+                    await SendErrorAsync(stream, writeLock, streamId, 0, priority, CovalFsError.Einval, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                PooledReadHandle handle = GetOrOpenReadHandle(readPool, physical);
+                long remaining = length;
+                long cursor = offset;
+                byte[] chunkBuf = new byte[Math.Min(length, (int)DataChunkHeader.MaxChunkPayloadBytes)];
+
+                while (remaining > 0)
+                {
+                    if (cancelledStreams.TryRemove(streamId, out _))
+                    {
+                        await SendChunkAsync(stream, writeLock, new DataChunkHeader(streamId, (ulong)cursor, priority, (ushort)DataChunkFlags.RstCancel, 0), ReadOnlyMemory<byte>.Empty, ct).ConfigureAwait(false);
+                        return;
+                    }
+                    int toRead = (int)Math.Min(remaining, chunkBuf.Length);
+                    int read = handle.ReadAt(cursor, chunkBuf, toRead, out bool reachedEof);
+                    bool isFinal = reachedEof || read == 0 || (remaining - read <= 0);
+                    ushort flags = isFinal ? (ushort)DataChunkFlags.Fin : (ushort)DataChunkFlags.None;
+                    await SendChunkAsync(
+                        stream,
+                        writeLock,
+                        new DataChunkHeader(streamId, (ulong)cursor, priority, flags, (uint)read),
+                        chunkBuf.AsMemory(0, read),
+                        ct).ConfigureAwait(false);
+                    cursor += read;
+                    remaining -= read;
+                    if (isFinal) break;
+                }
+            }
+            catch (UnauthorizedAccessException)
+            {
+                await SendErrorAsync(stream, writeLock, streamId, (ulong)Math.Max(0, offset), priority, CovalFsError.Eacces, ct).ConfigureAwait(false);
+            }
+            catch (IOException)
+            {
+                await SendErrorAsync(stream, writeLock, streamId, (ulong)Math.Max(0, offset), priority, CovalFsError.Eio, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                cancelledStreams.TryRemove(streamId, out _);
+            }
+        }, ct);
+    }
+
+    private static async Task HandleWriteReqAsync(
+        Stream stream,
+        uint streamId,
+        SemaphoreSlim writeLock,
+        ConcurrentDictionary<string, PooledReadHandle> readPool,
+        ConcurrentDictionary<string, FileStream> writeHandles,
+        CancellationToken ct)
+    {
+        byte[] hdr = new byte[16];
+        if (!await CvdtProtocol.ReadExactAsync(stream, hdr, ct).ConfigureAwait(false)) return;
+        CvdtWriteFlags wFlags = (CvdtWriteFlags)BinaryPrimitives.ReadUInt16BigEndian(hdr.AsSpan(0, 2));
+        long offset = BinaryPrimitives.ReadInt64BigEndian(hdr.AsSpan(2, 8));
+        int dataLen = BinaryPrimitives.ReadInt32BigEndian(hdr.AsSpan(10, 4));
+        ushort pathLen = BinaryPrimitives.ReadUInt16BigEndian(hdr.AsSpan(14, 2));
+        if (dataLen < 0 || dataLen > DataChunkHeader.MaxChunkPayloadBytes)
+        {
+            await SendErrorAsync(stream, writeLock, streamId, 0, 0, CovalFsError.Einval, ct).ConfigureAwait(false);
+            return;
+        }
+        byte[] pathBuf = new byte[pathLen];
+        if (!await CvdtProtocol.ReadExactAsync(stream, pathBuf, ct).ConfigureAwait(false)) return;
+        byte[] dataBuf = new byte[dataLen];
+        if (dataLen > 0 && !await CvdtProtocol.ReadExactAsync(stream, dataBuf, ct).ConfigureAwait(false)) return;
+
+        string posixPath = ClipboardGuard.NormalizeSafePosixPath(Encoding.UTF8.GetString(pathBuf));
+        string? physical = SingleSyncRootManager.ResolveWindowsPhysicalPath(posixPath);
+        if (physical is null)
+        {
+            await SendErrorAsync(stream, writeLock, streamId, (ulong)Math.Max(0, offset), 0, CovalFsError.Einval, ct).ConfigureAwait(false);
+            return;
+        }
+        try
+        {
+            EvictReadHandle(readPool, physical);
+            string? parent = Path.GetDirectoryName(physical);
+            if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+            FileStream fs = writeHandles.GetOrAdd(physical, p =>
+                new FileStream(p, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete));
+            lock (fs)
+            {
+                if ((wFlags & CvdtWriteFlags.CreateTruncate) != 0 && offset == 0) fs.SetLength(0);
+                fs.Seek(offset, SeekOrigin.Begin);
+                if (dataLen > 0) fs.Write(dataBuf, 0, dataLen);
+                if ((wFlags & CvdtWriteFlags.Flush) != 0) fs.Flush();
+            }
+            await SendChunkAsync(stream, writeLock, new DataChunkHeader(streamId, (ulong)offset, 0, (ushort)DataChunkFlags.Fin, 0), ReadOnlyMemory<byte>.Empty, ct).ConfigureAwait(false);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            await SendErrorAsync(stream, writeLock, streamId, (ulong)Math.Max(0, offset), 0, CovalFsError.Eacces, ct).ConfigureAwait(false);
+        }
+        catch (IOException)
+        {
+            await SendErrorAsync(stream, writeLock, streamId, (ulong)Math.Max(0, offset), 0, CovalFsError.Eio, ct).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task HandleTruncateReqAsync(
+        Stream stream,
+        uint streamId,
+        SemaphoreSlim writeLock,
+        ConcurrentDictionary<string, PooledReadHandle> readPool,
+        ConcurrentDictionary<string, FileStream> writeHandles,
+        CancellationToken ct)
+    {
+        byte[] hdr = new byte[10];
+        if (!await CvdtProtocol.ReadExactAsync(stream, hdr, ct).ConfigureAwait(false)) return;
+        long newSize = BinaryPrimitives.ReadInt64BigEndian(hdr.AsSpan(0, 8));
+        ushort pathLen = BinaryPrimitives.ReadUInt16BigEndian(hdr.AsSpan(8, 2));
+        byte[] pathBuf = new byte[pathLen];
+        if (!await CvdtProtocol.ReadExactAsync(stream, pathBuf, ct).ConfigureAwait(false)) return;
+        string? physical = SingleSyncRootManager.ResolveWindowsPhysicalPath(ClipboardGuard.NormalizeSafePosixPath(Encoding.UTF8.GetString(pathBuf)));
+        if (physical is null || newSize < 0)
+        {
+            await SendErrorAsync(stream, writeLock, streamId, 0, 0, CovalFsError.Einval, ct).ConfigureAwait(false);
+            return;
+        }
+        try
+        {
+            EvictReadHandle(readPool, physical);
+            FileStream fs = writeHandles.GetOrAdd(physical, p =>
+                new FileStream(p, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete));
+            lock (fs) { fs.SetLength(newSize); }
+            await SendChunkAsync(stream, writeLock, new DataChunkHeader(streamId, (ulong)newSize, 0, (ushort)DataChunkFlags.Fin, 0), ReadOnlyMemory<byte>.Empty, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            await SendErrorAsync(stream, writeLock, streamId, 0, 0, CovalFsError.Eio, ct).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task HandleFlushCloseReqAsync(
+        Stream stream,
+        uint streamId,
+        SemaphoreSlim writeLock,
+        ConcurrentDictionary<string, FileStream> writeHandles,
+        CancellationToken ct)
+    {
+        byte[] lenBuf = new byte[2];
+        if (!await CvdtProtocol.ReadExactAsync(stream, lenBuf, ct).ConfigureAwait(false)) return;
+        ushort pathLen = BinaryPrimitives.ReadUInt16BigEndian(lenBuf);
+        byte[] pathBuf = new byte[pathLen];
+        if (!await CvdtProtocol.ReadExactAsync(stream, pathBuf, ct).ConfigureAwait(false)) return;
+        string? physical = SingleSyncRootManager.ResolveWindowsPhysicalPath(ClipboardGuard.NormalizeSafePosixPath(Encoding.UTF8.GetString(pathBuf)));
+        if (physical is not null && writeHandles.TryRemove(physical, out FileStream? fs))
+        {
+            try { lock (fs) { fs.Flush(); } fs.Dispose(); } catch { }
+        }
+        await SendChunkAsync(stream, writeLock, new DataChunkHeader(streamId, 0, 0, (ushort)DataChunkFlags.Fin, 0), ReadOnlyMemory<byte>.Empty, ct).ConfigureAwait(false);
+    }
+
+    private static PooledReadHandle GetOrOpenReadHandle(ConcurrentDictionary<string, PooledReadHandle> pool, string physical)
+    {
+        long now = Environment.TickCount64;
+        if (pool.Count >= MaxReadFdPool)
+        {
+            foreach (var kv in pool)
+            {
+                if (now - kv.Value.LastAccessMonoMs > ReadFdIdleTtlMs && pool.TryRemove(kv.Key, out var evicted))
+                    evicted.Dispose();
+            }
+        }
+        return pool.GetOrAdd(physical, p => new PooledReadHandle(p));
+    }
+
+    private static void EvictReadHandle(ConcurrentDictionary<string, PooledReadHandle> pool, string physical)
+    {
+        if (pool.TryRemove(physical, out var h)) h.Dispose();
+    }
+
+    private static async Task SendErrorAsync(Stream stream, SemaphoreSlim writeLock, uint streamId, ulong offset, ushort priority, CovalFsError err, CancellationToken ct)
+    {
+        byte[] errBytes = new byte[4];
+        BinaryPrimitives.WriteUInt32BigEndian(errBytes, (uint)err);
+        var hdr = new DataChunkHeader(streamId, offset, priority, (ushort)(DataChunkFlags.Err | DataChunkFlags.Fin), 4);
+        await SendChunkAsync(stream, writeLock, hdr, errBytes, ct).ConfigureAwait(false);
+    }
+
+    private static async Task SendChunkAsync(Stream stream, SemaphoreSlim writeLock, DataChunkHeader header, ReadOnlyMemory<byte> payload, CancellationToken ct)
+    {
+        byte[] hdrBuf = new byte[DataChunkHeader.SizeBytes];
+        header.WriteTo(hdrBuf);
+        await writeLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await stream.WriteAsync(hdrBuf, ct).ConfigureAwait(false);
+            if (!payload.IsEmpty) await stream.WriteAsync(payload, ct).ConfigureAwait(false);
+            await stream.FlushAsync(ct).ConfigureAwait(false);
+        }
+        finally { writeLock.Release(); }
+    }
+
+    private sealed class PooledReadHandle : IDisposable
+    {
+        private readonly FileStream _fs;
+        private readonly object _lock = new();
+        public long LastAccessMonoMs;
+
+        public PooledReadHandle(string physical)
+        {
+            _fs = new FileStream(physical, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            LastAccessMonoMs = Environment.TickCount64;
+        }
+
+        public int ReadAt(long offset, byte[] buffer, int count, out bool reachedEof)
+        {
+            lock (_lock)
+            {
+                LastAccessMonoMs = Environment.TickCount64;
+                long len = _fs.Length;
+                if (offset >= len) { reachedEof = true; return 0; }
+                _fs.Seek(offset, SeekOrigin.Begin);
+                int read = _fs.Read(buffer, 0, count);
+                reachedEof = offset + read >= len;
+                return read;
+            }
+        }
+
+        public void Dispose() { lock (_lock) { _fs.Dispose(); } }
+    }
+}

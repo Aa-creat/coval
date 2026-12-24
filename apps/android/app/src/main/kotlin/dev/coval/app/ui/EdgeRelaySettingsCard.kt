@@ -3,7 +3,8 @@ package dev.coval.app.ui
 import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,6 +61,7 @@ object EdgeRelayConfigStore {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EdgeRelaySettingsCard() {
     val context = LocalContext.current
@@ -116,7 +118,10 @@ fun EdgeRelaySettingsCard() {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Button(
                     onClick = {
                         val trimmed = baseUrl.trim()

@@ -46,7 +46,7 @@ internal static class EdgeSettingsStore
     {
         EdgeRelaySettings current = Load();
         var panel = new StackPanel { Spacing = 10 };
-        panel.Children.Add(new TextBlock { Text = "远程唤醒服务（可选自托管）", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        panel.Children.Add(new TextBlock { Text = "远程唤醒服务（可选自托管）", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
         panel.Children.Add(new TextBlock
         {
             Text = "默认留空即纯局域网与近场蓝牙运行，不依赖任何外部服务器。如需跨网唤醒，可填写个人自建的 HTTPS 服务地址与访问令牌。",
@@ -70,10 +70,10 @@ internal static class EdgeSettingsStore
         {
             Text = string.IsNullOrWhiteSpace(current.BaseUrl) ? "当前状态：未配置（纯局域网模式）" : "当前状态：已配置自托管服务",
             FontSize = 12,
-            Opacity = 0.75
+            Opacity = 0.75,
+            TextWrapping = TextWrapping.Wrap
         };
 
-        var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
         Button saveBtn = AppLocalState.CreatePrimaryButton("保存配置");
         saveBtn.Click += (_, _) =>
         {
@@ -121,13 +121,9 @@ internal static class EdgeSettingsStore
             statusText.Text = "已清空并切回纯局域网模式";
         };
 
-        btnRow.Children.Add(saveBtn);
-        btnRow.Children.Add(testBtn);
-        btnRow.Children.Add(clearBtn);
-
         panel.Children.Add(urlBox);
         panel.Children.Add(tokenBox);
-        panel.Children.Add(btnRow);
+        panel.Children.Add(UiLayoutHelpers.CreateFlowGroup([saveBtn, testBtn, clearBtn], maxPerRow: 3));
         panel.Children.Add(statusText);
         return AppLocalState.WrapFluentCard(panel);
     }

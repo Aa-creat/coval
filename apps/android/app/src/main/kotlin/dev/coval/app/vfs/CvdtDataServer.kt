@@ -1,0 +1,289 @@
+package dev.coval.app.vfs
+
+import android.os.SystemClock
+import dev.coval.app.service.AndroidLocalVfsHandler
+import dev.coval.app.service.AndroidSynergyHub
+import dev.coval.core.transport.CovalFsError
+import dev.coval.core.transport.CvdtHandshakeStatus
+import dev.coval.core.transport.CvdtOp
+import dev.coval.core.transport.CvdtProtocol
+import dev.coval.core.transport.CvdtSessionCredentials
+import dev.coval.core.transport.CvdtWriteFlags
+import dev.coval.core.transport.DataChunkFlags
+import dev.coval.core.transport.DataChunkHeader
+import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+
+/**
+ * High-throughput zero-JSON/zero-Base64 CVDT binary server on Android.
+ * Decouples reader loop from async streaming writers so CANCEL_REQ preempts in-flight streams,
+ * maintains a 24-slot short-TTL read-only FD pool to avoid MediaProvider FUSE open/close overhead,
+ * and closes all writable FDs immediately when the data connection drops.
+ */
+object CvdtDataServer {
+    private const val MAX_READ_FD_POOL = 24
+    private const val READ_FD_IDLE_TTL_MS = 8_000L
+    private val workerPool = Executors.newCachedThreadPool()
+    private val activeCredentials = ConcurrentHashMap<String, CvdtSessionCredentials>()
+
+    fun registerSession(peerId: String, creds: CvdtSessionCredentials) {
+        activeCredentials[peerId] = creds
+    }
+
+    fun unregisterSession(peerId: String) {
+        activeCredentials.remove(peerId)
+    }
+
+    fun getSession(peerId: String): CvdtSessionCredentials? = activeCredentials[peerId]
+
+    fun handleConnection(peerId: String, input: InputStream, output: OutputStream) {
+        val rest = ByteArray(CvdtProtocol.HANDSHAKE_BYTES - 4)
+        if (!CvdtProtocol.readExact(input, rest)) return
+
+        val protoVer = rest[0]
+        val sessionId16 = rest.copyOfRange(1, 17)
+        val poolToken32 = rest.copyOfRange(17, 49)
+        val status = validateHandshake(peerId, protoVer, sessionId16, poolToken32)
+        output.write(byteArrayOf(status, 0, 0, 0))
+        output.flush()
+        if (status != CvdtHandshakeStatus.OK) return
+
+        val writeLock = Any()
+        val cancelledStreams = ConcurrentHashMap<Int, Boolean>()
+        val readPool = ConcurrentHashMap<String, PooledReadRaf>()
+        val writeHandles = ConcurrentHashMap<String, RandomAccessFile>()
+
+        try {
+            val opBuf = ByteArray(5)
+            while (CvdtProtocol.readExact(input, opBuf)) {
+                val op = opBuf[0]
+                val streamId = ByteBuffer.wrap(opBuf, 1, 4).order(ByteOrder.BIG_ENDIAN).int
+                when (op) {
+                    CvdtOp.CANCEL_REQ -> cancelledStreams[streamId] = true
+                    CvdtOp.READ_REQ -> dispatchReadReq(input, output, streamId, writeLock, cancelledStreams, readPool)
+                    CvdtOp.WRITE_REQ -> handleWriteReq(input, output, streamId, writeLock, readPool, writeHandles)
+                    CvdtOp.TRUNCATE_REQ -> handleTruncateReq(input, output, streamId, writeLock, readPool, writeHandles)
+                    CvdtOp.FLUSH_CLOSE_REQ -> handleFlushCloseReq(input, output, streamId, writeLock, writeHandles)
+                    else -> break
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            writeHandles.values.forEach { raf -> runCatching { raf.fd.sync(); raf.close() } }
+            writeHandles.clear()
+            readPool.values.forEach { h -> runCatching { h.close() } }
+            readPool.clear()
+        }
+    }
+
+    private fun validateHandshake(peerId: String, protoVer: Byte, sessionId16: ByteArray, poolToken32: ByteArray): Byte {
+        if (protoVer != CvdtProtocol.PROTO_VERSION) return CvdtHandshakeStatus.ERR_VER
+        val expected = activeCredentials[peerId] ?: return CvdtHandshakeStatus.ERR_STALE_SESSION
+        if (!MessageDigest.isEqual(expected.sessionId16, sessionId16)) return CvdtHandshakeStatus.ERR_STALE_SESSION
+        if (!MessageDigest.isEqual(expected.poolToken32, poolToken32)) return CvdtHandshakeStatus.ERR_AUTH
+        return CvdtHandshakeStatus.OK
+    }
+
+    private fun dispatchReadReq(
+        input: InputStream,
+        output: OutputStream,
+        streamId: Int,
+        writeLock: Any,
+        cancelledStreams: ConcurrentHashMap<Int, Boolean>,
+        readPool: ConcurrentHashMap<String, PooledReadRaf>
+    ) {
+        val hdr = ByteArray(16)
+        if (!CvdtProtocol.readExact(input, hdr)) return
+        val bb = ByteBuffer.wrap(hdr).order(ByteOrder.BIG_ENDIAN)
+        val priority = bb.short.toInt() and 0xFFFF
+        val offset = bb.long
+        val length = bb.int
+        val pathLen = bb.short.toInt() and 0xFFFF
+        val pathBuf = ByteArray(pathLen)
+        if (!CvdtProtocol.readExact(input, pathBuf)) return
+        val posixPath = AndroidSynergyHub.normalizeSafePosixPath(String(pathBuf, StandardCharsets.UTF_8))
+
+        workerPool.execute {
+            try {
+                val file = AndroidLocalVfsHandler.resolveAndroidRootFile(posixPath)
+                if (file == null || !file.isFile) {
+                    sendError(output, writeLock, streamId, offset.coerceAtLeast(0L), priority, CovalFsError.ENOENT)
+                    return@execute
+                }
+                if (length <= 0 || offset < 0L) {
+                    sendError(output, writeLock, streamId, 0L, priority, CovalFsError.EINVAL)
+                    return@execute
+                }
+                val handle = getOrOpenReadRaf(readPool, file)
+                var remaining = length
+                var cursor = offset
+                val chunkBuf = ByteArray(minOf(length, DataChunkHeader.MAX_CHUNK_PAYLOAD_BYTES.toInt()))
+                while (remaining > 0) {
+                    if (cancelledStreams.remove(streamId) != null) {
+                        sendChunk(output, writeLock, DataChunkHeader(streamId.toUInt(), cursor.toULong(), priority.toUShort(), DataChunkFlags.RST_CANCEL.toUShort(), 0u), ByteArray(0), 0)
+                        return@execute
+                    }
+                    val toRead = minOf(remaining, chunkBuf.size)
+                    val (read, eof) = handle.readAt(cursor, chunkBuf, toRead)
+                    val isFinal = eof || read == 0 || (remaining - read <= 0)
+                    val flags = if (isFinal) DataChunkFlags.FIN else DataChunkFlags.NONE
+                    sendChunk(output, writeLock, DataChunkHeader(streamId.toUInt(), cursor.toULong(), priority.toUShort(), flags.toUShort(), read.toUInt()), chunkBuf, read)
+                    cursor += read
+                    remaining -= read
+                    if (isFinal) break
+                }
+            } catch (_: SecurityException) {
+                sendError(output, writeLock, streamId, offset.coerceAtLeast(0L), priority, CovalFsError.EACCES)
+            } catch (_: Exception) {
+                sendError(output, writeLock, streamId, offset.coerceAtLeast(0L), priority, CovalFsError.EIO)
+            } finally {
+                cancelledStreams.remove(streamId)
+            }
+        }
+    }
+
+    private fun handleWriteReq(
+        input: InputStream,
+        output: OutputStream,
+        streamId: Int,
+        writeLock: Any,
+        readPool: ConcurrentHashMap<String, PooledReadRaf>,
+        writeHandles: ConcurrentHashMap<String, RandomAccessFile>
+    ) {
+        val hdr = ByteArray(16)
+        if (!CvdtProtocol.readExact(input, hdr)) return
+        val bb = ByteBuffer.wrap(hdr).order(ByteOrder.BIG_ENDIAN)
+        val wFlags = bb.short.toInt() and 0xFFFF
+        val offset = bb.long
+        val dataLen = bb.int
+        val pathLen = bb.short.toInt() and 0xFFFF
+        if (dataLen < 0 || dataLen > DataChunkHeader.MAX_CHUNK_PAYLOAD_BYTES.toInt()) {
+            sendError(output, writeLock, streamId, 0L, 0, CovalFsError.EINVAL)
+            return
+        }
+        val pathBuf = ByteArray(pathLen)
+        if (!CvdtProtocol.readExact(input, pathBuf)) return
+        val dataBuf = ByteArray(dataLen)
+        if (dataLen > 0 && !CvdtProtocol.readExact(input, dataBuf)) return
+
+        val file = AndroidLocalVfsHandler.resolveAndroidRootFile(AndroidSynergyHub.normalizeSafePosixPath(String(pathBuf, StandardCharsets.UTF_8)))
+        if (file == null) {
+            sendError(output, writeLock, streamId, offset.coerceAtLeast(0L), 0, CovalFsError.EINVAL)
+            return
+        }
+        try {
+            readPool.remove(file.absolutePath)?.close()
+            file.parentFile?.mkdirs()
+            val raf = writeHandles.computeIfAbsent(file.absolutePath) { RandomAccessFile(file, "rw") }
+            synchronized(raf) {
+                if ((wFlags and CvdtWriteFlags.CREATE_TRUNCATE) != 0 && offset == 0L) raf.setLength(0L)
+                raf.seek(offset)
+                if (dataLen > 0) raf.write(dataBuf, 0, dataLen)
+                if ((wFlags and CvdtWriteFlags.FLUSH) != 0) raf.fd.sync()
+            }
+            sendChunk(output, writeLock, DataChunkHeader(streamId.toUInt(), offset.toULong(), 0u, DataChunkFlags.FIN.toUShort(), 0u), ByteArray(0), 0)
+        } catch (_: Exception) {
+            sendError(output, writeLock, streamId, offset.coerceAtLeast(0L), 0, CovalFsError.EIO)
+        }
+    }
+
+    private fun handleTruncateReq(
+        input: InputStream,
+        output: OutputStream,
+        streamId: Int,
+        writeLock: Any,
+        readPool: ConcurrentHashMap<String, PooledReadRaf>,
+        writeHandles: ConcurrentHashMap<String, RandomAccessFile>
+    ) {
+        val hdr = ByteArray(10)
+        if (!CvdtProtocol.readExact(input, hdr)) return
+        val bb = ByteBuffer.wrap(hdr).order(ByteOrder.BIG_ENDIAN)
+        val newSize = bb.long
+        val pathLen = bb.short.toInt() and 0xFFFF
+        val pathBuf = ByteArray(pathLen)
+        if (!CvdtProtocol.readExact(input, pathBuf)) return
+        val file = AndroidLocalVfsHandler.resolveAndroidRootFile(AndroidSynergyHub.normalizeSafePosixPath(String(pathBuf, StandardCharsets.UTF_8)))
+        if (file == null || newSize < 0L) {
+            sendError(output, writeLock, streamId, 0L, 0, CovalFsError.EINVAL)
+            return
+        }
+        try {
+            readPool.remove(file.absolutePath)?.close()
+            val raf = writeHandles.computeIfAbsent(file.absolutePath) { RandomAccessFile(file, "rw") }
+            synchronized(raf) { raf.setLength(newSize) }
+            sendChunk(output, writeLock, DataChunkHeader(streamId.toUInt(), newSize.toULong(), 0u, DataChunkFlags.FIN.toUShort(), 0u), ByteArray(0), 0)
+        } catch (_: Exception) {
+            sendError(output, writeLock, streamId, 0L, 0, CovalFsError.EIO)
+        }
+    }
+
+    private fun handleFlushCloseReq(
+        input: InputStream,
+        output: OutputStream,
+        streamId: Int,
+        writeLock: Any,
+        writeHandles: ConcurrentHashMap<String, RandomAccessFile>
+    ) {
+        val lenBuf = ByteArray(2)
+        if (!CvdtProtocol.readExact(input, lenBuf)) return
+        val pathLen = ByteBuffer.wrap(lenBuf).order(ByteOrder.BIG_ENDIAN).short.toInt() and 0xFFFF
+        val pathBuf = ByteArray(pathLen)
+        if (!CvdtProtocol.readExact(input, pathBuf)) return
+        val file = AndroidLocalVfsHandler.resolveAndroidRootFile(AndroidSynergyHub.normalizeSafePosixPath(String(pathBuf, StandardCharsets.UTF_8)))
+        if (file != null) {
+            writeHandles.remove(file.absolutePath)?.let { raf -> runCatching { synchronized(raf) { raf.fd.sync() }; raf.close() } }
+        }
+        sendChunk(output, writeLock, DataChunkHeader(streamId.toUInt(), 0uL, 0u, DataChunkFlags.FIN.toUShort(), 0u), ByteArray(0), 0)
+    }
+
+    private fun getOrOpenReadRaf(pool: ConcurrentHashMap<String, PooledReadRaf>, file: File): PooledReadRaf {
+        val now = SystemClock.elapsedRealtime()
+        if (pool.size >= MAX_READ_FD_POOL) {
+            pool.entries.forEach { (k, v) ->
+                if (now - v.lastAccessMonoMs > READ_FD_IDLE_TTL_MS) pool.remove(k)?.close()
+            }
+        }
+        return pool.computeIfAbsent(file.absolutePath) { PooledReadRaf(file) }
+    }
+
+    private fun sendError(output: OutputStream, writeLock: Any, streamId: Int, offset: Long, priority: Int, errCode: Int) {
+        val payload = ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(errCode).array()
+        val hdr = DataChunkHeader(streamId.toUInt(), offset.toULong(), priority.toUShort(), (DataChunkFlags.ERR or DataChunkFlags.FIN).toUShort(), 4u)
+        sendChunk(output, writeLock, hdr, payload, 4)
+    }
+
+    private fun sendChunk(output: OutputStream, writeLock: Any, header: DataChunkHeader, payload: ByteArray, len: Int) {
+        val hdrBytes = header.encode()
+        synchronized(writeLock) {
+            output.write(hdrBytes)
+            if (len > 0) output.write(payload, 0, len)
+            output.flush()
+        }
+    }
+
+    private class PooledReadRaf(file: File) {
+        private val raf = RandomAccessFile(file, "r")
+        @Volatile var lastAccessMonoMs: Long = SystemClock.elapsedRealtime()
+
+        @Synchronized
+        fun readAt(offset: Long, buf: ByteArray, count: Int): Pair<Int, Boolean> {
+            lastAccessMonoMs = SystemClock.elapsedRealtime()
+            val len = raf.length()
+            if (offset >= len) return 0 to true
+            raf.seek(offset)
+            val n = raf.read(buf, 0, count).coerceAtLeast(0)
+            return n to (offset + n >= len)
+        }
+
+        @Synchronized
+        fun close() { runCatching { raf.close() } }
+    }
+}

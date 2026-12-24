@@ -1,10 +1,13 @@
+using System.Runtime.InteropServices;
 using Coval.Core.Protocol;
 
 namespace Coval.Capabilities;
 
-public static class SingleSyncRootManager
+public static partial class SingleSyncRootManager
 {
-    public const int MaxReadChunkBytes = 192 * 1024;
+    public const int MaxReadChunkBytes = 1024 * 1024;
+    public const int DefaultListPageSize = 1024;
+    public const int MaxListPageSize = 4096;
 
     public static string EnsureRootDirectory()
     {
@@ -25,19 +28,26 @@ public static class SingleSyncRootManager
     /// Exposes the full Windows machine root (all ready drives like /C, /D, ...) so remote
     /// Android/Windows devices can mount the PC root natively in their file manager.
     /// </summary>
-    public static VfsListResultPayload ListLocalRoot(string normalizedPosixPath)
+    public static VfsListResultPayload ListLocalRoot(string normalizedPosixPath, int cursor = 0, int limit = DefaultListPageSize)
     {
+        int safeCursor = Math.Max(0, cursor);
+        int safeLimit = Math.Clamp(limit <= 0 ? DefaultListPageSize : limit, 1, MaxListPageSize);
+
         if (normalizedPosixPath == "/")
         {
             var drives = new List<VfsEntryDto>();
-            foreach (DriveInfo drive in DriveInfo.GetDrives())
+            uint mask = WinFspNative.GetLogicalDrives();
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            for (int i = 0; i < 26; i++)
             {
-                if (!drive.IsReady) continue;
-                string letter = drive.Name.TrimEnd('\\', ':').ToUpperInvariant();
-                if (string.IsNullOrEmpty(letter)) continue;
-                drives.Add(new VfsEntryDto($"{letter}:", "/" + letter, true, drive.TotalSize, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+                if ((mask & (1u << i)) == 0) continue;
+                char letter = (char)('A' + i);
+                if (!Directory.Exists($"{letter}:\\")) continue;
+                drives.Add(new VfsEntryDto($"{letter}:", "/" + letter, true, 0, nowMs));
             }
-            return new VfsListResultPayload("/", true, null, drives);
+            var page = drives.Skip(safeCursor).Take(safeLimit).ToList();
+            bool hasMoreDrives = safeCursor + page.Count < drives.Count;
+            return new VfsListResultPayload("/", true, null, page, safeCursor + page.Count, hasMoreDrives);
         }
 
         string? physical = ResolveWindowsPhysicalPath(normalizedPosixPath);
@@ -46,26 +56,27 @@ public static class SingleSyncRootManager
             return new VfsListResultPayload(normalizedPosixPath, false, "目录不存在或无权限访问", []);
         }
 
-        var entries = new List<VfsEntryDto>();
+        var allEntries = new List<VfsEntryDto>();
         try
         {
             var dirInfo = new DirectoryInfo(physical);
-            foreach (DirectoryInfo sub in dirInfo.EnumerateDirectories().OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase).Take(256))
+            string canonicalPrefix = ToWindowsPosixPath(dirInfo.FullName).TrimEnd('/');
+            foreach (DirectoryInfo sub in dirInfo.EnumerateDirectories().OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase))
             {
                 if ((sub.Attributes & FileAttributes.System) != 0) continue;
-                entries.Add(new VfsEntryDto(
+                allEntries.Add(new VfsEntryDto(
                     sub.Name,
-                    $"{normalizedPosixPath.TrimEnd('/')}/{sub.Name}",
+                    $"{canonicalPrefix}/{sub.Name}",
                     true,
                     0,
                     new DateTimeOffset(sub.LastWriteTimeUtc).ToUnixTimeMilliseconds()));
             }
-            foreach (FileInfo file in dirInfo.EnumerateFiles().OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase).Take(512))
+            foreach (FileInfo file in dirInfo.EnumerateFiles().OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase))
             {
                 if ((file.Attributes & FileAttributes.System) != 0) continue;
-                entries.Add(new VfsEntryDto(
+                allEntries.Add(new VfsEntryDto(
                     file.Name,
-                    $"{normalizedPosixPath.TrimEnd('/')}/{file.Name}",
+                    $"{canonicalPrefix}/{file.Name}",
                     false,
                     file.Length,
                     new DateTimeOffset(file.LastWriteTimeUtc).ToUnixTimeMilliseconds()));
@@ -75,7 +86,43 @@ public static class SingleSyncRootManager
         {
             return new VfsListResultPayload(normalizedPosixPath, false, ex.Message, []);
         }
-        return new VfsListResultPayload(normalizedPosixPath, true, null, entries);
+
+        var pageEntries = allEntries.Skip(safeCursor).Take(safeLimit).ToList();
+        int nextCursor = safeCursor + pageEntries.Count;
+        bool hasMore = nextCursor < allEntries.Count;
+        return new VfsListResultPayload(normalizedPosixPath, true, null, pageEntries, nextCursor, hasMore);
+    }
+
+    public static VfsStatResultPayload StatLocalPath(string normalizedPosixPath)
+    {
+        if (normalizedPosixPath == "/")
+        {
+            (long totalBytes, long freeBytes) = QueryLocalFixedDrivesSpace();
+            return new VfsStatResultPayload("/", true, true, true, 0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), null, totalBytes, freeBytes);
+        }
+        string? physical = ResolveWindowsPhysicalPath(normalizedPosixPath);
+        if (physical is null)
+        {
+            return new VfsStatResultPayload(normalizedPosixPath, false, false, false, 0, 0, "无效路径");
+        }
+        try
+        {
+            if (Directory.Exists(physical))
+            {
+                var di = new DirectoryInfo(physical);
+                return new VfsStatResultPayload(normalizedPosixPath, true, true, true, 0, new DateTimeOffset(di.LastWriteTimeUtc).ToUnixTimeMilliseconds());
+            }
+            if (File.Exists(physical))
+            {
+                var fi = new FileInfo(physical);
+                return new VfsStatResultPayload(normalizedPosixPath, true, true, false, fi.Length, new DateTimeOffset(fi.LastWriteTimeUtc).ToUnixTimeMilliseconds());
+            }
+            return new VfsStatResultPayload(normalizedPosixPath, true, false, false, 0, 0);
+        }
+        catch (Exception ex)
+        {
+            return new VfsStatResultPayload(normalizedPosixPath, false, false, false, 0, 0, ex.Message);
+        }
     }
 
     public static VfsReadResultPayload ReadLocalFileChunk(string normalizedPosixPath, long offset, int length)
@@ -157,6 +204,7 @@ public static class SingleSyncRootManager
 
     public static string? ResolveWindowsPhysicalPath(string normalizedPosixPath)
     {
+        if (TryResolveWellKnownAlias(normalizedPosixPath) is { } aliasPath) return aliasPath;
         string[] segments = normalizedPosixPath.TrimStart('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
         if (segments.Length == 0) return null;
         string driveSeg = segments[0].TrimEnd(':');
@@ -166,5 +214,83 @@ public static class SingleSyncRootManager
         string combined = Path.Combine([root, .. segments[1..]]);
         string full = Path.GetFullPath(combined);
         return full.StartsWith(root, StringComparison.OrdinalIgnoreCase) ? full : null;
+    }
+
+    private static readonly Guid FolderIdPictures = new("33E28130-4E1E-4676-835A-98395C3BC3BB");
+    private static readonly Guid FolderIdScreenshots = new("B7BEDE81-DF94-4682-A7D8-57A52620B86F");
+    private static readonly Guid FolderIdCameraRoll = new("AB5FB87B-7CE2-4F83-915D-550846C9537B");
+    private static readonly Guid FolderIdDownloads = new("374DE290-123F-4565-9164-39C4925E467B");
+    private static readonly Guid FolderIdDocuments = new("FDD39AD0-238F-46AF-ADB4-6C85480369C7");
+    private static readonly Guid FolderIdDesktop = new("B4BFCC3A-DB2C-424C-B029-7FE99A87C641");
+
+    [LibraryImport("shell32.dll")]
+    private static partial int SHGetKnownFolderPath(ref Guid rfid, uint dwFlags, nint hToken, out nint ppszPath);
+
+    private static string ResolveKnownFolder(Guid folderId, string fallback)
+    {
+        try
+        {
+            Guid id = folderId;
+            if (SHGetKnownFolderPath(ref id, 0, nint.Zero, out nint ptr) == 0 && ptr != nint.Zero)
+            {
+                try
+                {
+                    string? path = Marshal.PtrToStringUni(ptr);
+                    if (!string.IsNullOrWhiteSpace(path) && Directory.Exists(path)) return path;
+                }
+                finally { Marshal.FreeCoTaskMem(ptr); }
+            }
+        }
+        catch { }
+        return fallback;
+    }
+
+    private static string? TryResolveWellKnownAlias(string normalizedPosixPath)
+    {
+        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string pictures = ResolveKnownFolder(FolderIdPictures, Environment.GetFolderPath(Environment.SpecialFolder.MyPictures));
+        string documents = ResolveKnownFolder(FolderIdDocuments, Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
+        string desktop = ResolveKnownFolder(FolderIdDesktop, Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
+        string downloads = ResolveKnownFolder(FolderIdDownloads, Path.Combine(userProfile, "Downloads"));
+
+        return normalizedPosixPath.TrimEnd('/').ToLowerInvariant() switch
+        {
+            "/pictures" => pictures,
+            "/pictures/screenshots" or "/dcim/screenshots" => ResolveKnownFolder(FolderIdScreenshots, Path.Combine(pictures, "Screenshots")),
+            "/dcim/camera" => ResolveKnownFolder(FolderIdCameraRoll, Path.Combine(pictures, "Camera Roll")),
+            "/download" or "/downloads" => downloads,
+            "/documents" => documents,
+            "/desktop" => desktop,
+            _ => null
+        };
+    }
+
+    private static string ToWindowsPosixPath(string physicalPath)
+    {
+        string full = Path.GetFullPath(physicalPath);
+        if (full.Length >= 2 && char.IsAsciiLetter(full[0]) && full[1] == ':')
+        {
+            string rest = full[2..].Replace('\\', '/').TrimEnd('/');
+            return string.IsNullOrEmpty(rest) ? $"/{char.ToUpperInvariant(full[0])}" : $"/{char.ToUpperInvariant(full[0])}{rest}";
+        }
+        return "/" + full.Replace('\\', '/').Trim('/');
+    }
+
+    private static (long TotalBytes, long FreeBytes) QueryLocalFixedDrivesSpace()
+    {
+        long total = 0, free = 0;
+        uint mask = WinFspNative.GetLogicalDrives();
+        for (int i = 0; i < 26; i++)
+        {
+            if ((mask & (1u << i)) == 0) continue;
+            string root = $"{(char)('A' + i)}:\\";
+            if (WinFspNative.GetDriveTypeW(root) != WinFspNative.DRIVE_FIXED) continue;
+            if (WinFspNative.GetDiskFreeSpaceExW(root, out ulong avail, out ulong totalB, out _))
+            {
+                total += (long)Math.Min(totalB, (ulong)long.MaxValue - (ulong)total);
+                free += (long)Math.Min(avail, (ulong)long.MaxValue - (ulong)free);
+            }
+        }
+        return (total, free);
     }
 }

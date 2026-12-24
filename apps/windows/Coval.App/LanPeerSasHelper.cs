@@ -1,0 +1,120 @@
+using System.Net;
+using System.Text.Json;
+using Coval.Core.Pairing;
+using Coval.Core.Protocol;
+using Coval.Core.Security;
+using Coval.Core.Session;
+using Coval.Core.Transport;
+using Coval.Platform.Windows;
+
+namespace Coval.App;
+
+internal static class LanPeerSasHelper
+{
+    public static async Task SendDisconnectAndCloseAsync(
+        CancellationTokenSource? cts,
+        LanTlsSessionTransport? transport,
+        bool sendDisconnectFrame)
+    {
+        if (sendDisconnectFrame && transport is not null)
+        {
+            try
+            {
+                using var sendCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                using JsonDocument doc = JsonDocument.Parse("{\"reason\":\"user_disconnect\"}");
+                long now = MonotonicClock.NowMs();
+                await transport.SendControlAsync(
+                    new ControlEnvelope(5, $"disc-{now}", null, now, "disconnect", doc.RootElement.Clone()),
+                    sendCts.Token).ConfigureAwait(false);
+            }
+            catch { }
+        }
+        if (cts is not null) { try { await cts.CancelAsync(); } catch { } }
+        if (transport is not null) { try { await transport.DisposeAsync(); } catch { } }
+    }
+
+    public static async Task RunDiscoveryLoopAsync(
+        string localDeviceId,
+        int controlPort,
+        Func<IPAddress?> getSubnetBroadcast,
+        Action<PeerBeaconPayload, IPEndPoint> onBeacon,
+        Action onError,
+        CancellationToken ct)
+    {
+        try
+        {
+            using var discovery = new LanBeaconDiscovery(LanBeaconDiscovery.DefaultBeaconPort);
+            var beacon = new PeerBeaconPayload(5, localDeviceId, Environment.MachineName, "windows", controlPort, 100);
+            _ = Task.Run(async () =>
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    try
+                    {
+                        IPAddress? subnetBroadcast = getSubnetBroadcast();
+                        if (subnetBroadcast is not null)
+                            await discovery.BroadcastToEndpointAsync(beacon, subnetBroadcast, LanBeaconDiscovery.DefaultBeaconPort, ct);
+                        await discovery.BroadcastAsync(beacon, LanBeaconDiscovery.DefaultBeaconPort, ct);
+                    }
+                    catch { }
+                    try { await Task.Delay(2500, ct); } catch { break; }
+                }
+            });
+            while (!ct.IsCancellationRequested)
+            {
+                var item = await discovery.ReceiveOnceAsync(ct);
+                if (item is not null) onBeacon(item.Value.Beacon, item.Value.RemoteEndPoint);
+            }
+        }
+        catch { onError(); }
+    }
+
+    public static async Task<string?> HandleResponderSasAsync(
+        DeviceIdentity identity,
+        PeerSessionManager sessionMgr,
+        LanTlsSessionTransport transport,
+        ControlEnvelope commitEnv,
+        CancellationToken ct)
+    {
+        var responder = new SasPairingResponder(transport.RemoteSpkiFingerprint, identity.SpkiFingerprintBytes);
+        SasCommitPayload commit = QrPairUriCodec.FromJsonElement(commitEnv.Payload, CovalJsonContext.Default.SasCommitPayload);
+        SasReplyNoncePayload replyNonce = responder.OnInitiatorCommit(commit.CommitHex);
+        await transport.SendControlAsync(
+            sessionMgr.CreateEnvelope("sas_reply_nonce", replyNonce, CovalJsonContext.Default.SasReplyNoncePayload, MonotonicClock.NowMs(), commitEnv.Id),
+            ct);
+
+        ControlEnvelope? revealEnv = await transport.ReceiveControlAsync(ct);
+        if (revealEnv is null || revealEnv.Type != "sas_reveal") return null;
+        SasRevealPayload reveal = QrPairUriCodec.FromJsonElement(revealEnv.Payload, CovalJsonContext.Default.SasRevealPayload);
+        if (!responder.TryVerifyRevealAndDerive(reveal.NonceInitiatorHex, out string? sasCode, out _) || sasCode is null) return null;
+
+        await transport.SendControlAsync(
+            sessionMgr.CreateEnvelope("pairing_confirm", new PairingConfirmPayload(sasCode), CovalJsonContext.Default.PairingConfirmPayload, MonotonicClock.NowMs(), revealEnv.Id),
+            ct);
+        return sasCode;
+    }
+
+    public static async Task<string?> PerformInitiatorSasAsync(
+        DeviceIdentity identity,
+        PeerSessionManager sessionMgr,
+        LanTlsSessionTransport transport,
+        CancellationToken ct)
+    {
+        var initiator = new SasPairingInitiator(identity.SpkiFingerprintBytes, transport.RemoteSpkiFingerprint);
+        await transport.SendControlAsync(
+            sessionMgr.CreateEnvelope("sas_commit", new SasCommitPayload(initiator.CommitHex), CovalJsonContext.Default.SasCommitPayload, MonotonicClock.NowMs()),
+            ct);
+        ControlEnvelope? nonceEnv = await transport.ReceiveControlAsync(ct);
+        if (nonceEnv is null || nonceEnv.Type != "sas_reply_nonce") return null;
+        SasReplyNoncePayload replyNonce = QrPairUriCodec.FromJsonElement(nonceEnv.Payload, CovalJsonContext.Default.SasReplyNoncePayload);
+        SasRevealPayload reveal = initiator.OnResponderNonce(replyNonce.NonceResponderHex);
+        string sasCode = initiator.DerivedSasCode ?? "";
+        await transport.SendControlAsync(
+            sessionMgr.CreateEnvelope("sas_reveal", reveal, CovalJsonContext.Default.SasRevealPayload, MonotonicClock.NowMs(), nonceEnv.Id),
+            ct);
+        ControlEnvelope? confirmEnv = await transport.ReceiveControlAsync(ct);
+        if (confirmEnv is null || confirmEnv.Type != "pairing_confirm") return null;
+        PairingConfirmPayload confirm = QrPairUriCodec.FromJsonElement(confirmEnv.Payload, CovalJsonContext.Default.PairingConfirmPayload);
+        return string.Equals(confirm.SasCode, sasCode, StringComparison.Ordinal) ? sasCode : null;
+    }
+}

@@ -1,0 +1,169 @@
+package dev.coval.app.service
+
+import android.os.Environment
+import android.os.StatFs
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.RandomAccessFile
+import java.util.Locale
+
+internal object AndroidLocalVfsHandler {
+    const val DEFAULT_LIST_PAGE_SIZE = 1024
+    const val MAX_LIST_PAGE_SIZE = 4096
+
+    fun resolveAndroidRootFile(safePath: String): File? {
+        val extRoot = Environment.getExternalStorageDirectory()
+        val target = if (safePath == "/") extRoot else File(extRoot, safePath.trimStart('/'))
+        val canonRoot = runCatching { extRoot.canonicalPath }.getOrNull() ?: return null
+        val canonTarget = runCatching { target.canonicalPath }.getOrNull() ?: return null
+        return if (canonTarget == canonRoot || canonTarget.startsWith("$canonRoot/")) target else null
+    }
+
+    fun buildListPayload(reqPayload: JSONObject?): JSONObject {
+        val safePath = AndroidSynergyHub.normalizeSafePosixPath(reqPayload?.optString("path", "/"))
+        val cursor = (reqPayload?.optInt("cursor", 0) ?: 0).coerceAtLeast(0)
+        val rawLimit = reqPayload?.optInt("limit", DEFAULT_LIST_PAGE_SIZE) ?: DEFAULT_LIST_PAGE_SIZE
+        val limit = (if (rawLimit <= 0) DEFAULT_LIST_PAGE_SIZE else rawLimit).coerceIn(1, MAX_LIST_PAGE_SIZE)
+        val target = resolveAndroidRootFile(safePath)
+        val arr = JSONArray()
+        var ok = true
+        var errMsg: String? = null
+        var nextCursor = cursor
+        var hasMore = false
+
+        if (target == null || !target.exists() || !target.isDirectory) {
+            ok = false
+            errMsg = "目录不存在或未授予所有文件访问权限"
+        } else {
+            val children = target.listFiles()?.toList() ?: emptyList()
+            val sorted = children.sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase(Locale.ROOT) }))
+            val total = sorted.size
+            val start = cursor.coerceAtMost(total)
+            val end = (start + limit).coerceAtMost(total)
+            val prefix = safePath.trimEnd('/')
+            for (i in start until end) {
+                val f = sorted[i]
+                arr.put(JSONObject().apply {
+                    put("name", f.name)
+                    put("posixPath", if (prefix.isEmpty()) "/${f.name}" else "$prefix/${f.name}")
+                    put("isDirectory", f.isDirectory)
+                    put("sizeBytes", if (f.isFile) f.length() else 0L)
+                    put("modifiedMs", f.lastModified())
+                })
+            }
+            nextCursor = end
+            hasMore = end < total
+        }
+
+        return JSONObject().apply {
+            put("path", safePath)
+            put("ok", ok)
+            if (errMsg != null) put("error", errMsg) else put("error", JSONObject.NULL)
+            put("entries", arr)
+            put("nextCursor", nextCursor)
+            put("hasMore", hasMore)
+        }
+    }
+
+    fun buildStatPayload(reqPayload: JSONObject?): JSONObject {
+        val safePath = AndroidSynergyHub.normalizeSafePosixPath(reqPayload?.optString("path", "/"))
+        val target = resolveAndroidRootFile(safePath)
+        return JSONObject().apply {
+            put("path", safePath)
+            if (target == null) {
+                put("ok", false); put("exists", false); put("isDirectory", false)
+                put("sizeBytes", 0L); put("modifiedMs", 0L); put("error", "无效路径")
+            } else if (!target.exists()) {
+                put("ok", true); put("exists", false); put("isDirectory", false)
+                put("sizeBytes", 0L); put("modifiedMs", 0L)
+            } else {
+                put("ok", true); put("exists", true); put("isDirectory", target.isDirectory)
+                put("sizeBytes", if (target.isFile) target.length() else 0L)
+                put("modifiedMs", target.lastModified())
+                if (safePath == "/") {
+                    runCatching {
+                        val sf = StatFs(target.path)
+                        put("totalBytes", sf.totalBytes)
+                        put("freeBytes", sf.availableBytes)
+                    }
+                }
+            }
+        }
+    }
+
+    fun buildReadPayload(reqPayload: JSONObject?): JSONObject {
+        val safePath = AndroidSynergyHub.normalizeSafePosixPath(reqPayload?.optString("path", "/"))
+        val offset = reqPayload?.optLong("offset", 0L) ?: 0L
+        val length = (reqPayload?.optInt("length", AndroidSynergyHub.MAX_READ_CHUNK_BYTES)
+            ?: AndroidSynergyHub.MAX_READ_CHUNK_BYTES).coerceIn(1, AndroidSynergyHub.MAX_READ_CHUNK_BYTES)
+        val target = resolveAndroidRootFile(safePath)
+        return JSONObject().apply {
+            put("path", safePath)
+            put("offset", offset)
+            if (target == null || !target.isFile) {
+                put("ok", false); put("eof", true); put("totalSize", 0L); put("error", "文件不存在")
+            } else {
+                runCatching {
+                    RandomAccessFile(target, "r").use { raf ->
+                        val total = raf.length()
+                        if (offset < 0L || offset >= total) {
+                            put("ok", true); put("eof", true); put("totalSize", total); put("dataB64", "")
+                        } else {
+                            raf.seek(offset)
+                            val toRead = minOf(length.toLong(), total - offset).toInt()
+                            val buf = ByteArray(toRead)
+                            val read = raf.read(buf)
+                            val actual = if (read <= 0) ByteArray(0) else if (read == toRead) buf else buf.copyOf(read)
+                            put("ok", true)
+                            put("eof", offset + actual.size >= total)
+                            put("totalSize", total)
+                            put("dataB64", Base64.encodeToString(actual, Base64.NO_WRAP))
+                        }
+                    }
+                }.onFailure { ex ->
+                    put("ok", false); put("eof", true); put("totalSize", 0L); put("error", ex.message ?: "读取失败")
+                }
+            }
+        }
+    }
+
+    fun buildMutatePayload(reqPayload: JSONObject?): JSONObject {
+        val op = reqPayload?.optString("op", "").orEmpty()
+        val target = resolveAndroidRootFile(AndroidSynergyHub.normalizeSafePosixPath(reqPayload?.optString("path", "/")))
+        var ok = false
+        var errMsg: String? = null
+        if (target == null) {
+            errMsg = "无效路径"
+        } else {
+            runCatching {
+                when (op) {
+                    "mkdir" -> ok = target.mkdirs() || target.isDirectory
+                    "delete" -> ok = if (target.isDirectory) target.deleteRecursively() else target.delete()
+                    "rename" -> {
+                        val dst = resolveAndroidRootFile(AndroidSynergyHub.normalizeSafePosixPath(reqPayload?.optString("targetPath", "/")))
+                        ok = dst != null && target.renameTo(dst)
+                    }
+                    "write_chunk" -> {
+                        target.parentFile?.mkdirs()
+                        val offset = reqPayload?.optLong("offset", 0L) ?: 0L
+                        val data = reqPayload?.optString("dataB64", "").orEmpty()
+                            .let { if (it.isEmpty()) ByteArray(0) else Base64.decode(it, Base64.DEFAULT) }
+                        RandomAccessFile(target, "rw").use { raf ->
+                            if (offset == 0L) raf.setLength(0L)
+                            raf.seek(offset)
+                            raf.write(data)
+                        }
+                        ok = true
+                    }
+                    else -> errMsg = "不支持的操作"
+                }
+            }.onFailure { errMsg = it.message }
+        }
+        return JSONObject().apply {
+            put("ok", ok)
+            if (errMsg != null) put("error", errMsg) else put("error", JSONObject.NULL)
+        }
+    }
+}

@@ -19,7 +19,9 @@ internal sealed record AppSettings(
     int WindowWidth,
     int WindowHeight,
     bool IsPaneOpen,
-    string LastPageTag);
+    string LastPageTag,
+    float TintOpacity = 0.25f,
+    float LuminosityOpacity = 0.55f);
 
 internal static class AppLocalState
 {
@@ -40,9 +42,10 @@ internal static class AppLocalState
         int winX = int.MinValue, winY = int.MinValue, winW = 1060, winH = 720;
         bool paneOpen = true;
         string lastPage = "devices";
+        float tintOp = 0.25f, lumOp = 0.55f;
         if (!File.Exists(path))
         {
-            return new AppSettings(backdrop, theme, winX, winY, winW, winH, paneOpen, lastPage);
+            return new AppSettings(backdrop, theme, winX, winY, winW, winH, paneOpen, lastPage, tintOp, lumOp);
         }
 
         foreach (string line in File.ReadAllLines(path))
@@ -70,34 +73,25 @@ internal static class AppLocalState
                 case "win_h" when int.TryParse(val, out int h) && h >= 480 && h <= 2160: winH = h; break;
                 case "pane_open" when bool.TryParse(val, out bool po): paneOpen = po; break;
                 case "last_page" when val is "devices" or "features" or "settings": lastPage = val; break;
+                case "tint_opacity" when float.TryParse(val, System.Globalization.CultureInfo.InvariantCulture, out float t): tintOp = Math.Clamp(t, 0f, 1f); break;
+                case "luminosity_opacity" when float.TryParse(val, System.Globalization.CultureInfo.InvariantCulture, out float l): lumOp = Math.Clamp(l, 0f, 1f); break;
             }
         }
-        return new AppSettings(backdrop, theme, winX, winY, winW, winH, paneOpen, lastPage);
+        return new AppSettings(backdrop, theme, winX, winY, winW, winH, paneOpen, lastPage, tintOp, lumOp);
     }
 
     public static void SaveSettings(AppSettings s)
     {
         string path = Path.Combine(GetDataDir(), "settings.txt");
-        string themeStr = s.ThemeMode switch
-        {
-            ElementTheme.Light => "light",
-            ElementTheme.Dark => "dark",
-            _ => "default"
-        };
+        string themeStr = s.ThemeMode switch { ElementTheme.Light => "light", ElementTheme.Dark => "dark", _ => "default" };
         List<string> lines =
         [
-            $"backdrop={s.BackdropMode}",
-            $"theme={themeStr}",
-            $"win_w={s.WindowWidth}",
-            $"win_h={s.WindowHeight}",
-            $"pane_open={s.IsPaneOpen}",
-            $"last_page={s.LastPageTag}"
+            $"backdrop={s.BackdropMode}", $"theme={themeStr}", $"win_w={s.WindowWidth}", $"win_h={s.WindowHeight}",
+            $"pane_open={s.IsPaneOpen}", $"last_page={s.LastPageTag}",
+            $"tint_opacity={s.TintOpacity.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)}",
+            $"luminosity_opacity={s.LuminosityOpacity.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)}"
         ];
-        if (s.WindowX > -10000 && s.WindowY > -10000)
-        {
-            lines.Add($"win_x={s.WindowX}");
-            lines.Add($"win_y={s.WindowY}");
-        }
+        if (s.WindowX > -10000 && s.WindowY > -10000) { lines.Add($"win_x={s.WindowX}"); lines.Add($"win_y={s.WindowY}"); }
         File.WriteAllLines(path, lines);
     }
 
@@ -221,15 +215,32 @@ internal static class AppLocalState
             Spacing = 16,
             ChildrenTransitions = [new EntranceThemeTransition { FromVerticalOffset = 18 }]
         };
-        panel.Children.Add(new TextBlock { Text = title, FontSize = 26, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        panel.Children.Add(new TextBlock
+        {
+            Text = title,
+            FontSize = 26,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap
+        });
         return panel;
     }
 
     public static Border CreateFluentCard(string title, string subtitle)
     {
         var stack = new StackPanel { Spacing = 6 };
-        stack.Children.Add(new TextBlock { Text = title, FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        stack.Children.Add(new TextBlock { Text = subtitle, TextWrapping = TextWrapping.Wrap, Opacity = 0.8 });
+        stack.Children.Add(new TextBlock
+        {
+            Text = title,
+            FontSize = 15,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap
+        });
+        stack.Children.Add(new TextBlock
+        {
+            Text = subtitle,
+            TextWrapping = TextWrapping.Wrap,
+            Opacity = 0.8
+        });
         return WrapFluentCard(stack);
     }
 
@@ -257,13 +268,26 @@ internal static class AppLocalState
     public static Border CreateMetricTile(string label, string value)
     {
         var stack = new StackPanel { Spacing = 4 };
-        stack.Children.Add(new TextBlock { Text = label, FontSize = 12, Opacity = 0.7 });
-        stack.Children.Add(new TextBlock { Text = value, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+        stack.Children.Add(new TextBlock
+        {
+            Text = label,
+            FontSize = 12,
+            Opacity = 0.7,
+            TextWrapping = TextWrapping.Wrap
+        });
+        stack.Children.Add(new TextBlock
+        {
+            Text = value,
+            FontSize = 14,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap
+        });
         return new Border
         {
             CornerRadius = new CornerRadius(8),
             BorderThickness = new Thickness(1),
             Padding = new Thickness(12, 10, 12, 10),
+            MinWidth = 116,
             Background = new SolidColorBrush(Windows.UI.Color.FromArgb(16, 128, 128, 128)),
             BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(28, 128, 128, 128)),
             Child = stack
@@ -280,47 +304,77 @@ internal static class AppLocalState
         BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(36, 128, 128, 128))
     };
 
-    public static Border BuildPairedDeviceCard(TrustedPeerRecord peer, bool isConnected, Action onRemove)
+    public static Border BuildPairedDeviceCard(TrustedPeerRecord peer, string peerPlatform, bool isConnected, string? mountPoint, Action? onOpenDrive, Action onConnect, Action onDisconnect, Action onRemove)
     {
         var cardStack = new StackPanel { Spacing = 14 };
-        var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14, VerticalAlignment = VerticalAlignment.Center };
+        var header = new Grid { ColumnSpacing = 14 };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
         var iconBadge = new Border
         {
-            Width = 44,
-            Height = 44,
-            CornerRadius = new CornerRadius(10),
-            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(24, 128, 128, 128)),
-            Child = new SymbolIcon(Symbol.CellPhone)
+            Width = 48,
+            Height = 48,
+            CornerRadius = new CornerRadius(12),
+            VerticalAlignment = VerticalAlignment.Center,
+            Background = new SolidColorBrush(isConnected
+                ? Windows.UI.Color.FromArgb(36, 0, 148, 224)
+                : Windows.UI.Color.FromArgb(24, 128, 128, 128)),
+            Child = UiLayoutHelpers.CreateDeviceGlyphIcon(peerPlatform)
         };
+        Grid.SetColumn(iconBadge, 0);
         header.Children.Add(iconBadge);
 
-        var titleStack = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-        titleStack.Children.Add(new TextBlock { Text = peer.DisplayName, FontSize = 18, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        var titleStack = new StackPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        titleStack.Children.Add(new TextBlock
+        {
+            Text = peer.DisplayName,
+            FontSize = 18,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxLines = 2
+        });
+        string statusText = isConnected
+            ? (mountPoint is not null ? $"● 已连接 · Wi-Fi · {mountPoint}\\" : "● 已连接 · Wi-Fi")
+            : "● 已配对";
         titleStack.Children.Add(new Border
         {
             CornerRadius = new CornerRadius(10),
             Padding = new Thickness(10, 3, 10, 3),
             HorizontalAlignment = HorizontalAlignment.Left,
             Background = new SolidColorBrush(isConnected
-                ? Windows.UI.Color.FromArgb(45, 34, 197, 94)
-                : Windows.UI.Color.FromArgb(40, 148, 163, 184)),
-            Child = new TextBlock { Text = isConnected ? "● 已连接" : "● 已断开", FontSize = 12 }
+                ? Windows.UI.Color.FromArgb(42, 34, 197, 94)
+                : Windows.UI.Color.FromArgb(32, 148, 163, 184)),
+            Child = new TextBlock { Text = statusText, FontSize = 12, TextWrapping = TextWrapping.NoWrap }
         });
+        Grid.SetColumn(titleStack, 1);
         header.Children.Add(titleStack);
         cardStack.Children.Add(header);
 
-        var metricsGrid = new Grid { ColumnSpacing = 10 };
-        for (int i = 0; i < 3; i++) metricsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        Border m1 = CreateMetricTile("连接方式", "Wi-Fi 直连");
-        Border m2 = CreateMetricTile("安全通道", "端到端加密");
-        Border m3 = CreateMetricTile("连接状态", isConnected ? "实时在线" : "未连接");
-        Grid.SetColumn(m1, 0); Grid.SetColumn(m2, 1); Grid.SetColumn(m3, 2);
-        metricsGrid.Children.Add(m1); metricsGrid.Children.Add(m2); metricsGrid.Children.Add(m3);
-        cardStack.Children.Add(metricsGrid);
-
+        var actions = new List<UIElement>();
+        if (isConnected)
+        {
+            if (mountPoint is not null && onOpenDrive is not null)
+            {
+                Button openBtn = CreatePrimaryButton($"打开文件 ({mountPoint}\\)");
+                openBtn.Click += (_, _) => onOpenDrive();
+                actions.Add(openBtn);
+            }
+            var disconnectBtn = new Button { Content = "断开连接" };
+            disconnectBtn.Click += (_, _) => onDisconnect();
+            actions.Add(disconnectBtn);
+        }
+        else
+        {
+            Button connectBtn = CreatePrimaryButton("连接");
+            connectBtn.Click += (_, _) => onConnect();
+            actions.Add(connectBtn);
+        }
         var removeBtn = new Button { Content = "取消配对" };
         removeBtn.Click += (_, _) => onRemove();
-        cardStack.Children.Add(removeBtn);
+        actions.Add(removeBtn);
+        cardStack.Children.Add(UiLayoutHelpers.CreateFlowGroup(actions, maxPerRow: 3));
 
         return WrapFluentCard(cardStack);
     }
@@ -335,8 +389,8 @@ internal static class AppLocalState
             return stack;
         }
         var grid = new Grid { ColumnSpacing = 16, RowSpacing = 16 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.65, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 250 });
         Grid.SetColumn((FrameworkElement)primary, 0);
         Grid.SetColumn((FrameworkElement)secondary, 1);
         grid.Children.Add(primary);
@@ -346,33 +400,38 @@ internal static class AppLocalState
 
     public static ScrollViewer BuildSettingsView(
         string backdropMode,
+        float tintOpacity,
+        float luminosityOpacity,
         ElementTheme themeMode,
         Action<string> onSelectBackdrop,
+        Action<float, float> onBackdropOpacityChanged,
         Action<ElementTheme> onSelectTheme)
     {
         StackPanel root = CreatePageContainer("设置");
+        root.Children.Add(UiLayoutHelpers.BuildAutoStartCard());
         var backdropPanel = new StackPanel { Spacing = 12 };
-        backdropPanel.Children.Add(new TextBlock { Text = "窗口背景材质", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        var backdropRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        backdropPanel.Children.Add(new TextBlock { Text = "窗口背景材质", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+        var backdropButtons = new List<UIElement>();
         foreach ((string key, string label) in new[] { ("mica", "云母"), ("mica_alt", "云母增强"), ("acrylic", "亚克力") })
         {
             Button btn = backdropMode == key ? CreatePrimaryButton(label) : new Button { Content = label };
             btn.Click += (_, _) => onSelectBackdrop(key);
-            backdropRow.Children.Add(btn);
+            backdropButtons.Add(btn);
         }
-        backdropPanel.Children.Add(backdropRow);
+        backdropPanel.Children.Add(UiLayoutHelpers.CreateFlowGroup(backdropButtons, maxPerRow: 3));
+        backdropPanel.Children.Add(UiLayoutHelpers.BuildBackdropOpacityControls(tintOpacity, luminosityOpacity, onBackdropOpacityChanged));
         root.Children.Add(WrapFluentCard(backdropPanel));
 
         var themePanel = new StackPanel { Spacing = 12 };
-        themePanel.Children.Add(new TextBlock { Text = "应用外观", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        var themeRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        themePanel.Children.Add(new TextBlock { Text = "应用外观", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+        var themeButtons = new List<UIElement>();
         foreach ((ElementTheme theme, string label) in new[] { (ElementTheme.Default, "跟随系统"), (ElementTheme.Light, "浅色"), (ElementTheme.Dark, "深色") })
         {
             Button btn = themeMode == theme ? CreatePrimaryButton(label) : new Button { Content = label };
             btn.Click += (_, _) => onSelectTheme(theme);
-            themeRow.Children.Add(btn);
+            themeButtons.Add(btn);
         }
-        themePanel.Children.Add(themeRow);
+        themePanel.Children.Add(UiLayoutHelpers.CreateFlowGroup(themeButtons, maxPerRow: 3));
         root.Children.Add(WrapFluentCard(themePanel));
         root.Children.Add(EdgeSettingsStore.BuildEdgeSettingsCard());
         return new ScrollViewer { Content = root };

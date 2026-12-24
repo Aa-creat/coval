@@ -6,6 +6,10 @@ internal static unsafe partial class CldApiNative
 {
     public const int CF_CONNECT_FLAG_NONE = 0;
     public const int CF_CONNECT_FLAG_REQUIRE_PROCESS_INFO = 0x02;
+    public const ushort CF_HYDRATION_POLICY_PARTIAL = 0x0001;
+    public const ushort CF_HYDRATION_POLICY_FULL = 0x0002;
+    public const ushort CF_HYDRATION_POLICY_MODIFIER_STREAMING_ALLOWED = 0x0004;
+    public const ushort CF_POPULATION_POLICY_FULL = 0x0002;
     public const int CF_REGISTER_FLAG_UPDATE = 0x01;
     public const int CF_REGISTER_FLAG_DISABLE_ON_DEMAND_POPULATION_ON_ROOT = 0x02;
     public const int CF_PLACEHOLDER_CREATE_FLAG_NONE = 0;
@@ -232,4 +236,19 @@ internal static unsafe partial class CldApiNative
 
     [LibraryImport("advapi32.dll")]
     public static partial int RegCloseKey(IntPtr hKey);
+
+    [LibraryImport("advapi32.dll", EntryPoint = "RegDeleteTreeW", StringMarshalling = StringMarshalling.Utf16)]
+    public static partial int RegDeleteTree(IntPtr hKey, string? lpSubKey);
+
+    [LibraryImport("advapi32.dll", EntryPoint = "RegOpenKeyExW", StringMarshalling = StringMarshalling.Utf16)]
+    public static partial int RegOpenKeyEx(IntPtr hKey, string lpSubKey, uint ulOptions, uint samDesired, out IntPtr phkResult);
+
+    [LibraryImport("advapi32.dll", EntryPoint = "RegDeleteValueW", StringMarshalling = StringMarshalling.Utf16)]
+    public static partial int RegDeleteValue(IntPtr hKey, string lpValueName);
+
+    public const uint SHCNE_ASSOCCHANGED = 0x08000000;
+    public const uint SHCNF_IDLIST = 0x0000;
+
+    [LibraryImport("shell32.dll")]
+    public static partial void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
 }

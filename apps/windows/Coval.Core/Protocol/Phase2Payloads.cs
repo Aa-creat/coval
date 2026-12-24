@@ -8,10 +8,32 @@ public sealed record ClipboardPushPayload(
     [property: JsonPropertyName("text")] string Text,
     [property: JsonPropertyName("sha256")] string Sha256,
     [property: JsonPropertyName("sourceDeviceName")] string SourceDeviceName,
-    [property: JsonPropertyName("isSensitive")] bool IsSensitive);
+    [property: JsonPropertyName("isSensitive")] bool IsSensitive,
+    [property: JsonPropertyName("imageB64")] string? ImageB64 = null,
+    [property: JsonPropertyName("mimeType")] string? MimeType = null,
+    [property: JsonPropertyName("historySync")] bool HistorySync = false,
+    [property: JsonPropertyName("blobPath")] string? BlobPath = null,
+    [property: JsonPropertyName("blobSize")] long BlobSize = 0);
+
+public sealed record NotificationEventPayload(
+    [property: JsonPropertyName("key")] string Key,
+    [property: JsonPropertyName("action")] string Action,
+    [property: JsonPropertyName("packageName")] string PackageName,
+    [property: JsonPropertyName("appName")] string AppName,
+    [property: JsonPropertyName("title")] string Title,
+    [property: JsonPropertyName("text")] string Text,
+    [property: JsonPropertyName("postTimeMs")] long PostTimeMs,
+    [property: JsonPropertyName("canReply")] bool CanReply);
+
+public sealed record NotificationActionPayload(
+    [property: JsonPropertyName("key")] string Key,
+    [property: JsonPropertyName("action")] string Action,
+    [property: JsonPropertyName("replyText")] string? ReplyText = null);
 
 public sealed record VfsListRequestPayload(
-    [property: JsonPropertyName("path")] string Path);
+    [property: JsonPropertyName("path")] string Path,
+    [property: JsonPropertyName("cursor")] int Cursor = 0,
+    [property: JsonPropertyName("limit")] int Limit = 1024);
 
 public sealed record VfsEntryDto(
     [property: JsonPropertyName("name")] string Name,
@@ -24,7 +46,23 @@ public sealed record VfsListResultPayload(
     [property: JsonPropertyName("path")] string Path,
     [property: JsonPropertyName("ok")] bool Ok,
     [property: JsonPropertyName("error")] string? Error,
-    [property: JsonPropertyName("entries")] IReadOnlyList<VfsEntryDto> Entries);
+    [property: JsonPropertyName("entries")] IReadOnlyList<VfsEntryDto> Entries,
+    [property: JsonPropertyName("nextCursor")] int NextCursor = 0,
+    [property: JsonPropertyName("hasMore")] bool HasMore = false);
+
+public sealed record VfsStatRequestPayload(
+    [property: JsonPropertyName("path")] string Path);
+
+public sealed record VfsStatResultPayload(
+    [property: JsonPropertyName("path")] string Path,
+    [property: JsonPropertyName("ok")] bool Ok,
+    [property: JsonPropertyName("exists")] bool Exists,
+    [property: JsonPropertyName("isDirectory")] bool IsDirectory,
+    [property: JsonPropertyName("sizeBytes")] long SizeBytes,
+    [property: JsonPropertyName("modifiedMs")] long ModifiedMs,
+    [property: JsonPropertyName("error")] string? Error = null,
+    [property: JsonPropertyName("totalBytes")] long TotalBytes = 0,
+    [property: JsonPropertyName("freeBytes")] long FreeBytes = 0);
 
 public sealed record VfsReadRequestPayload(
     [property: JsonPropertyName("path")] string Path,
@@ -56,10 +94,14 @@ public sealed record VfsMutateResultPayload(
 [JsonSerializable(typeof(VfsListRequestPayload))]
 [JsonSerializable(typeof(VfsEntryDto))]
 [JsonSerializable(typeof(VfsListResultPayload))]
+[JsonSerializable(typeof(VfsStatRequestPayload))]
+[JsonSerializable(typeof(VfsStatResultPayload))]
 [JsonSerializable(typeof(VfsReadRequestPayload))]
 [JsonSerializable(typeof(VfsReadResultPayload))]
 [JsonSerializable(typeof(VfsMutateRequestPayload))]
 [JsonSerializable(typeof(VfsMutateResultPayload))]
+[JsonSerializable(typeof(NotificationEventPayload))]
+[JsonSerializable(typeof(NotificationActionPayload))]
 public sealed partial class Phase2JsonContext : JsonSerializerContext;
 
 public static class ClipboardGuard

@@ -20,8 +20,12 @@ public sealed class MainHubWindow : Window
     private readonly PeerSessionManager _sessionMgr;
     private readonly Phase2SynergyHub _synergyHub;
     private readonly LanHubEngine _lanEngine;
+    private readonly WindowsTrayHost _trayHost;
+    private readonly TunableBackdropHost _backdropHost;
 
     private string _backdropMode;
+    private float _tintOpacity;
+    private float _luminosityOpacity;
     private ElementTheme _themeMode;
     private string _currentPageTag;
     private bool _isInitialized;
@@ -33,12 +37,16 @@ public sealed class MainHubWindow : Window
         Title = "Coval";
         AppSettings saved = AppLocalState.LoadSettings();
         _backdropMode = saved.BackdropMode;
+        _tintOpacity = saved.TintOpacity;
+        _luminosityOpacity = saved.LuminosityOpacity;
         _themeMode = saved.ThemeMode;
         _currentPageTag = saved.LastPageTag;
+        _backdropHost = new TunableBackdropHost(this);
         ApplyBackdrop(_backdropMode);
 
-        AppWindow.Resize(new SizeInt32(Math.Max(680, saved.WindowWidth), Math.Max(520, saved.WindowHeight)));
-        _isNarrowLayout = Math.Max(680, saved.WindowWidth) < 920;
+        int initW = Math.Max(680, saved.WindowWidth);
+        AppWindow.Resize(new SizeInt32(initW, Math.Max(520, saved.WindowHeight)));
+        _isNarrowLayout = (initW - (saved.IsPaneOpen ? 220 : 52)) < 820;
         if (saved.WindowX > -10000 && saved.WindowY > -10000)
         {
             AppWindow.Move(new PointInt32(saved.WindowX, saved.WindowY));
@@ -52,14 +60,24 @@ public sealed class MainHubWindow : Window
 
         _identity = AppLocalState.LoadOrCreatePersistentIdentity();
         AppLocalState.LoadTrustStore(_trustStore);
-        _sessionMgr = new PeerSessionManager(_identity, _trustStore, Environment.MachineName, powerScore: 100);
-        _synergyHub = new Phase2SynergyHub();
+        _sessionMgr = new PeerSessionManager(_identity, _trustStore, Environment.MachineName, powerScore: 100, platform: UiLayoutHelpers.DetectLocalPlatform());
+        _synergyHub = new Phase2SynergyHub(_identity, _trustStore);
         _synergyHub.AttachUiDispatcher(DispatcherQueue);
         _synergyHub.StateChanged += () => DispatcherQueue.TryEnqueue(() => { if (_currentPageTag == "features") RenderFeaturesView(); });
         _lanEngine = new LanHubEngine(_identity, _trustStore, _sessionMgr, _synergyHub);
         _lanEngine.StateChanged += () => DispatcherQueue.TryEnqueue(RenderCurrentPage);
         _lanEngine.SasVerificationRequested += (peerId, peerName, sasCode) =>
             DispatcherQueue.TryEnqueue(() => ShowSasVerificationDialogAsync(peerId, peerName, sasCode));
+        _trayHost = new WindowsTrayHost(
+            onShow: () => DispatcherQueue.TryEnqueue(() => { AppWindow.Show(); Activate(); }),
+            onExit: () => DispatcherQueue.TryEnqueue(() =>
+            {
+                PersistCurrentSettings();
+                _trayHost.Dispose();
+                _lanEngine.Dispose();
+                _synergyHub.Dispose();
+                Environment.Exit(0);
+            }));
 
         _navView = new NavigationView
         {
@@ -88,8 +106,8 @@ public sealed class MainHubWindow : Window
             _ => devicesItem
         };
         _navView.SelectionChanged += OnNavSelectionChanged;
-        _navView.PaneOpened += (_, _) => PersistCurrentSettings();
-        _navView.PaneClosed += (_, _) => PersistCurrentSettings();
+        _navView.PaneOpened += (_, _) => { UpdateResponsiveLayout(); PersistCurrentSettings(); };
+        _navView.PaneClosed += (_, _) => { UpdateResponsiveLayout(); PersistCurrentSettings(); };
         Content = _navView;
         ApplyTheme(_themeMode);
 
@@ -103,12 +121,7 @@ public sealed class MainHubWindow : Window
                     AppWindow.Resize(new SizeInt32(Math.Max(680, sz.Width), Math.Max(520, sz.Height)));
                     return;
                 }
-                bool narrowNow = sz.Width < 920;
-                if (narrowNow != _isNarrowLayout)
-                {
-                    _isNarrowLayout = narrowNow;
-                    if (_currentPageTag == "devices") DispatcherQueue.TryEnqueue(RenderDevicesView);
-                }
+                UpdateResponsiveLayout();
             }
             if (args.DidPositionChange || args.DidSizeChange) PersistCurrentSettings();
         };
@@ -122,6 +135,18 @@ public sealed class MainHubWindow : Window
         _lanEngine.Start();
         RenderCurrentPage();
         _isInitialized = true;
+    }
+
+    private void UpdateResponsiveLayout()
+    {
+        if (!_isInitialized) return;
+        int paneWidth = _navView.IsPaneOpen && _navView.DisplayMode == NavigationViewDisplayMode.Expanded ? 220 : 52;
+        bool narrowNow = (AppWindow.Size.Width - paneWidth) < 820;
+        if (narrowNow != _isNarrowLayout)
+        {
+            _isNarrowLayout = narrowNow;
+            if (_currentPageTag == "devices") DispatcherQueue.TryEnqueue(RenderDevicesView);
+        }
     }
 
     private void PersistCurrentSettings()
@@ -140,21 +165,22 @@ public sealed class MainHubWindow : Window
                 size.Width,
                 size.Height,
                 _navView.IsPaneOpen,
-                _currentPageTag));
+                _currentPageTag,
+                _tintOpacity,
+                _luminosityOpacity));
         }
         catch { }
     }
 
-    private void ApplyBackdrop(string mode) => SystemBackdrop = mode switch
+    private void ApplyBackdrop(string mode)
     {
-        "mica_alt" => new MicaBackdrop { Kind = MicaKind.BaseAlt },
-        "acrylic" => new DesktopAcrylicBackdrop(),
-        _ => new MicaBackdrop { Kind = MicaKind.Base }
-    };
+        try { _backdropHost.Apply(mode, _tintOpacity, _luminosityOpacity, _themeMode); } catch { }
+    }
 
     private void ApplyTheme(ElementTheme theme)
     {
         if (_navView is not null) _navView.RequestedTheme = theme;
+        ApplyBackdrop(_backdropMode);
         AppWindow.TitleBar.ButtonForegroundColor = theme switch
         {
             ElementTheme.Light => Microsoft.UI.Colors.Black,
@@ -224,12 +250,22 @@ public sealed class MainHubWindow : Window
             foreach (TrustedPeerRecord peer in trusted)
             {
                 bool isConnected = _lanEngine.IsPeerConnected(peer.DeviceId);
-                leftCol.Children.Add(AppLocalState.BuildPairedDeviceCard(peer, isConnected, () =>
-                {
-                    _trustStore.Unpair(peer.DeviceId);
-                    AppLocalState.SaveTrustStore(_trustStore);
-                    _lanEngine.OnPeerRevoked(peer.DeviceId, peer.DisplayName);
-                }));
+                string? drive = _synergyHub.GetMountPoint(peer.DeviceId);
+                string platform = _synergyHub.GetPeerPlatform(peer.DeviceId);
+                leftCol.Children.Add(AppLocalState.BuildPairedDeviceCard(
+                    peer,
+                    platform,
+                    isConnected,
+                    drive,
+                    drive is not null ? () => { try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"{drive}\\") { UseShellExecute = true }); } catch { } } : null,
+                    () => _ = _lanEngine.ConnectTrustedPeerAsync(peer.DeviceId, peer.DisplayName),
+                    () => _ = _lanEngine.DisconnectPeerAsync(peer.DeviceId, peer.DisplayName),
+                    () =>
+                    {
+                        _trustStore.Unpair(peer.DeviceId);
+                        AppLocalState.SaveTrustStore(_trustStore);
+                        _lanEngine.OnPeerRevoked(peer.DeviceId, peer.DisplayName);
+                    }));
             }
         }
         else
@@ -239,17 +275,14 @@ public sealed class MainHubWindow : Window
 
         var rightCol = new StackPanel { Spacing = 16 };
         var hostPanel = new StackPanel { Spacing = 10 };
-        hostPanel.Children.Add(new TextBlock { Text = "本机状态", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        hostPanel.Children.Add(new TextBlock { Text = Environment.MachineName, FontSize = 15, Opacity = 0.9 });
-        hostPanel.Children.Add(new TextBlock { Text = _lanEngine.StatusBanner, TextWrapping = TextWrapping.Wrap, Opacity = 0.75 });
-        var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        hostPanel.Children.Add(new TextBlock { Text = "本机状态", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+        hostPanel.Children.Add(new TextBlock { Text = Environment.MachineName, FontSize = 15, Opacity = 0.9, TextWrapping = TextWrapping.Wrap });
+        hostPanel.Children.Add(new TextBlock { Text = $"本机地址：{_lanEngine.LocalLanIp}", TextWrapping = TextWrapping.Wrap, Opacity = 0.78 });
         var addDeviceBtn = AppLocalState.CreatePrimaryButton("添加设备");
         addDeviceBtn.Click += (_, _) => ShowAddDeviceDialogAsync();
         var refreshBtn = new Button { Content = "刷新地址", CornerRadius = new CornerRadius(6) };
         refreshBtn.Click += (_, _) => _lanEngine.RefreshLocalAddress();
-        btnRow.Children.Add(addDeviceBtn);
-        btnRow.Children.Add(refreshBtn);
-        hostPanel.Children.Add(btnRow);
+        hostPanel.Children.Add(UiLayoutHelpers.CreateFlowGroup([addDeviceBtn, refreshBtn], maxPerRow: 2));
         rightCol.Children.Add(AppLocalState.WrapFluentCard(hostPanel));
 
         root.Children.Add(AppLocalState.BuildResponsiveTwoColumn(leftCol, rightCol, _isNarrowLayout));
@@ -286,12 +319,20 @@ public sealed class MainHubWindow : Window
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 var info = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-                info.Children.Add(new TextBlock { Text = peer.DeviceName, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+                info.Children.Add(new TextBlock
+                {
+                    Text = peer.DeviceName,
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                    TextWrapping = TextWrapping.Wrap,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    MaxLines = 2
+                });
                 info.Children.Add(new TextBlock
                 {
                     Text = peer.Platform == "windows" ? $"Windows 电脑 · {peer.IpAddress}" : $"Android 设备 · {peer.IpAddress}",
                     FontSize = 12,
-                    Opacity = 0.7
+                    Opacity = 0.7,
+                    TextWrapping = TextWrapping.Wrap
                 });
                 var pairBtn = AppLocalState.CreatePrimaryButton("配对");
                 pairBtn.Click += (_, _) =>
@@ -366,8 +407,11 @@ public sealed class MainHubWindow : Window
     {
         _contentFrame.Content = AppLocalState.BuildSettingsView(
             _backdropMode,
+            _tintOpacity,
+            _luminosityOpacity,
             _themeMode,
             key => { _backdropMode = key; ApplyBackdrop(key); PersistCurrentSettings(); RenderSettingsView(); },
+            (t, l) => { _tintOpacity = t; _luminosityOpacity = l; ApplyBackdrop(_backdropMode); PersistCurrentSettings(); },
             theme => { _themeMode = theme; ApplyTheme(theme); PersistCurrentSettings(); RenderSettingsView(); });
     }
 }

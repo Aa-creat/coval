@@ -29,6 +29,7 @@ public sealed class PeerSessionManager
 
     public string BootId { get; } = Guid.NewGuid().ToString("N");
     public string DeviceName { get; }
+    public string Platform { get; }
     public int PowerScore { get; }
 
     public PeerSessionManager(
@@ -36,11 +37,13 @@ public sealed class PeerSessionManager
         TrustStore trustStore,
         string deviceName,
         int powerScore = 100,
-        BlackBoxLogger? logger = null)
+        BlackBoxLogger? logger = null,
+        string platform = "windows")
     {
         _identity = identity;
         _trustStore = trustStore;
         DeviceName = deviceName;
+        Platform = string.IsNullOrWhiteSpace(platform) ? "windows" : platform;
         PowerScore = powerScore;
         _logger = logger;
     }
@@ -49,7 +52,7 @@ public sealed class PeerSessionManager
         new(
             DeviceId: _identity.DeviceId,
             DeviceName: DeviceName,
-            Platform: "windows",
+            Platform: Platform,
             ProtocolVersion: CurrentProtocolVersion,
             ActiveTier: 1,
             PowerScore: PowerScore,

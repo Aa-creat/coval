@@ -7,7 +7,10 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,8 +24,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.ui.res.painterResource
+import dev.coval.app.R
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
@@ -37,110 +41,144 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.coval.app.security.TrustedPeer
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DevicesTab(
     trustedPeers: List<TrustedPeer>,
     connectedIds: Set<String>,
     onConnectTrustedPeer: (TrustedPeer) -> Unit,
+    onDisconnectTrustedPeer: (TrustedPeer) -> Unit,
     onRemoveTrustedPeer: (TrustedPeer) -> Unit,
     onOpenAddDevice: () -> Unit,
     isExpandedScreen: Boolean = false
 ) {
-    if (isExpandedScreen) {
-        Row(
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val availableWidth = maxWidth
+        val useTwoPane = isExpandedScreen && availableWidth >= 760.dp
+        val peerColumns = if (availableWidth >= 1060.dp) 2 else 1
+
+        if (useTwoPane) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp, vertical = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(
+                    modifier = Modifier.weight(if (peerColumns == 2) 1.6f else 1.35f),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    if (trustedPeers.isNotEmpty()) {
+                        Text(
+                            text = "已配对设备",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 4.dp)
+                        )
+                        if (peerColumns == 2) {
+                            trustedPeers.chunked(2).forEach { rowPeers ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                ) {
+                                    rowPeers.forEach { peer ->
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            PairedDeviceHeroCard(
+                                                peer = peer,
+                                                isConnected = connectedIds.contains(peer.deviceId),
+                                                onConnect = { onConnectTrustedPeer(peer) },
+                                                onDisconnect = { onDisconnectTrustedPeer(peer) },
+                                                onRemove = { onRemoveTrustedPeer(peer) }
+                                            )
+                                        }
+                                    }
+                                    if (rowPeers.size == 1) Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        } else {
+                            trustedPeers.forEach { peer ->
+                                PairedDeviceHeroCard(
+                                    peer = peer,
+                                    isConnected = connectedIds.contains(peer.deviceId),
+                                    onConnect = { onConnectTrustedPeer(peer) },
+                                    onDisconnect = { onDisconnectTrustedPeer(peer) },
+                                    onRemove = { onRemoveTrustedPeer(peer) }
+                                )
+                            }
+                        }
+                    } else {
+                        EmptyDevicesCard(onOpenAddDevice = onOpenAddDevice)
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Text(
+                        text = "本机状态",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 4.dp)
+                    )
+                    LocalHostStatusCard(
+                        connectedCount = connectedIds.size,
+                        trustedCount = trustedPeers.size,
+                        onOpenAddDevice = onOpenAddDevice
+                    )
+                }
+            }
+            return@BoxWithConstraints
+        }
+
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 28.dp, vertical = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(24.dp),
-            verticalAlignment = Alignment.Top
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Column(
-                modifier = Modifier.weight(1.6f),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                if (trustedPeers.isNotEmpty()) {
-                    Text(
-                        text = "已配对设备",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 4.dp)
-                    )
-                    trustedPeers.chunked(2).forEach { rowPeers ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp)
-                        ) {
-                            rowPeers.forEach { peer ->
-                                Box(modifier = Modifier.weight(1f)) {
-                                    PairedDeviceHeroCard(
-                                        peer = peer,
-                                        isConnected = connectedIds.contains(peer.deviceId),
-                                        onConnect = { onConnectTrustedPeer(peer) },
-                                        onRemove = { onRemoveTrustedPeer(peer) }
-                                    )
-                                }
-                            }
-                            if (rowPeers.size == 1) {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
-                        }
-                    }
-                } else {
-                    EmptyDevicesCard(onOpenAddDevice = onOpenAddDevice)
-                }
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
+            if (trustedPeers.isNotEmpty()) {
                 Text(
-                    text = "本机状态",
+                    text = "已配对设备",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(start = 4.dp)
                 )
+                trustedPeers.forEach { peer ->
+                    PairedDeviceHeroCard(
+                        peer = peer,
+                        isConnected = connectedIds.contains(peer.deviceId),
+                        onConnect = { onConnectTrustedPeer(peer) },
+                        onDisconnect = { onDisconnectTrustedPeer(peer) },
+                        onRemove = { onRemoveTrustedPeer(peer) }
+                    )
+                }
+            } else {
+                EmptyDevicesCard(onOpenAddDevice = onOpenAddDevice)
+            }
+
+            if (isExpandedScreen) {
                 LocalHostStatusCard(
                     connectedCount = connectedIds.size,
                     trustedCount = trustedPeers.size,
                     onOpenAddDevice = onOpenAddDevice
                 )
             }
-        }
-        return
-    }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        if (trustedPeers.isNotEmpty()) {
-            Text(
-                text = "已配对设备",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 4.dp)
-            )
-            trustedPeers.forEach { peer ->
-                val isConnected = connectedIds.contains(peer.deviceId)
-                PairedDeviceHeroCard(
-                    peer = peer,
-                    isConnected = isConnected,
-                    onConnect = { onConnectTrustedPeer(peer) },
-                    onRemove = { onRemoveTrustedPeer(peer) }
-                )
-            }
-        } else {
-            EmptyDevicesCard(onOpenAddDevice = onOpenAddDevice)
+            Spacer(modifier = Modifier.height(72.dp))
         }
-
-        Spacer(modifier = Modifier.height(72.dp))
     }
 }
 
@@ -181,14 +219,21 @@ private fun LocalHostStatusCard(
                         modifier = Modifier.size(28.dp)
                     )
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     Text(
                         text = dev.coval.app.security.AndroidDeviceInfo.getDeviceName(),
-                        style = MaterialTheme.typography.titleLarge
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = if (connectedCount > 0) "● 已连接 $connectedCount 台设备" else "已就绪 · 已配对 $trustedCount 台",
                         style = MaterialTheme.typography.labelMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         color = if (connectedCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -249,11 +294,13 @@ private fun EmptyDevicesCard(onOpenAddDevice: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PairedDeviceHeroCard(
     peer: TrustedPeer,
     isConnected: Boolean,
     onConnect: () -> Unit,
+    onDisconnect: () -> Unit,
     onRemove: () -> Unit
 ) {
     val cardContainerColor by animateColorAsState(
@@ -274,96 +321,123 @@ private fun PairedDeviceHeroCard(
             containerColor = cardContainerColor
         )
     ) {
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(18.dp)
         ) {
-            Row(
+            val compactCard = maxWidth < 250.dp
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(width = 72.dp, height = 56.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(
-                            if (isConnected) {
-                                MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
-                            } else {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            }
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (peer.platform == "windows") Icons.Rounded.Computer else Icons.Rounded.Devices,
-                        contentDescription = null,
-                        modifier = Modifier.size(32.dp),
-                        tint = if (isConnected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSecondaryContainer
-                        }
-                    )
-                }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = peer.deviceName,
-                        style = MaterialTheme.typography.titleLarge,
-                        color = if (isConnected) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        }
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isConnected) {
-                            MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        }
+                val iconBox: @Composable () -> Unit = {
+                    Box(
+                        modifier = Modifier
+                            .size(width = if (compactCard) 56.dp else 72.dp, height = if (compactCard) 48.dp else 56.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(
+                                if (isConnected) {
+                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+                                } else {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = if (isConnected) "● 已连接 · Wi-Fi" else "● 已配对",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (isConnected) {
+                        Icon(
+                            painter = painterResource(
+                                when (peer.platform.lowercase()) {
+                                    "windows" -> R.drawable.ic_root_computer
+                                    "laptop" -> R.drawable.ic_root_laptop
+                                    "tablet" -> R.drawable.ic_root_tablet
+                                    else -> R.drawable.ic_root_phone
+                                }
+                            ),
+                            contentDescription = null,
+                            modifier = Modifier.size(if (compactCard) 26.dp else 32.dp),
+                            tint = if (isConnected) {
                                 MaterialTheme.colorScheme.primary
                             } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            }
                         )
                     }
                 }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(onClick = onRemove) {
-                    Text("取消配对")
-                }
-                if (isConnected) {
-                    FilledTonalButton(
-                        onClick = onConnect,
-                        shape = RoundedCornerShape(20.dp)
+                val infoBlock: @Composable (Modifier) -> Unit = { mod ->
+                    Column(
+                        modifier = mod,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text("已连接")
+                        Text(
+                            text = peer.deviceName,
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            color = if (isConnected) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            }
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isConnected) {
+                                MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            }
+                        ) {
+                            Text(
+                                text = if (isConnected) "● 已连接 · Wi-Fi" else "● 已配对",
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                color = if (isConnected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+                if (compactCard) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        iconBox()
+                        infoBlock(Modifier.fillMaxWidth())
                     }
                 } else {
-                    Button(
-                        onClick = onConnect,
-                        shape = RoundedCornerShape(20.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        Text("连接")
+                        iconBox()
+                        infoBlock(Modifier.weight(1f))
+                    }
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TextButton(onClick = onRemove) {
+                        Text("取消配对", maxLines = 1, softWrap = false)
+                    }
+                    if (isConnected) {
+                        FilledTonalButton(onClick = onDisconnect, shape = RoundedCornerShape(20.dp)) {
+                            Text("断开连接", maxLines = 1, softWrap = false)
+                        }
+                    } else {
+                        Button(onClick = onConnect, shape = RoundedCornerShape(20.dp)) {
+                            Text("连接", maxLines = 1, softWrap = false)
+                        }
                     }
                 }
             }

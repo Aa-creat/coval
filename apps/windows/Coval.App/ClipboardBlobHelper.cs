@@ -1,0 +1,176 @@
+using System.Runtime.InteropServices.WindowsRuntime;
+using Coval.Core.Protocol;
+using Coval.Core.Transport;
+using Coval.Core.Vfs;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage.Streams;
+
+namespace Coval.App;
+
+internal sealed record RemoteNotificationItem(
+    string PeerId,
+    string PeerName,
+    string Key,
+    string AppName,
+    string Title,
+    string Text,
+    long PostTimeMs,
+    bool CanReply);
+
+/// <summary>
+/// Offloads large clipboard images (> 256 KiB, up to 20 MiB) to local cache files
+/// served over the binary CVDT channel instead of Base64 JSON control frames.
+/// </summary>
+internal static class ClipboardBlobHelper
+{
+    public const int InlineImageThresholdBytes = 256 * 1024;
+    public const int MaxOffloadImageBytes = 20 * 1024 * 1024;
+
+    public static string WriteLocalBlobPosixPath(byte[] bytes, string hash, string mime)
+    {
+        string dir = Path.Combine(AppLocalState.GetDataDir(), "clip-cache");
+        Directory.CreateDirectory(dir);
+        PruneOldCache(dir);
+        string ext = mime.Contains("jpeg", StringComparison.OrdinalIgnoreCase) || mime.Contains("jpg", StringComparison.OrdinalIgnoreCase)
+            ? ".jpg" : mime.Contains("webp", StringComparison.OrdinalIgnoreCase) ? ".webp" : ".png";
+        string full = Path.Combine(dir, $"{hash[..Math.Min(16, hash.Length)]}{ext}");
+        if (!File.Exists(full)) File.WriteAllBytes(full, bytes);
+        string abs = Path.GetFullPath(full);
+        return abs.Length >= 2 && char.IsAsciiLetter(abs[0]) && abs[1] == ':'
+            ? $"/{char.ToUpperInvariant(abs[0])}{abs[2..].Replace('\\', '/')}"
+            : "/" + abs.Replace('\\', '/').Trim('/');
+    }
+
+    public static async Task<byte[]?> ReadRemoteBlobAsync(Phase2SynergyHub hub, string peerId, string posixPath, long expectedSize)
+    {
+        int limit = (int)Math.Clamp(expectedSize > 0 ? expectedSize : MaxOffloadImageBytes, 1, MaxOffloadImageBytes);
+        using var ms = new MemoryStream(Math.Min(limit, 512 * 1024));
+        long offset = 0;
+        while (offset < limit)
+        {
+            int want = (int)Math.Min(512 * 1024, limit - offset);
+            CvdtReadResult res = await hub.ReadAsync(peerId, posixPath, offset, want, expectedSize, 0, priority: 20).ConfigureAwait(false);
+            if (!res.Ok || res.Data.Length == 0) break;
+            ms.Write(res.Data, 0, res.Data.Length);
+            offset += res.Data.Length;
+            if (res.Eof) break;
+        }
+        return ms.Length > 0 ? ms.ToArray() : null;
+    }
+
+    private static bool _notificationsCollapsed;
+
+    public static Border BuildNotificationSection(Phase2SynergyHub hub, IReadOnlyList<RemoteNotificationItem> items)
+    {
+        var panel = new StackPanel { Spacing = 10 };
+        var header = new Grid { ColumnSpacing = 8 };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        titleRow.Children.Add(new FontIcon { Glyph = "\uEA8F", FontSize = 18 });
+        titleRow.Children.Add(new TextBlock { Text = "通知", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        titleRow.Children.Add(new TextBlock { Text = $"共 {items.Count} 条", FontSize = 12, Opacity = 0.68, VerticalAlignment = VerticalAlignment.Bottom });
+        Grid.SetColumn(titleRow, 0);
+        header.Children.Add(titleRow);
+
+        var toggleBtn = new Button { Content = _notificationsCollapsed ? "展开" : "收起", CornerRadius = new CornerRadius(8) };
+        toggleBtn.Click += (_, _) => { _notificationsCollapsed = !_notificationsCollapsed; hub.TriggerUiRefresh(); };
+        Grid.SetColumn(toggleBtn, 1);
+        header.Children.Add(toggleBtn);
+        panel.Children.Add(header);
+
+        if (!_notificationsCollapsed)
+        {
+            var cards = new List<UIElement>();
+            foreach (RemoteNotificationItem n in items.Take(12))
+            {
+                var card = new StackPanel { Spacing = 6, MinWidth = 220, MaxWidth = 300 };
+                string time = DateTimeOffset.FromUnixTimeMilliseconds(n.PostTimeMs).ToLocalTime().ToString("HH:mm");
+                card.Children.Add(new TextBlock { Text = $"{n.AppName} · {n.PeerName} · {time}", FontSize = 11, Opacity = 0.68, TextTrimming = TextTrimming.CharacterEllipsis });
+                if (!string.IsNullOrWhiteSpace(n.Title))
+                    card.Children.Add(new TextBlock { Text = n.Title, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis });
+                if (!string.IsNullOrWhiteSpace(n.Text))
+                    card.Children.Add(new TextBlock { Text = n.Text, FontSize = 13, Opacity = 0.85, TextWrapping = TextWrapping.Wrap, MaxLines = 3, TextTrimming = TextTrimming.CharacterEllipsis });
+                var actionsRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+                if (n.CanReply)
+                {
+                    var box = new TextBox { PlaceholderText = "回复...", Width = 150 };
+                    Button sendBtn = AppLocalState.CreatePrimaryButton("回复");
+                    sendBtn.Click += (_, _) => { string txt = box.Text.Trim(); if (txt.Length > 0) { box.Text = ""; _ = hub.SendNotificationActionAsync(n.PeerId, n.Key, "reply", txt); } };
+                    actionsRow.Children.Add(box); actionsRow.Children.Add(sendBtn);
+                }
+                var dismissBtn = new Button { Content = "清除" };
+                dismissBtn.Click += (_, _) => _ = hub.SendNotificationActionAsync(n.PeerId, n.Key, "dismiss");
+                actionsRow.Children.Add(dismissBtn);
+                card.Children.Add(actionsRow);
+                cards.Add(new Border
+                {
+                    CornerRadius = new CornerRadius(12), Padding = new Thickness(12, 10, 12, 10),
+                    BorderThickness = new Thickness(1),
+                    VerticalAlignment = VerticalAlignment.Top,
+                    Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(16, 128, 128, 128)),
+                    BorderBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(28, 128, 128, 128)),
+                    Child = card
+                });
+            }
+            panel.Children.Add(UiLayoutHelpers.CreateFlowGroup(cards, maxPerRow: 3, spacing: 10));
+        }
+        return AppLocalState.WrapFluentCard(panel);
+    }
+
+    internal static async Task<(byte[]?, string)> ReadClipboardBitmapAsync(DataPackageView view)
+    {
+        try
+        {
+            using IRandomAccessStreamWithContentType stream = await (await view.GetBitmapAsync()).OpenReadAsync();
+            if (stream.Size == 0 || stream.Size > MaxOffloadImageBytes) return (null, "");
+            byte[] bytes = new byte[stream.Size];
+            await stream.ReadAsync(bytes.AsBuffer(), (uint)bytes.Length, InputStreamOptions.None);
+            return (bytes, stream.ContentType);
+        }
+        catch { return (null, ""); }
+    }
+
+    internal static async Task SetWindowsClipboardImageAsync(byte[] imgBytes)
+    {
+        try
+        {
+            var ras = new InMemoryRandomAccessStream(); await ras.WriteAsync(imgBytes.AsBuffer()); ras.Seek(0);
+            var pkg = new DataPackage(); pkg.SetBitmap(RandomAccessStreamReference.CreateFromStream(ras)); Clipboard.SetContent(pkg);
+        }
+        catch { }
+    }
+
+    internal static async Task SyncHistoryToPeerAsync(LanTlsSessionTransport transport, IReadOnlyList<DeviceClipboardState> snapshot, Func<LanTlsSessionTransport, ClipboardPushPayload, Task> sendAsync)
+    {
+        foreach (DeviceClipboardState item in snapshot)
+        {
+            if (!transport.IsConnected) break;
+            try
+            {
+                ClipboardPushPayload payload = item.ImageBytes is { Length: > 0 } img
+                    ? (img.Length > InlineImageThresholdBytes
+                        ? new ClipboardPushPayload("", item.DeviceKey, item.DeviceName, false, null, "image/png", HistorySync: true, WriteLocalBlobPosixPath(img, item.DeviceKey, "image/png"), img.Length)
+                        : new ClipboardPushPayload("", item.DeviceKey, item.DeviceName, false, Convert.ToBase64String(img), "image/png", HistorySync: true))
+                    : new ClipboardPushPayload(item.FullText, item.DeviceKey, item.DeviceName, false, HistorySync: true);
+                await sendAsync(transport, payload).ConfigureAwait(false);
+            }
+            catch { }
+        }
+    }
+
+    private static void PruneOldCache(string dir)
+    {
+        try
+        {
+            DateTime cutoff = DateTime.UtcNow.AddHours(-24);
+            foreach (FileInfo fi in new DirectoryInfo(dir).EnumerateFiles())
+            {
+                if (fi.LastWriteTimeUtc < cutoff) try { fi.Delete(); } catch { }
+            }
+        }
+        catch { }
+    }
+}

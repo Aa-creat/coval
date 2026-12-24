@@ -39,6 +39,7 @@
         "qr_auth",
         "pairing_confirm",
         "pairing_reject",
+        "disconnect",
         "unpair",
         "duplicate_close",
         "capability_manifest",

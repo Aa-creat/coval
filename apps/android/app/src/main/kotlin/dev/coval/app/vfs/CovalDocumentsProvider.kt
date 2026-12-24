@@ -1,24 +1,37 @@
 package dev.coval.app.vfs
 
+import android.content.Context
+import android.content.res.AssetFileDescriptor
 import android.database.Cursor
 import android.database.MatrixCursor
+import android.graphics.Point
+import android.os.Build
 import android.os.CancellationSignal
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
+import android.os.ProxyFileDescriptorCallback
+import android.os.storage.StorageManager
 import android.provider.DocumentsContract.Document
 import android.provider.DocumentsContract.Root
 import android.provider.DocumentsProvider
+import android.system.ErrnoException
+import android.system.OsConstants
 import android.webkit.MimeTypeMap
 import dev.coval.app.R
 import dev.coval.app.security.AndroidTrustStore
 import dev.coval.app.service.AndroidSynergyHub
 import dev.coval.app.service.RemoteVfsEntry
+import dev.coval.core.transport.CovalFsError
 import java.io.FileNotFoundException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Native Android Storage Access Framework (SAF) DocumentsProvider.
- * Mounts every online paired peer's full root directory directly into the Android system Files app,
- * enabling transparent browse, open, copy, cut, paste, create, rename, and delete without manual downloads.
+ * Uses StorageManager.openProxyFileDescriptor backed by the zero-Base64 CVDT binary pool
+ * across a 4-thread HandlerThread pool, guaranteeing full reads up to EOF and instant CANCEL on release.
  */
 class CovalDocumentsProvider : DocumentsProvider() {
     companion object {
@@ -40,6 +53,15 @@ class CovalDocumentsProvider : DocumentsProvider() {
             Document.COLUMN_SIZE
         )
         private val streamExecutor = Executors.newCachedThreadPool()
+        private val proxyHandlers: Array<Handler> = Array(4) { idx ->
+            val thread = HandlerThread("coval-saf-proxy-$idx").apply { start() }
+            Handler(thread.looper)
+        }
+        private val nextHandlerIdx = AtomicInteger(0)
+        private val activeHandleCounts = ConcurrentHashMap<String, AtomicInteger>()
+
+        private fun nextProxyHandler(): Handler =
+            proxyHandlers[(nextHandlerIdx.getAndIncrement() and 0x7FFFFFFF) % proxyHandlers.size]
     }
 
     override fun onCreate(): Boolean {
@@ -55,7 +77,6 @@ class CovalDocumentsProvider : DocumentsProvider() {
         val onlinePeers = trusted.filter { onlineIds.contains(it.deviceId) }
 
         if (onlinePeers.isEmpty()) {
-            // Keep Coval visible in system Files sidebar even when peers are temporarily offline.
             result.newRow().apply {
                 add(Root.COLUMN_ROOT_ID, "coval_empty")
                 add(Root.COLUMN_FLAGS, 0)
@@ -69,14 +90,16 @@ class CovalDocumentsProvider : DocumentsProvider() {
         }
 
         onlinePeers.forEach { peer ->
-            val iconRes = when {
-                peer.platform == "windows" -> R.drawable.ic_root_computer
-                peer.platform == "tablet" || peer.deviceName.contains("TB", ignoreCase = true) -> R.drawable.ic_root_tablet
-                else -> R.drawable.ic_root_phone
+            val iconRes = when (peer.platform.lowercase()) {
+                "laptop" -> R.drawable.ic_root_laptop
+                "windows" -> R.drawable.ic_root_computer
+                "tablet" -> R.drawable.ic_root_tablet
+                else -> if (peer.deviceName.contains("TB", ignoreCase = true)) R.drawable.ic_root_tablet else R.drawable.ic_root_phone
             }
-            val summary = when {
-                peer.platform == "windows" -> "Coval · 电脑根目录"
-                peer.platform == "tablet" -> "Coval · 平板根目录"
+            val summary = when (peer.platform.lowercase()) {
+                "laptop" -> "Coval · 笔记本根目录"
+                "windows" -> "Coval · 电脑根目录"
+                "tablet" -> "Coval · 平板根目录"
                 else -> "Coval · 手机根目录"
             }
             result.newRow().apply {
@@ -95,13 +118,29 @@ class CovalDocumentsProvider : DocumentsProvider() {
     override fun queryDocument(documentId: String, projection: Array<out String>?): Cursor {
         val result = MatrixCursor(projection ?: DEFAULT_DOCUMENT_PROJECTION)
         val (peerId, posixPath) = parseDocId(documentId)
-        val displayName = if (posixPath == "/") {
-            context?.let { ctx -> AndroidTrustStore.loadAll(ctx).firstOrNull { it.deviceId == peerId }?.deviceName } ?: "Coval"
-        } else {
-            posixPath.substringAfterLast('/')
+        if (posixPath == "/") {
+            val rootName = context?.let { ctx ->
+                AndroidTrustStore.loadAll(ctx).firstOrNull { it.deviceId == peerId }?.deviceName
+            } ?: "Coval"
+            addDocumentRow(result, documentId, rootName, true, 0L, System.currentTimeMillis())
+            return result
         }
-        val isDir = posixPath == "/" || !displayName.contains('.')
-        addDocumentRow(result, documentId, displayName, isDir, 0L, System.currentTimeMillis())
+
+        val displayName = posixPath.substringAfterLast('/')
+        val cached = AndroidSynergyHub.getCachedVfsEntry(peerId, posixPath)
+        if (cached != null) {
+            addDocumentRow(result, documentId, cached.name, cached.isDirectory, cached.sizeBytes, cached.modifiedMs)
+            return result
+        }
+
+        val stat = AndroidSynergyHub.requestRemoteVfsStatBlocking(peerId, posixPath)
+        if (stat != null && stat.ok && stat.exists) {
+            addDocumentRow(result, documentId, displayName, stat.isDirectory, stat.sizeBytes, stat.modifiedMs)
+            return result
+        }
+
+        val isDirFallback = !displayName.contains('.')
+        addDocumentRow(result, documentId, displayName, isDirFallback, 0L, System.currentTimeMillis())
         return result
     }
 
@@ -117,14 +156,35 @@ class CovalDocumentsProvider : DocumentsProvider() {
         return result
     }
 
+    override fun openDocumentThumbnail(documentId: String, sizeHint: Point?, signal: CancellationSignal?): AssetFileDescriptor {
+        val (peerId, posixPath) = parseDocId(documentId)
+        if (peerId == "coval_empty") throw FileNotFoundException("No active peer")
+        return CovalSafThumbnailHelper.openThumbnail(context, peerId, posixPath, sizeHint, signal)
+    }
+
     override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor {
         val (peerId, posixPath) = parseDocId(documentId)
         if (peerId == "coval_empty") throw FileNotFoundException("No active peer")
 
+        val ctx = context
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && ctx != null) {
+            val storageMgr = ctx.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+            if (storageMgr != null) {
+                val accessMode = ParcelFileDescriptor.parseMode(mode)
+                return storageMgr.openProxyFileDescriptor(
+                    accessMode,
+                    RemoteSeekableCallback(peerId, posixPath),
+                    nextProxyHandler()
+                )
+            }
+        }
+        return openPipeFallback(peerId, posixPath, mode, signal)
+    }
+
+    private fun openPipeFallback(peerId: String, posixPath: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor {
         val pipe = ParcelFileDescriptor.createPipe()
         val readEnd = pipe[0]
         val writeEnd = pipe[1]
-
         if (mode.contains("w")) {
             streamExecutor.execute {
                 ParcelFileDescriptor.AutoCloseInputStream(readEnd).use { input ->
@@ -134,27 +194,20 @@ class CovalDocumentsProvider : DocumentsProvider() {
                         val n = input.read(buf)
                         if (n <= 0) break
                         val chunk = if (n == buf.size) buf else buf.copyOf(n)
-                        if (!AndroidSynergyHub.requestRemoteVfsMutateBlocking(peerId, "write_chunk", posixPath, offset = offset, data = chunk)) {
-                            break
-                        }
+                        if (!AndroidSynergyHub.requestRemoteVfsMutateBlocking(peerId, "write_chunk", posixPath, offset = offset, data = chunk)) break
                         offset += n
                     }
                 }
             }
             return writeEnd
         }
-
         streamExecutor.execute {
             ParcelFileDescriptor.AutoCloseOutputStream(writeEnd).use { output ->
                 var offset = 0L
                 while (signal?.isCanceled != true) {
-                    val chunk = AndroidSynergyHub.requestRemoteVfsReadBlocking(peerId, posixPath, offset, AndroidSynergyHub.MAX_READ_CHUNK_BYTES)
-                        ?: break
+                    val chunk = AndroidSynergyHub.requestRemoteVfsReadBlocking(peerId, posixPath, offset, AndroidSynergyHub.MAX_READ_CHUNK_BYTES) ?: break
                     if (!chunk.ok) break
-                    if (chunk.data.isNotEmpty()) {
-                        output.write(chunk.data)
-                        offset += chunk.data.size
-                    }
+                    if (chunk.data.isNotEmpty()) { output.write(chunk.data); offset += chunk.data.size }
                     if (chunk.eof || chunk.data.isEmpty()) break
                 }
                 output.flush()
@@ -172,6 +225,7 @@ class CovalDocumentsProvider : DocumentsProvider() {
             AndroidSynergyHub.requestRemoteVfsMutateBlocking(peerId, "write_chunk", childPath, offset = 0L, data = ByteArray(0))
         }
         if (!ok) throw FileNotFoundException("Failed to create $childPath")
+        CvdtDataClientPool.invalidatePath(peerId, childPath)
         return "$peerId:$childPath"
     }
 
@@ -180,6 +234,7 @@ class CovalDocumentsProvider : DocumentsProvider() {
         if (!AndroidSynergyHub.requestRemoteVfsMutateBlocking(peerId, "delete", posixPath)) {
             throw FileNotFoundException("Failed to delete $posixPath")
         }
+        CvdtDataClientPool.invalidatePath(peerId, posixPath)
     }
 
     override fun renameDocument(documentId: String, displayName: String): String {
@@ -189,23 +244,19 @@ class CovalDocumentsProvider : DocumentsProvider() {
         if (!AndroidSynergyHub.requestRemoteVfsMutateBlocking(peerId, "rename", posixPath, targetPath = newPath)) {
             throw FileNotFoundException("Failed to rename $posixPath")
         }
+        CvdtDataClientPool.invalidatePath(peerId, posixPath)
+        CvdtDataClientPool.invalidatePath(peerId, newPath)
         return "$peerId:$newPath"
     }
 
-    private fun addDocumentRow(
-        cursor: MatrixCursor,
-        docId: String,
-        displayName: String,
-        isDirectory: Boolean,
-        sizeBytes: Long,
-        modifiedMs: Long
-    ) {
+    private fun addDocumentRow(cursor: MatrixCursor, docId: String, displayName: String, isDirectory: Boolean, sizeBytes: Long, modifiedMs: Long) {
         val mime = if (isDirectory) Document.MIME_TYPE_DIR else guessMimeType(displayName)
-        val flags = if (isDirectory) {
+        val baseFlags = if (isDirectory) {
             Document.FLAG_DIR_SUPPORTS_CREATE or Document.FLAG_SUPPORTS_DELETE or Document.FLAG_SUPPORTS_RENAME
         } else {
             Document.FLAG_SUPPORTS_WRITE or Document.FLAG_SUPPORTS_DELETE or Document.FLAG_SUPPORTS_RENAME
         }
+        val flags = if (!isDirectory && mime.startsWith("image/")) baseFlags or Document.FLAG_SUPPORTS_THUMBNAIL else baseFlags
         cursor.newRow().apply {
             add(Document.COLUMN_DOCUMENT_ID, docId)
             add(Document.COLUMN_MIME_TYPE, mime)
@@ -226,5 +277,120 @@ class CovalDocumentsProvider : DocumentsProvider() {
         val ext = name.substringAfterLast('.', "").lowercase()
         return if (ext.isEmpty()) "application/octet-stream"
         else MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+    }
+
+    private class RemoteSeekableCallback(
+        private val peerId: String,
+        private val posixPath: String
+    ) : ProxyFileDescriptorCallback() {
+        private val handleKey = "$peerId:$posixPath"
+        private var knownSize: Long = -1L
+        private var knownMtimeMs: Long = 0L
+        private var wasWritten: Boolean = false
+
+        init {
+            activeHandleCounts.computeIfAbsent(handleKey) { AtomicInteger(0) }.incrementAndGet()
+        }
+
+        override fun onGetSize(): Long {
+            if (knownSize >= 0L) return knownSize
+            val cached = AndroidSynergyHub.getCachedVfsEntry(peerId, posixPath)
+            if (cached != null && !cached.isDirectory) {
+                knownSize = cached.sizeBytes
+                knownMtimeMs = cached.modifiedMs
+                return knownSize
+            }
+            val stat = AndroidSynergyHub.requestRemoteVfsStatBlocking(peerId, posixPath)
+                ?: throw ErrnoException("onGetSize", OsConstants.EIO)
+            if (!stat.ok || !stat.exists) throw ErrnoException("onGetSize", OsConstants.ENOENT)
+            knownSize = stat.sizeBytes
+            knownMtimeMs = stat.modifiedMs
+            return knownSize
+        }
+
+        override fun onRead(offset: Long, size: Int, data: ByteArray): Int {
+            if (size <= 0) return 0
+            val fileSize = onGetSize()
+            if (offset >= fileSize) return 0
+            val targetTotal = minOf(size.toLong(), fileSize - offset).toInt()
+            var copied = 0
+
+            // Loop until the requested slice is completely filled or true EOF is reached;
+            // Android's ProxyFileDescriptor treats any short read as premature EOF.
+            while (copied < targetTotal) {
+                val curOff = offset + copied
+                val rem = targetTotal - copied
+                if (CvdtDataClientPool.hasEndpoint(peerId)) {
+                    val res = CvdtDataClientPool.readBlocking(peerId, posixPath, curOff, rem, fileSize, knownMtimeMs, priority = 0)
+                    if (!res.ok) throw ErrnoException("onRead", mapErrno(res.error))
+                    if (res.data.isEmpty()) break
+                    val n = minOf(rem, res.data.size)
+                    System.arraycopy(res.data, 0, data, copied, n)
+                    copied += n
+                    if (res.eof && curOff + n >= fileSize) break
+                } else {
+                    val chunk = AndroidSynergyHub.requestRemoteVfsReadBlocking(peerId, posixPath, curOff, rem)
+                        ?: throw ErrnoException("onRead", OsConstants.EIO)
+                    if (!chunk.ok) throw ErrnoException("onRead", OsConstants.EIO)
+                    if (chunk.data.isEmpty()) break
+                    val n = minOf(rem, chunk.data.size)
+                    System.arraycopy(chunk.data, 0, data, copied, n)
+                    copied += n
+                    if (chunk.eof) break
+                }
+            }
+            return copied
+        }
+
+        override fun onWrite(offset: Long, size: Int, data: ByteArray): Int {
+            if (size <= 0) return 0
+            val slice = if (size == data.size) data else data.copyOf(size)
+            wasWritten = true
+            if (CvdtDataClientPool.hasEndpoint(peerId)) {
+                val err = CvdtDataClientPool.writeBlocking(peerId, posixPath, offset, slice)
+                if (err != CovalFsError.OK) throw ErrnoException("onWrite", mapErrno(err))
+            } else {
+                val ok = AndroidSynergyHub.requestRemoteVfsMutateBlocking(peerId, "write_chunk", posixPath, offset = offset, data = slice)
+                if (!ok) throw ErrnoException("onWrite", OsConstants.EIO)
+            }
+            val end = offset + size
+            if (knownSize < end) knownSize = end
+            return size
+        }
+
+        override fun onFsync() {
+            if (wasWritten && CvdtDataClientPool.hasEndpoint(peerId)) {
+                CvdtDataClientPool.flushCloseBlocking(peerId, posixPath)
+                wasWritten = false
+            }
+        }
+
+        override fun onRelease() {
+            val counter = activeHandleCounts[handleKey]
+            val remaining = counter?.decrementAndGet() ?: 0
+            if (remaining <= 0) {
+                activeHandleCounts.remove(handleKey, counter)
+                CvdtDataClientPool.cancelActiveReads(peerId, posixPath)
+                if (wasWritten && CvdtDataClientPool.hasEndpoint(peerId)) {
+                    CvdtDataClientPool.flushCloseBlocking(peerId, posixPath)
+                    wasWritten = false
+                }
+            }
+        }
+
+        private fun mapErrno(err: Int): Int = when (err) {
+            CovalFsError.ENOENT -> OsConstants.ENOENT
+            CovalFsError.EACCES -> OsConstants.EACCES
+            CovalFsError.ESTALE -> OsConstants.ESTALE
+            CovalFsError.ENOSPC -> OsConstants.ENOSPC
+            CovalFsError.EBUSY -> OsConstants.EBUSY
+            CovalFsError.EEXIST -> OsConstants.EEXIST
+            CovalFsError.EISDIR -> OsConstants.EISDIR
+            CovalFsError.ENOTDIR -> OsConstants.ENOTDIR
+            CovalFsError.ENOTEMPTY -> OsConstants.ENOTEMPTY
+            CovalFsError.EINVAL -> OsConstants.EINVAL
+            CovalFsError.ETIMEDOUT -> OsConstants.ETIMEDOUT
+            else -> OsConstants.EIO
+        }
     }
 }

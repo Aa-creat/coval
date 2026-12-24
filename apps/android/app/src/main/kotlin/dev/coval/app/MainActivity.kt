@@ -25,13 +25,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -65,10 +67,12 @@ import dev.coval.app.security.AndroidTrustStore
 import dev.coval.app.security.TrustedPeer
 import dev.coval.app.service.LinkForegroundService
 import dev.coval.app.service.UsbHandshakeRunner
+import dev.coval.app.ui.AddDeviceDialog
 import dev.coval.app.ui.DevicesTab
 import dev.coval.app.ui.ExpressiveBottomBar
 import dev.coval.app.ui.ExpressiveNavRail
 import dev.coval.app.ui.FeaturesTab
+import dev.coval.app.ui.SasConfirmDialog
 import dev.coval.app.ui.SettingsTab
 import dev.coval.app.ui.theme.CovalTheme
 import dev.coval.app.ui.theme.CovalThemeStore
@@ -245,6 +249,11 @@ class MainActivity : ComponentActivity() {
                                         scope.launch { snackbarHostState.showSnackbar("未在当前网络找到「${peer.deviceName}」") }
                                     }
                                 },
+                                onDisconnectTrustedPeer = { peer ->
+                                    UsbHandshakeRunner.disconnectPeer(peer.deviceId)
+                                    connectedIds = LivePeerRegistry.connectedSnapshot()
+                                    scope.launch { snackbarHostState.showSnackbar("已断开与「${peer.deviceName}」的连接") }
+                                },
                                 onRemoveTrustedPeer = { peer ->
                                     UsbHandshakeRunner.disconnectPeer(peer.deviceId)
                                     AndroidTrustStore.remove(this@MainActivity, peer.deviceId)
@@ -296,120 +305,47 @@ class MainActivity : ComponentActivity() {
                     }
 
                     if (showManualPairDialog) {
-                        DisposableEffect(Unit) {
-                            LivePeerRegistry.setStrangerDiscoveryActive(true)
-                            onDispose { LivePeerRegistry.setStrangerDiscoveryActive(false) }
-                        }
-                        val trustedIdSet = trustedPeers.map { it.deviceId }.toSet()
-                        val nearbyStrangers = discoveredPeers.filterNot { trustedIdSet.contains(it.deviceId) }
-                        AlertDialog(
-                            onDismissRequest = { showManualPairDialog = false },
-                            title = { Text("添加设备") },
-                            text = {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Surface(
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(10.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Text(
-                                                text = if (nearbyStrangers.isEmpty()) "正在搜索同一 Wi-Fi 下的附近设备..." else "发现以下可配对设备：",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            nearbyStrangers.forEach { peer ->
-                                                Surface(
-                                                    shape = RoundedCornerShape(12.dp),
-                                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                                    modifier = Modifier.fillMaxWidth().clickable {
-                                                        showManualPairDialog = false
-                                                        UsbHandshakeRunner.dialLanAsync(peer.hostAddress, peer.controlPort, logger, isAlreadyTrusted = false, expectedPeerId = peer.deviceId, userInitiated = true)
-                                                        scope.launch { snackbarHostState.showSnackbar("正在与「${peer.deviceName}」配对") }
-                                                    }
-                                                ) {
-                                                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                                                        Text(peer.deviceName, style = MaterialTheme.typography.titleSmall)
-                                                        Text(if (peer.platform == "windows") "Windows 电脑 · 点击配对" else "Android 设备 · 点击配对", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    OutlinedTextField(
-                                        value = manualHostInput,
-                                        onValueChange = { manualHostInput = it },
-                                        label = { Text("或手动输入局域网地址") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
+                        AddDeviceDialog(
+                            trustedPeers = trustedPeers,
+                            discoveredPeers = discoveredPeers,
+                            manualHostInput = manualHostInput,
+                            onManualHostChange = { manualHostInput = it },
+                            onSelectNearbyPeer = { peer ->
+                                showManualPairDialog = false
+                                UsbHandshakeRunner.dialLanAsync(peer.hostAddress, peer.controlPort, logger, isAlreadyTrusted = false, expectedPeerId = peer.deviceId, userInitiated = true)
+                                scope.launch { snackbarHostState.showSnackbar("正在与「${peer.deviceName}」配对") }
                             },
-                            confirmButton = {
-                                TextButton(
-                                    onClick = {
-                                        val raw = manualHostInput.trim()
-                                        if (raw.isNotEmpty()) {
-                                            val parts = raw.split(":")
-                                            val host = parts[0].trim()
-                                            val port = parts.getOrNull(1)?.toIntOrNull() ?: 47820
-                                            showManualPairDialog = false
-                                            val trustedMatch = trustedPeers.any { it.lastHostAddress == host }
-                                            UsbHandshakeRunner.dialLanAsync(host, port, logger, isAlreadyTrusted = trustedMatch, userInitiated = true)
-                                            scope.launch { snackbarHostState.showSnackbar(if (trustedMatch) "正在连接 $host" else "正在发起配对") }
-                                        }
-                                    }
-                                ) {
-                                    Text("连接")
-                                }
+                            onConnectManualHost = { host, port ->
+                                showManualPairDialog = false
+                                val trustedMatch = trustedPeers.any { it.lastHostAddress == host }
+                                UsbHandshakeRunner.dialLanAsync(host, port, logger, isAlreadyTrusted = trustedMatch, userInitiated = true)
+                                scope.launch { snackbarHostState.showSnackbar(if (trustedMatch) "正在连接 $host" else "正在发起配对") }
                             },
-                            dismissButton = {
-                                TextButton(onClick = { showManualPairDialog = false }) {
-                                    Text("关闭")
-                                }
-                            }
+                            onDismiss = { showManualPairDialog = false }
                         )
                     }
 
                     pendingSas?.let { prompt ->
-                        val sas = prompt.sasCode
-                        val formatted = if (sas.length == 6) "${sas.substring(0, 3)} ${sas.substring(3)}" else sas
-                        AlertDialog(
-                            onDismissRequest = { LivePeerRegistry.clearSasPrompt() },
-                            title = { Text("确认配对") },
-                            text = {
-                                Text("请确认「${prompt.peerName}」上显示的 6 位安全码一致：\n\n$formatted")
-                            },
-                            confirmButton = {
-                                TextButton(onClick = {
-                                    AndroidTrustStore.saveOrUpdate(
-                                        this@MainActivity,
-                                        TrustedPeer(
-                                            deviceId = prompt.peerDeviceId,
-                                            deviceName = prompt.peerName,
-                                            platform = prompt.platform,
-                                            lastHostAddress = prompt.hostAddress,
-                                            controlPort = prompt.controlPort
-                                        )
+                        SasConfirmDialog(
+                            peerName = prompt.peerName,
+                            sasCode = prompt.sasCode,
+                            onConfirm = {
+                                AndroidTrustStore.saveOrUpdate(
+                                    this@MainActivity,
+                                    TrustedPeer(
+                                        deviceId = prompt.peerDeviceId,
+                                        deviceName = prompt.peerName,
+                                        platform = prompt.platform,
+                                        lastHostAddress = prompt.hostAddress,
+                                        controlPort = prompt.controlPort
                                     )
-                                    LivePeerRegistry.markConnected(prompt.peerDeviceId, "已连接「${prompt.peerName}」")
-                                    trustedPeers = AndroidTrustStore.loadAll(this@MainActivity)
-                                    connectedIds = LivePeerRegistry.connectedSnapshot()
-                                    scope.launch { snackbarHostState.showSnackbar("已配对并连接「${prompt.peerName}」") }
-                                }) {
-                                    Text("确认配对")
-                                }
+                                )
+                                LivePeerRegistry.markConnected(prompt.peerDeviceId, "已连接「${prompt.peerName}」")
+                                trustedPeers = AndroidTrustStore.loadAll(this@MainActivity)
+                                connectedIds = LivePeerRegistry.connectedSnapshot()
+                                scope.launch { snackbarHostState.showSnackbar("已配对并连接「${prompt.peerName}」") }
                             },
-                            dismissButton = {
-                                TextButton(onClick = { LivePeerRegistry.clearSasPrompt() }) {
-                                    Text("取消")
-                                }
-                            }
+                            onDismiss = { LivePeerRegistry.clearSasPrompt() }
                         )
                     }
                 }

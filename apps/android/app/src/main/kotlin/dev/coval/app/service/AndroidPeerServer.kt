@@ -7,12 +7,16 @@ import dev.coval.app.network.LivePeerRegistry
 import dev.coval.app.network.PendingSasPrompt
 import dev.coval.app.security.AndroidIdentityStore
 import dev.coval.app.security.AndroidTrustStore
+import dev.coval.app.vfs.CvdtDataClientPool
+import dev.coval.app.vfs.CvdtDataServer
 import dev.coval.core.session.BlackBoxLogger
+import dev.coval.core.transport.CvdtProtocol
 import dev.coval.core.transport.LanTlsClient
 import dev.coval.core.transport.LanTlsServer
 import dev.coval.core.transport.SasPairingResponder
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -27,6 +31,28 @@ class AndroidPeerServer(
     private val blackBox: BlackBoxLogger,
     private val withShortWakeLock: (tag: String, timeoutMs: Long, block: () -> Unit) -> Unit
 ) {
+    companion object {
+        private val activeInboundClients = ConcurrentHashMap<String, LanTlsClient>()
+
+        fun disconnectInbound(peerDeviceId: String, sendDisconnectFrame: Boolean = true) {
+            val client = activeInboundClients.remove(peerDeviceId) ?: return
+            if (sendDisconnectFrame) {
+                runCatching {
+                    client.sendControlJson(
+                        JSONObject().apply {
+                            put("v", 5)
+                            put("id", "disc-${SystemClock.elapsedRealtime()}")
+                            put("monoMs", SystemClock.elapsedRealtime())
+                            put("type", "disconnect")
+                            put("payload", JSONObject().put("reason", "user_disconnect"))
+                        }.toString()
+                    )
+                }
+            }
+            runCatching { client.close() }
+        }
+    }
+
     private val running = AtomicBoolean(false)
     private val executor = Executors.newCachedThreadPool()
     private val bootId = UUID.randomUUID().toString().replace("-", "")
@@ -93,10 +119,17 @@ class AndroidPeerServer(
         var remotePlatform = "unknown"
         runCatching {
             live.use { conn ->
+                // Same-port "CVDT" magic demux for zero-Base64 binary data pool connections.
+                if (conn.peekIsCvdtDataStream()) {
+                    conn.setReadTimeout(0)
+                    CvdtDataServer.handleConnection(peerId, conn.rawInputStream, conn.rawOutputStream)
+                    return@use
+                }
                 val helloRaw = conn.receiveControlJsonOrNull() ?: error("Peer closed before hello")
                 val helloEnv = JSONObject(helloRaw)
                 require(helloEnv.getString("type") == "hello") { "Expected hello" }
                 val helloPayload = helloEnv.getJSONObject("payload")
+                val remoteBootId = helloPayload.optString("bootId", "")
                 val remoteManifest = helloPayload.getJSONObject("capabilityManifest")
                 val peerName = remoteManifest.optString("deviceName", "附近设备")
                 remotePlatform = remoteManifest.optString("platform", "unknown")
@@ -133,6 +166,7 @@ class AndroidPeerServer(
                 val isTrusted = AndroidTrustStore.loadAll(context).any { it.deviceId == peerId }
                 val isMobilePeer = remotePlatform == "android" || remotePlatform == "tablet"
                 if (isTrusted) {
+                    UsbHandshakeRunner.clearUserDisconnected(peerId)
                     AndroidTrustStore.saveOrUpdate(context, dev.coval.app.security.TrustedPeer(peerId, peerName, remotePlatform, remoteHost, 47820))
                     if (isMobilePeer && UsbHandshakeRunner.hasActiveClient(peerId)) {
                         if (localDeviceId > peerId) {
@@ -143,6 +177,7 @@ class AndroidPeerServer(
                             UsbHandshakeRunner.closeOutboundSilently(peerId)
                         }
                     }
+                    activeInboundClients.put(peerId, conn)?.let { old -> runCatching { old.close() } }
                     LivePeerRegistry.markConnected(peerId, "已连接「$peerName」")
                 }
 
@@ -158,6 +193,9 @@ class AndroidPeerServer(
                 val synergySender: (String) -> Unit = { json -> conn.sendControlJson(json) }
                 AndroidSynergyHub.init(context)
                 AndroidSynergyHub.registerSender(peerId, synergySender)
+                val salt = if (bootId <= remoteBootId) "$bootId:$remoteBootId" else "$remoteBootId:$bootId"
+                val cvdtCreds = CvdtProtocol.deriveSessionCredentials(localSpkiFp, live.peer.remoteSpkiFingerprint, salt)
+                CvdtDataClientPool.registerEndpoint(peerId, remoteHost, 47820, cvdtCreds)
                 try {
                 while (running.get()) {
                     val raw = conn.receiveControlJsonOrNull() ?: break
@@ -206,13 +244,19 @@ class AndroidPeerServer(
                                 )
                             }
                             if (AndroidTrustStore.loadAll(context).any { it.deviceId == peerId }) {
+                                activeInboundClients[peerId] = conn
                                 LivePeerRegistry.markConnected(peerId, "已连接「$peerName」")
                             }
+                        }
+                        "disconnect" -> {
+                            UsbHandshakeRunner.markRemoteDisconnected(peerId)
+                            break
                         }
                         else -> AndroidSynergyHub.handleIncomingControl(peerId, peerName, env, synergySender)
                     }
                 }
                 } finally {
+                    activeInboundClients.remove(peerId, conn)
                     AndroidSynergyHub.unregisterSender(peerId, synergySender)
                 }
             }

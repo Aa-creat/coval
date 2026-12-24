@@ -5,8 +5,10 @@ import android.os.SystemClock
 import dev.coval.app.network.LivePeerRegistry
 import dev.coval.app.network.PendingSasPrompt
 import dev.coval.app.security.AndroidIdentityStore
+import dev.coval.app.vfs.CvdtDataClientPool
 import dev.coval.core.session.BlackBoxLogger
 import dev.coval.core.session.ReconnectStateMachine
+import dev.coval.core.transport.CvdtProtocol
 import dev.coval.core.transport.LanTlsClient
 import dev.coval.core.transport.SasPairingInitiator
 import org.json.JSONObject
@@ -54,6 +56,14 @@ object UsbHandshakeRunner {
     fun isUserDisconnected(peerDeviceId: String): Boolean =
         userDisconnectedPeers.contains(peerDeviceId)
 
+    fun markRemoteDisconnected(peerDeviceId: String) {
+        userDisconnectedPeers.add(peerDeviceId)
+    }
+
+    fun clearUserDisconnected(peerDeviceId: String) {
+        userDisconnectedPeers.remove(peerDeviceId)
+    }
+
     fun dialLoopbackAsync(port: Int, blackBox: BlackBoxLogger, isAlreadyTrusted: Boolean = false) =
         dialEndpointAsync("127.0.0.1", port, "usb", blackBox, isAlreadyTrusted, expectedPeerId = null, userInitiated = false)
 
@@ -79,7 +89,14 @@ object UsbHandshakeRunner {
 
     fun disconnectPeer(peerDeviceId: String) {
         userDisconnectedPeers.add(peerDeviceId)
-        activeClients.remove(peerDeviceId)?.let { runCatching { it.close() } }
+        val outbound = activeClients.remove(peerDeviceId)
+        executor.execute {
+            outbound?.let { client ->
+                runCatching { client.sendControlJson(envelope("disconnect", JSONObject().put("reason", "user_disconnect"))) }
+                runCatching { client.close() }
+            }
+            AndroidPeerServer.disconnectInbound(peerDeviceId, sendDisconnectFrame = true)
+        }
         LivePeerRegistry.markDisconnected(peerDeviceId)
     }
 
@@ -171,6 +188,7 @@ object UsbHandshakeRunner {
                 require(ackEnv.getString("type") == "hello_ack") { "Unexpected reply: ${ackEnv.getString("type")}" }
                 val ackPayload = ackEnv.getJSONObject("payload")
                 val effectiveVersion = ackPayload.getInt("effectiveVersion")
+                val remoteBootId = ackPayload.optString("bootId", "")
                 val remoteManifest = ackPayload.getJSONObject("capabilityManifest")
                 val hostName = remoteManifest.optString("deviceName", "电脑")
                 val platform = remoteManifest.optString("platform", "windows")
@@ -239,7 +257,7 @@ object UsbHandshakeRunner {
                 // Event-driven blocking read loop.
                 // Windows PC sends ping every 15s (70s watchdog); Android-to-Android offloads idle
                 // keep-alive to Linux kernel TCP KeepAlive (285s / 20s / 3).
-                if (platform == "android") {
+                if (platform == "android" || platform == "tablet") {
                     live.applyKernelTcpKeepAlive(idleSec = 285, intervalSec = 20, count = 3)
                     live.setReadTimeout(360_000)
                 } else {
@@ -247,6 +265,9 @@ object UsbHandshakeRunner {
                 }
                 val synergySender: (String) -> Unit = { json -> live.sendControlJson(json) }
                 AndroidSynergyHub.registerSender(peerId, synergySender)
+                val salt = if (bootId <= remoteBootId) "$bootId:$remoteBootId" else "$remoteBootId:$bootId"
+                val cvdtCreds = CvdtProtocol.deriveSessionCredentials(identity.spkiFingerprint, live.peer.remoteSpkiFingerprint, salt)
+                CvdtDataClientPool.registerEndpoint(peerId, host, port, cvdtCreds)
                 var pongSeq = 0L
                 try {
                 while (activeClients[peerId] === live) {
@@ -280,11 +301,18 @@ object UsbHandshakeRunner {
                                 peerDeviceId = peerId
                             )
                         }
+                        "disconnect" -> {
+                            userDisconnectedPeers.add(peerId)
+                            break
+                        }
                         else -> AndroidSynergyHub.handleIncomingControl(peerId, hostName, env, synergySender)
                     }
                 }
                 } finally {
                     AndroidSynergyHub.unregisterSender(peerId, synergySender)
+                    if (activeClients.remove(peerId, live)) {
+                        LivePeerRegistry.markDisconnected(peerId)
+                    }
                 }
             }
         }.onFailure { err ->

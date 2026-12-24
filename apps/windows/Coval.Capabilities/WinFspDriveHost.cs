@@ -1,0 +1,163 @@
+using System.Collections.Concurrent;
+using System.Text;
+using Coval.Core.Vfs;
+
+namespace Coval.Capabilities;
+
+/// <summary>
+/// Single-device independent drive-letter host backed by WinFsp (M:-Z: tail auto-allocation).
+/// Runs unprivileged inside Coval.App.exe (Local DOS Device Namespace, zero WinFsp.Launcher).
+/// </summary>
+public sealed class WinFspDriveHost : IDisposable
+{
+    private readonly IRemoteFsClient _fsClient;
+    private readonly ConcurrentDictionary<string, WinFspDeviceVolume> _volumes = new(StringComparer.Ordinal);
+    private readonly object _mountGate = new();
+    public bool IsAvailable { get; }
+
+    public WinFspDriveHost(IRemoteFsClient fsClient)
+    {
+        _fsClient = fsClient;
+        WinFspNative.EnsureResolverRegistered();
+        IsAvailable = WinFspNative.IsWinFspInstalled();
+    }
+
+    public string? GetMountPoint(string peerId) =>
+        _volumes.TryGetValue(peerId, out var vol) ? vol.DriveLetter : null;
+
+    public string? MountDevice(string peerId, string deviceDisplayName, string devicePlatform = "android", string? preferredDriveLetter = null)
+    {
+        lock (_mountGate)
+        {
+            try
+            {
+                Log($"MountDevice peer={peerId[..Math.Min(8, peerId.Length)]} name={deviceDisplayName} platform={devicePlatform} available={IsAvailable}");
+                if (!IsAvailable) return null;
+                if (_volumes.TryGetValue(peerId, out var existing)) return existing.DriveLetter;
+
+                string? driveLetter = PickAvailableDriveLetter(preferredDriveLetter);
+                Log($"Picked driveLetter={driveLetter ?? "null"}");
+                if (driveLetter is null) return null;
+
+                ApplyExplorerDriveIcon(driveLetter[0], devicePlatform);
+                var vol = new WinFspDeviceVolume(peerId, deviceDisplayName, driveLetter, _fsClient);
+                if (!vol.Start())
+                {
+                    vol.Dispose();
+                    ClearExplorerDriveIcon(driveLetter[0]);
+                    return null;
+                }
+                _volumes[peerId] = vol;
+                CldApiNative.SHChangeNotify(CldApiNative.SHCNE_ASSOCCHANGED, CldApiNative.SHCNF_IDLIST, IntPtr.Zero, IntPtr.Zero);
+                Log($"MountDevice SUCCESS drive={driveLetter}");
+                return driveLetter;
+            }
+            catch (Exception ex)
+            {
+                Log($"MountDevice EXCEPTION: {ex}");
+                return null;
+            }
+        }
+    }
+
+    internal static void Log(string msg)
+    {
+        try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "coval-winfsp.log"), $"{DateTime.Now:HH:mm:ss.fff} {msg}\n"); } catch { }
+    }
+
+    public void UnmountDevice(string peerId)
+    {
+        lock (_mountGate)
+        {
+            if (_volumes.TryRemove(peerId, out var vol))
+            {
+                char letter = vol.DriveLetter[0];
+                Log($"UnmountDevice peer={peerId[..Math.Min(8, peerId.Length)]} drive={vol.DriveLetter}");
+                vol.Dispose();
+                ClearExplorerDriveIcon(letter);
+            }
+        }
+    }
+
+    private static void ApplyExplorerDriveIcon(char driveLetter, string platform)
+    {
+        try
+        {
+            string iconFile = platform.ToLowerInvariant() switch
+            {
+                "tablet" => "drive_tablet.ico",
+                "laptop" => "drive_laptop.ico",
+                "windows" => "drive_pc.ico",
+                _ => "drive_phone.ico"
+            };
+            string iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", iconFile);
+            if (!File.Exists(iconPath)) return;
+            string subKey = $@"Software\Classes\Applications\Explorer.exe\Drives\{char.ToUpperInvariant(driveLetter)}\DefaultIcon";
+            if (CldApiNative.RegCreateKeyEx(CldApiNative.HKEY_CURRENT_USER, subKey, 0, null, 0, CldApiNative.KEY_WRITE, IntPtr.Zero, out IntPtr hKey, out _) != 0)
+                return;
+            try
+            {
+                byte[] bytes = Encoding.Unicode.GetBytes($"{iconPath},0\0");
+                _ = CldApiNative.RegSetValueEx(hKey, null, 0, CldApiNative.REG_SZ, bytes, (uint)bytes.Length);
+            }
+            finally { _ = CldApiNative.RegCloseKey(hKey); }
+        }
+        catch { }
+    }
+
+    private static void ClearExplorerDriveIcon(char driveLetter)
+    {
+        try
+        {
+            string subKey = $@"Software\Classes\Applications\Explorer.exe\Drives\{char.ToUpperInvariant(driveLetter)}";
+            _ = CldApiNative.RegDeleteTree(CldApiNative.HKEY_CURRENT_USER, subKey);
+        }
+        catch { }
+    }
+
+    private string? PickAvailableDriveLetter(string? preferred)
+    {
+        uint mask = WinFspNative.GetLogicalDrives();
+        var used = new HashSet<char>();
+        for (int i = 0; i < 26; i++)
+        {
+            if ((mask & (1u << i)) != 0) used.Add((char)('A' + i));
+        }
+        foreach (var v in _volumes.Values) used.Add(char.ToUpperInvariant(v.DriveLetter[0]));
+
+        if (!string.IsNullOrWhiteSpace(preferred) && char.IsAsciiLetter(preferred[0]))
+        {
+            char p = char.ToUpperInvariant(preferred[0]);
+            if (!used.Contains(p)) return $"{p}:";
+        }
+        for (char c = 'Z'; c >= 'M'; c--)
+        {
+            if (!used.Contains(c)) return $"{c}:";
+        }
+        return null;
+    }
+
+    public static void CleanupLegacyCloudSyncEntry()
+    {
+        const string legacyClsid = "{7C0A5E2B-8D41-4A9E-9F22-C0A150000005}";
+        try
+        {
+            string rootPath = SingleSyncRootLayout.GetRootPath();
+            if (Directory.Exists(rootPath)) _ = CldApiNative.CfUnregisterSyncRoot(rootPath);
+            _ = CldApiNative.RegDeleteTree(CldApiNative.HKEY_CURRENT_USER, $@"Software\Classes\CLSID\{legacyClsid}");
+            _ = CldApiNative.RegDeleteTree(CldApiNative.HKEY_CURRENT_USER, $@"Software\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace\{legacyClsid}");
+            if (CldApiNative.RegOpenKeyEx(CldApiNative.HKEY_CURRENT_USER, @"Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel", 0, CldApiNative.KEY_WRITE, out IntPtr hKey) == 0)
+            {
+                try { _ = CldApiNative.RegDeleteValue(hKey, legacyClsid); }
+                finally { _ = CldApiNative.RegCloseKey(hKey); }
+            }
+            CldApiNative.SHChangeNotify(CldApiNative.SHCNE_ASSOCCHANGED, CldApiNative.SHCNF_IDLIST, IntPtr.Zero, IntPtr.Zero);
+        }
+        catch { }
+    }
+
+    public void Dispose()
+    {
+        foreach (string key in _volumes.Keys.ToList()) UnmountDevice(key);
+    }
+}

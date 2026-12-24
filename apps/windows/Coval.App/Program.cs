@@ -37,9 +37,11 @@ public static class Program
         using var singleInstanceMutex = new Mutex(initiallyOwned: true, name: @"Global\CovalWindowsAppSingleInstance", out bool createdNew);
         if (!createdNew)
         {
+            WindowsTrayHost.SignalExistingInstanceToShow();
             return 0;
         }
 
+        App.StartMinimized = args.Contains("--minimized", StringComparer.OrdinalIgnoreCase);
         WinRT.ComWrappersSupport.InitializeComWrappers();
         Application.Start(p =>
         {

@@ -20,11 +20,11 @@
    - WinUI 3 XAML 全面**禁用动态 `{Binding}`，100% 强制编译期 `{x:Bind}`**；
    - 托管层 COM 互操作统一采用 **`[GeneratedComInterface]` / `StrategyBasedComWrappers`**，禁用传统反射式 `[ComImport]`；
    - CI 必须执行 `dotnet publish -c Release -r win-x64 -p:TrimmerSingleWarn=false` 并**真实运行发布产物 `Coval.App.exe --ci-smoke-test`** 验证退出码为 `0`（防 `0xc000027b` 静默裁剪闪退）。
-2. **单一 SyncRoot 与双纯 C++ `/MT` COM 隔离**：
-   - 仅注册单一应用级 SyncRoot `%USERPROFILE%\Coval\`，设备作为动态一级虚拟子目录，`FileIdentity`（`<= 4 KB`）无损编码 `{ deviceId, posixPath }`，严禁使用 `WinFsp` 或 `U+F000` 私有区乱码文件名；
-   - `Coval.ShellExt.dll` 与 `Coval.VirtualCamSource.dll` 必须为**零 CLR 纯 C++、`/MT` 静态链接 CRT**，仅部署于 `%ProgramFiles%\Coval\`；
-   - `Coval.ShellExt.dll` 仅注册于 `SyncRootManager\<SyncRootId>\ThumbnailProvider` 且**仅实现 `IInitializeWithItem`**（严禁实现 `IInitializeWithStream`，严禁绑定全局 `.jpg`/`.mp4` 后缀）；
-   - `Coval.VirtualCamSource.dll` 经 8 参数 `MFCreateVirtualCamera` + `IMFVirtualCamera::AddProperty` 读取 `SessionNonce` 与 `UserSID`，由 Session 0 `FrameServer` 创建显式 SDDL 的 `Global\CovalVCam_<Nonce>` 并以 `SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS` 连接就绪管道（严防管道模拟令牌提权）。
+2. **WinFsp 单轨虚拟盘与纯 C++ `/MT` COM 隔离**：
+   - Windows 主虚拟盘采用 **WinFsp 用户态文件系统驱动（单设备独立可选盘符 `M:`–`Z:`，由非提权 `Coval.App.exe` 进程内经 `NativeLibrary.SetDllImportResolver` 动态定位注册表 `InstallDir\bin\winfsp-x64.dll` / `winfsp-a64.dll` 并用 `[LibraryImport]` 零反射调用，严禁使用 Session 0 `WinFsp.Launcher`）**；
+   - 严禁使用 `U+F000` PUA 私有区乱码文件名，POSIX 特殊字符统一采用可读清洗 + 会话级独立双向 LRU 映射表（撞名追加 4 位确定性哈希后缀 + 冷路径回源补建）；
+   - WinFsp 卷强制配置 `8s` `IrpTimeout`、细粒度并发锁、系统噪声路径短路（`$RECYCLE.BIN`/`desktop.ini`/`System Volume Information`）及严格 NT 删除语义（`SetDelete` 仅打标、`Cleanup(FspCleanupDelete)` 才删远端）；原 `WindowsCloudSyncProvider.cs` 暂保留为只读冻结安全垫，待 WinFsp 真机压测稳固后统一移除；
+   - `Coval.VirtualCamSource.dll` 必须为**零 CLR 纯 C++、`/MT` 静态链接 CRT**，仅部署于 `%ProgramFiles%\Coval\`，经 8 参数 `MFCreateVirtualCamera` + `IMFVirtualCamera::AddProperty` 读取 `SessionNonce` 与 `UserSID`，由 Session 0 `FrameServer` 创建显式 SDDL 的 `Global\CovalVCam_<Nonce>` 并以 `SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS` 连接就绪管道（严防管道模拟令牌提权）。
 3. **驻留、防火墙与子进程规范**：
    - 关闭主窗必须拦截 `AppWindow.Closing` 执行 `Hide()` 并释放 D3D 显存资源，严禁裸调最后一个 `Window.Close()`；
    - 外部 `adb.exe` 仅在 `127.0.0.1:5037` 未监听时以 `CreateNoWindow = true` 执行 `start-server`，**严禁调用 `adb kill-server`**。

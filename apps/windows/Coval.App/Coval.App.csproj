@@ -20,6 +20,10 @@
   <ItemGroup>
     <Content Include="Assets\coval.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\coval.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\drive_phone.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\drive_tablet.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\drive_laptop.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\drive_pc.ico" CopyToOutputDirectory="PreserveNewest" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.6.250205002" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.22621.3233" />
   </ItemGroup>

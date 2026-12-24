@@ -1,19 +1,117 @@
 package dev.coval.app.service
 
+import android.app.Notification
+import android.app.PendingIntent
+import android.app.RemoteInput
+import android.content.Intent
+import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import org.json.JSONObject
+import java.lang.ref.WeakReference
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Registers Coval in Android system Notification Access ("通知使用权") settings
- * for cross-device notification mirroring and inline replies.
+ * Mirrors Android notifications to paired desktop/tablet peers and executes
+ * remote inline replies (RemoteInput) and dismissals.
  */
 class CovalNotificationListenerService : NotificationListenerService() {
+    companion object {
+        private data class ReplyTarget(val intent: PendingIntent, val remoteInput: RemoteInput)
+
+        @Volatile
+        private var activeInstance: WeakReference<CovalNotificationListenerService>? = null
+        private val replyTargets = ConcurrentHashMap<String, ReplyTarget>()
+
+        fun performRemoteAction(key: String, action: String, replyText: String?) {
+            val svc = activeInstance?.get() ?: return
+            when (action) {
+                "dismiss" -> {
+                    replyTargets.remove(key)
+                    runCatching { svc.cancelNotification(key) }
+                }
+                "reply" -> {
+                    val target = replyTargets[key] ?: return
+                    val text = replyText?.trim().orEmpty()
+                    if (text.isEmpty()) return
+                    runCatching {
+                        val fillIn = Intent()
+                        val bundle = Bundle().apply { putCharSequence(target.remoteInput.resultKey, text) }
+                        RemoteInput.addResultsToIntent(arrayOf(target.remoteInput), fillIn, bundle)
+                        target.intent.send(svc.applicationContext, 0, fillIn)
+                    }
+                }
+            }
+        }
+    }
+
     override fun onListenerConnected() {
         super.onListenerConnected()
+        activeInstance = WeakReference(this)
         AndroidSynergyHub.init(applicationContext)
     }
 
+    override fun onListenerDisconnected() {
+        activeInstance = null
+        replyTargets.clear()
+        super.onListenerDisconnected()
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        // Phase 2 notification forwarding hook (only active after user explicitly enables Notification Access).
+        val item = sbn ?: return
+        if (item.packageName == packageName || item.isOngoing) return
+        val n = item.notification ?: return
+        val extras = n.extras ?: return
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val text = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
+            ?: extras.getCharSequence(Notification.EXTRA_TEXT))?.toString()?.trim().orEmpty()
+        if (title.isEmpty() && text.isEmpty()) return
+
+        val replyAction = findReplyTarget(n)
+        if (replyAction != null) replyTargets[item.key] = replyAction else replyTargets.remove(item.key)
+
+        val appName = runCatching {
+            val ai = packageManager.getApplicationInfo(item.packageName, 0)
+            packageManager.getApplicationLabel(ai).toString()
+        }.getOrDefault(item.packageName)
+
+        val payload = JSONObject().apply {
+            put("key", item.key)
+            put("action", "posted")
+            put("packageName", item.packageName)
+            put("appName", appName)
+            put("title", title.take(120))
+            put("text", text.take(400))
+            put("postTimeMs", item.postTime)
+            put("canReply", replyAction != null)
+        }
+        AndroidSynergyHub.broadcastNotificationEvent(payload)
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        val item = sbn ?: return
+        if (item.packageName == packageName) return
+        replyTargets.remove(item.key)
+        val payload = JSONObject().apply {
+            put("key", item.key)
+            put("action", "removed")
+            put("packageName", item.packageName)
+            put("appName", "")
+            put("title", "")
+            put("text", "")
+            put("postTimeMs", System.currentTimeMillis())
+            put("canReply", false)
+        }
+        AndroidSynergyHub.broadcastNotificationEvent(payload)
+    }
+
+    private fun findReplyTarget(notification: Notification): ReplyTarget? {
+        val actions = notification.actions ?: return null
+        for (act in actions) {
+            val pi = act.actionIntent ?: continue
+            val ri = act.remoteInputs?.firstOrNull { it.allowFreeFormInput } ?: continue
+            return ReplyTarget(pi, ri)
+        }
+        return null
     }
 }

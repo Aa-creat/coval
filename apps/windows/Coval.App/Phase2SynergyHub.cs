@@ -1,38 +1,61 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.InteropServices.WindowsRuntime;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Coval.Capabilities;
 using Coval.Core.Protocol;
 using Coval.Core.Security;
 using Coval.Core.Transport;
+using Coval.Core.Vfs;
 using Coval.Platform.Windows;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage.Streams;
 
 namespace Coval.App;
 
-internal sealed record DeviceClipboardState(string DeviceKey, string DeviceName, string Preview, string FullText, string TimeText, long CreatedAtMs);
+internal sealed record DeviceClipboardState(
+    string DeviceKey,
+    string DeviceName,
+    string Preview,
+    string FullText,
+    string TimeText,
+    long CreatedAtMs,
+    byte[]? ImageBytes = null);
 
-internal sealed class Phase2SynergyHub : IDisposable
+internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
 {
+    private readonly DeviceIdentity _identity;
     private readonly ConcurrentDictionary<string, LanTlsSessionTransport> _activeTransports = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<VfsListResultPayload>> _pendingVfsList = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<VfsStatResultPayload>> _pendingVfsStat = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<VfsReadResultPayload>> _pendingVfsRead = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<VfsMutateResultPayload>> _pendingVfsMutate = new(StringComparer.Ordinal);
     private readonly List<DeviceClipboardState> _clipItems = [];
+    private readonly List<RemoteNotificationItem> _notifications = [];
     private readonly object _clipLock = new();
-    private readonly WindowsCloudSyncProvider _cloudSync;
+    private readonly CvdtSessionRegistry _cvdtRegistry = new();
+    private readonly CvdtDataServer _cvdtServer;
+    private readonly CvdtDataClientPool _cvdtPool;
+    private readonly WinFspDriveHost _winFspHost;
+    private readonly ConcurrentDictionary<string, string> _peerPlatforms = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, CancellationTokenSource> _pendingUnmounts = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _syncedClipHashes = new(StringComparer.Ordinal);
     private DispatcherQueue? _dispatcher;
     private string _lastAppliedClipHash = string.Empty;
-    private long _lastAppliedClipMonoMs;
     private bool _clipboardHooked;
 
     public event Action? StateChanged;
 
-    public Phase2SynergyHub()
+    public Phase2SynergyHub(DeviceIdentity identity, TrustStore trustStore)
     {
-        _cloudSync = new WindowsCloudSyncProvider(RequestRemoteVfsListAsync, RequestRemoteVfsReadAsync);
+        _identity = identity;
+        _cvdtServer = new CvdtDataServer(_cvdtRegistry);
+        _cvdtPool = new CvdtDataClientPool(identity, trustStore, _cvdtRegistry);
+        _winFspHost = new WinFspDriveHost(this);
     }
 
     public void AttachUiDispatcher(DispatcherQueue dispatcher)
@@ -42,296 +65,377 @@ internal sealed class Phase2SynergyHub : IDisposable
         {
             _clipboardHooked = true;
             Clipboard.ContentChanged += OnLocalClipboardChanged;
+            Clipboard.HistoryChanged += OnLocalClipboardHistoryChanged;
         }
-        _cloudSync.Start();
+        if (_winFspHost.IsAvailable) WinFspDriveHost.CleanupLegacyCloudSyncEntry();
+        _dispatcher.TryEnqueue(async () =>
+        {
+            await LoadWindowsClipboardHistoryAsync();
+            await CaptureLocalClipboardAsync(targetTransport: null, broadcastAll: false);
+        });
     }
 
-    public void RegisterTransport(string peerId, string peerName, LanTlsSessionTransport transport)
+    public string? GetMountPoint(string peerId) => _winFspHost.GetMountPoint(peerId);
+    public string GetPeerPlatform(string peerId) => _peerPlatforms.TryGetValue(peerId, out string? p) ? p : "android";
+    public void TriggerUiRefresh() => _dispatcher?.TryEnqueue(() => StateChanged?.Invoke());
+
+    public void RegisterCvdtSession(string peerId, LanTlsSessionTransport transport, string localBootId, string remoteBootId, int remotePort)
     {
+        string salt = string.CompareOrdinal(localBootId, remoteBootId) <= 0 ? $"{localBootId}:{remoteBootId}" : $"{remoteBootId}:{localBootId}";
+        CvdtSessionCredentials creds = CvdtProtocol.DeriveSessionCredentials(_identity.SpkiFingerprintBytes, transport.RemoteSpkiFingerprint, salt);
+        _cvdtRegistry.Register(peerId, transport.RemoteHostAddress, remotePort, creds);
+    }
+
+    public Task HandleIncomingCvdtStreamAsync(LanTlsSessionTransport transport, CancellationToken ct) =>
+        _cvdtServer.HandleStreamAsync(transport.PeerDeviceId, transport.RawStream, CvdtProtocol.MagicBytes, ct);
+
+    public void RegisterTransport(string peerId, string peerName, string peerPlatform, LanTlsSessionTransport transport)
+    {
+        if (_pendingUnmounts.TryRemove(peerId, out var prevUnmount)) { try { prevUnmount.Cancel(); prevUnmount.Dispose(); } catch { } }
         _activeTransports[peerId] = transport;
-        _cloudSync.MountDeviceRoot(peerId, peerName);
+        if (!string.IsNullOrWhiteSpace(peerPlatform)) _peerPlatforms[peerId] = peerPlatform;
+        if (_winFspHost.IsAvailable)
+        {
+            _winFspHost.MountDevice(peerId, peerName, peerPlatform);
+            _dispatcher?.TryEnqueue(() => StateChanged?.Invoke());
+        }
+        _dispatcher?.TryEnqueue(async () =>
+        {
+            await LoadWindowsClipboardHistoryAsync();
+            await CaptureLocalClipboardAsync(targetTransport: null, broadcastAll: false);
+            List<DeviceClipboardState> snap;
+            lock (_clipLock) { PruneExpiredClipboardsLocked(); snap = _clipItems.Take(15).Reverse().ToList(); }
+            await ClipboardBlobHelper.SyncHistoryToPeerAsync(transport, snap, SendClipPayloadAsync);
+        });
+    }
+
+    public void ForceUnmountPeer(string peerId)
+    {
+        if (_pendingUnmounts.TryRemove(peerId, out var prev)) { try { prev.Cancel(); prev.Dispose(); } catch { } }
+        _cvdtRegistry.Unregister(peerId);
+        _cvdtPool.ClosePeer(peerId);
+        _winFspHost.UnmountDevice(peerId);
+        _dispatcher?.TryEnqueue(() => StateChanged?.Invoke());
     }
 
     public void UnregisterTransport(string peerId, LanTlsSessionTransport transport)
     {
-        _activeTransports.TryRemove(new KeyValuePair<string, LanTlsSessionTransport>(peerId, transport));
+        if (_activeTransports.TryRemove(new KeyValuePair<string, LanTlsSessionTransport>(peerId, transport)))
+        {
+            _cvdtRegistry.Unregister(peerId); _cvdtPool.ClosePeer(peerId);
+            var cts = new CancellationTokenSource();
+            if (_pendingUnmounts.TryRemove(peerId, out var old)) { try { old.Cancel(); old.Dispose(); } catch { } }
+            _pendingUnmounts[peerId] = cts;
+            _ = Task.Run(async () =>
+            {
+                try { await Task.Delay(20_000, cts.Token).ConfigureAwait(false); if (!_activeTransports.ContainsKey(peerId) && _pendingUnmounts.TryRemove(new KeyValuePair<string, CancellationTokenSource>(peerId, cts))) { _winFspHost.UnmountDevice(peerId); _dispatcher?.TryEnqueue(() => StateChanged?.Invoke()); } }
+                catch { }
+            });
+            _dispatcher?.TryEnqueue(() => StateChanged?.Invoke());
+        }
     }
+
+    public DataTransportProfile GetTransportProfile(string peerId) => _cvdtPool.GetProfile(peerId);
+    public Task<VfsListResultPayload?> ListAsync(string peerId, string posixPath, CancellationToken ct = default) => RequestRemoteVfsListAsync(peerId, posixPath);
+    public Task<VfsStatResultPayload?> StatAsync(string peerId, string posixPath, CancellationToken ct = default) => RequestRemoteVfsStatAsync(peerId, posixPath);
+    public Task<CvdtReadResult> ReadAsync(string peerId, string posixPath, long offset, int length, long knownSize, long knownMtimeMs, ushort priority = 0, CancellationToken ct = default) => _cvdtPool.ReadAsync(peerId, posixPath, offset, length, knownSize, knownMtimeMs, priority, ct);
+    public Task<CovalFsError> WriteAsync(string peerId, string posixPath, long offset, ReadOnlyMemory<byte> data, CvdtWriteFlags flags = CvdtWriteFlags.None, CancellationToken ct = default) => _cvdtPool.WriteAsync(peerId, posixPath, offset, data, flags, ct);
+    public Task<CovalFsError> TruncateAsync(string peerId, string posixPath, long newSize, CancellationToken ct = default) => _cvdtPool.TruncateAsync(peerId, posixPath, newSize, ct);
+    public Task<CovalFsError> FlushCloseAsync(string peerId, string posixPath, CancellationToken ct = default) => _cvdtPool.FlushCloseAsync(peerId, posixPath, ct);
+    public Task<bool> MutateAsync(string peerId, VfsMutateRequestPayload request, CancellationToken ct = default) => RequestRemoteVfsMutateAsync(peerId, request);
+    public void CancelActiveReads(string peerId, string posixPath) => _cvdtPool.CancelActiveReads(peerId, posixPath);
+    public void InvalidatePathCache(string peerId, string posixPath) => _cvdtPool.InvalidatePath(peerId, posixPath);
 
     public async Task HandleIncomingControlAsync(string peerId, string peerName, LanTlsSessionTransport transport, ControlEnvelope env, CancellationToken ct)
     {
         switch (env.Type)
         {
-            case "clipboard_push":
-                HandleIncomingClipboard(peerId, peerName, env.Payload);
-                break;
-            case "vfs_list":
-                await HandleIncomingVfsListAsync(transport, env, ct).ConfigureAwait(false);
-                break;
+            case "clipboard_push": HandleIncomingClipboard(peerId, peerName, env.Payload); break;
+            case "notification_event": HandleIncomingNotification(peerId, peerName, env.Payload); break;
+            case "vfs_list": await HandleIncomingVfsListAsync(transport, env, ct).ConfigureAwait(false); break;
             case "vfs_list_result":
-                if (env.ReplyTo is not null && _pendingVfsList.TryRemove(env.ReplyTo, out var listTcs))
-                {
-                    VfsListResultPayload? res = env.Payload.Deserialize(Phase2JsonContext.Default.VfsListResultPayload);
-                    if (res is not null) listTcs.TrySetResult(res);
-                }
+                if (env.ReplyTo is not null && _pendingVfsList.TryRemove(env.ReplyTo, out var listTcs) && env.Payload.Deserialize(Phase2JsonContext.Default.VfsListResultPayload) is { } listRes) listTcs.TrySetResult(listRes);
                 break;
-            case "vfs_read":
-                await HandleIncomingVfsReadAsync(transport, env, ct).ConfigureAwait(false);
+            case "vfs_stat": await HandleIncomingVfsStatAsync(transport, env, ct).ConfigureAwait(false); break;
+            case "vfs_stat_result":
+                if (env.ReplyTo is not null && _pendingVfsStat.TryRemove(env.ReplyTo, out var statTcs) && env.Payload.Deserialize(Phase2JsonContext.Default.VfsStatResultPayload) is { } statRes) statTcs.TrySetResult(statRes);
                 break;
+            case "vfs_read": await HandleIncomingVfsReadAsync(transport, env, ct).ConfigureAwait(false); break;
             case "vfs_read_result":
-                if (env.ReplyTo is not null && _pendingVfsRead.TryRemove(env.ReplyTo, out var readTcs))
-                {
-                    VfsReadResultPayload? res = env.Payload.Deserialize(Phase2JsonContext.Default.VfsReadResultPayload);
-                    if (res is not null) readTcs.TrySetResult(res);
-                }
+                if (env.ReplyTo is not null && _pendingVfsRead.TryRemove(env.ReplyTo, out var readTcs) && env.Payload.Deserialize(Phase2JsonContext.Default.VfsReadResultPayload) is { } readRes) readTcs.TrySetResult(readRes);
                 break;
-            case "vfs_mutate":
-                await HandleIncomingVfsMutateAsync(transport, env, ct).ConfigureAwait(false);
+            case "vfs_mutate": await HandleIncomingVfsMutateAsync(transport, env, ct).ConfigureAwait(false); break;
+            case "vfs_mutate_result":
+                if (env.ReplyTo is not null && _pendingVfsMutate.TryRemove(env.ReplyTo, out var mutTcs) && env.Payload.Deserialize(Phase2JsonContext.Default.VfsMutateResultPayload) is { } mutRes) mutTcs.TrySetResult(mutRes);
                 break;
         }
+    }
+
+    private void HandleIncomingNotification(string peerId, string peerName, JsonElement payload)
+    {
+        NotificationEventPayload? ev = payload.Deserialize(Phase2JsonContext.Default.NotificationEventPayload);
+        if (ev is null || string.IsNullOrWhiteSpace(ev.Key)) return;
+        lock (_clipLock)
+        {
+            _notifications.RemoveAll(n => n.PeerId == peerId && n.Key == ev.Key);
+            if (ev.Action != "removed")
+            {
+                _notifications.Insert(0, new RemoteNotificationItem(peerId, peerName, ev.Key, ev.AppName, ev.Title, ev.Text, ev.PostTimeMs, ev.CanReply));
+                if (_notifications.Count > 30) _notifications.RemoveRange(30, _notifications.Count - 30);
+            }
+        }
+        _dispatcher?.TryEnqueue(() => StateChanged?.Invoke());
+    }
+
+    public async Task SendNotificationActionAsync(string peerId, string key, string action, string? replyText = null)
+    {
+        if (!_activeTransports.TryGetValue(peerId, out LanTlsSessionTransport? t) || !t.IsConnected) return;
+        if (action == "dismiss") { lock (_clipLock) { _notifications.RemoveAll(n => n.PeerId == peerId && n.Key == key); } _dispatcher?.TryEnqueue(() => StateChanged?.Invoke()); }
+        JsonElement elem = JsonSerializer.SerializeToElement(new NotificationActionPayload(key, action, replyText), Phase2JsonContext.Default.NotificationActionPayload);
+        long now = MonotonicClock.NowMs();
+        try { await t.SendControlAsync(new ControlEnvelope(5, $"na-{now}-{Random.Shared.Next(1000, 9999)}", null, now, "notification_action", elem), CancellationToken.None).ConfigureAwait(false); } catch { }
     }
 
     private void HandleIncomingClipboard(string peerId, string peerName, JsonElement payload)
     {
         ClipboardPushPayload? msg = payload.Deserialize(Phase2JsonContext.Default.ClipboardPushPayload);
-        if (msg is null || ClipboardGuard.ShouldBlockSensitive(msg.Text, msg.IsSensitive) || !ClipboardGuard.IsWithinInlineLimit(msg.Text))
+        if (msg is null || msg.IsSensitive) return;
+        string srcName = string.IsNullOrWhiteSpace(msg.SourceDeviceName) ? peerName : msg.SourceDeviceName;
+
+        if (!string.IsNullOrEmpty(msg.BlobPath))
         {
+            _ = Task.Run(async () =>
+            {
+                byte[]? imgBytes = await ClipboardBlobHelper.ReadRemoteBlobAsync(this, peerId, msg.BlobPath, msg.BlobSize).ConfigureAwait(false);
+                if (imgBytes is not { Length: > 0 }) return;
+                bool isNew = RecordClipAndCheckNew(Convert.ToHexStringLower(SHA256.HashData(imgBytes)), srcName, "[图片]", imgBytes);
+                _dispatcher?.TryEnqueue(async () => { if (isNew && !msg.HistorySync) await ClipboardBlobHelper.SetWindowsClipboardImageAsync(imgBytes); StateChanged?.Invoke(); });
+            });
             return;
         }
-
-        string normalized = msg.Text.Replace("\r\n", "\n");
-        string hash = ClipboardGuard.ComputeSha256Hex(normalized);
-        long now = MonotonicClock.NowMs();
-        lock (_clipLock)
-        {
-            UpsertDedupClipboardLocked(hash, string.IsNullOrWhiteSpace(msg.SourceDeviceName) ? peerName : msg.SourceDeviceName, msg.Text);
-            if (hash == _lastAppliedClipHash && now - _lastAppliedClipMonoMs < 15_000)
-            {
-                _dispatcher?.TryEnqueue(() => StateChanged?.Invoke());
-                return;
-            }
-            _lastAppliedClipHash = hash;
-            _lastAppliedClipMonoMs = now;
-        }
-
-        _dispatcher?.TryEnqueue(() =>
+        if (!string.IsNullOrEmpty(msg.ImageB64))
         {
             try
             {
-                var pkg = new DataPackage();
-                pkg.SetText(msg.Text);
-                Clipboard.SetContent(pkg);
+                byte[] imgBytes = Convert.FromBase64String(msg.ImageB64);
+                if (imgBytes.Length == 0 || imgBytes.Length > ClipboardBlobHelper.MaxOffloadImageBytes) return;
+                bool isNew = RecordClipAndCheckNew(Convert.ToHexStringLower(SHA256.HashData(imgBytes)), srcName, "[图片]", imgBytes);
+                _dispatcher?.TryEnqueue(async () => { if (isNew && !msg.HistorySync) await ClipboardBlobHelper.SetWindowsClipboardImageAsync(imgBytes); StateChanged?.Invoke(); });
             }
             catch { }
+            return;
+        }
+        if (ClipboardGuard.ShouldBlockSensitive(msg.Text, msg.IsSensitive) || !ClipboardGuard.IsWithinInlineLimit(msg.Text)) return;
+        bool isNewText = RecordClipAndCheckNew(ClipboardGuard.ComputeSha256Hex(msg.Text.Replace("\r\n", "\n")), srcName, msg.Text);
+        _dispatcher?.TryEnqueue(() =>
+        {
+            if (isNewText && !msg.HistorySync) { try { var pkg = new DataPackage(); pkg.SetText(msg.Text); Clipboard.SetContent(pkg); } catch { } }
             StateChanged?.Invoke();
         });
     }
 
-    private async void OnLocalClipboardChanged(object? sender, object e)
+    private async void OnLocalClipboardChanged(object? sender, object e) => await CaptureLocalClipboardAsync(targetTransport: null, broadcastAll: true);
+    private async void OnLocalClipboardHistoryChanged(object? sender, ClipboardHistoryChangedEventArgs e) => await LoadWindowsClipboardHistoryAsync();
+    private async Task LoadWindowsClipboardHistoryAsync()
     {
         try
         {
-            DataPackageView view = Clipboard.GetContent();
-            if (!view.Contains(StandardDataFormats.Text)) return;
-            string text = await view.GetTextAsync();
-            if (ClipboardGuard.ShouldBlockSensitive(text, platformMarkedSensitive: false) || !ClipboardGuard.IsWithinInlineLimit(text))
-            {
-                return;
-            }
-
-            string normalized = text.Replace("\r\n", "\n");
-            string hash = ClipboardGuard.ComputeSha256Hex(normalized);
-            long now = MonotonicClock.NowMs();
-            lock (_clipLock)
-            {
-                if (hash == _lastAppliedClipHash && now - _lastAppliedClipMonoMs < 15_000)
-                {
-                    return;
-                }
-                _lastAppliedClipHash = hash;
-                _lastAppliedClipMonoMs = now;
-                UpsertDedupClipboardLocked(hash, Environment.MachineName, text);
-            }
+            ClipboardHistoryItemsResult res = await Clipboard.GetHistoryItemsAsync();
+            if (res.Status != ClipboardHistoryItemsResultStatus.Success || res.Items.Count == 0) return;
+            foreach (ClipboardHistoryItem hi in res.Items.Reverse()) await RecordDataPackageViewAsync(hi.Content, Environment.MachineName, targetTransport: null, broadcastAll: false);
             StateChanged?.Invoke();
-            await BroadcastClipboardAsync(text, hash).ConfigureAwait(false);
         }
         catch { }
     }
-
-    public async Task BroadcastClipboardAsync(string text, string? precomputedHash = null)
+    private async Task CaptureLocalClipboardAsync(LanTlsSessionTransport? targetTransport, bool broadcastAll)
     {
-        if (_activeTransports.IsEmpty) return;
-        string hash = precomputedHash ?? ClipboardGuard.ComputeSha256Hex(text);
-        var payload = new ClipboardPushPayload(text, hash, Environment.MachineName, false);
-        JsonElement elem = JsonSerializer.SerializeToElement(payload, Phase2JsonContext.Default.ClipboardPushPayload);
-        long now = MonotonicClock.NowMs();
-        var env = new ControlEnvelope(5, $"clip-{now}-{Random.Shared.Next(1000, 9999)}", null, now, "clipboard_push", elem);
+        try { await RecordDataPackageViewAsync(Clipboard.GetContent(), Environment.MachineName, targetTransport, broadcastAll); StateChanged?.Invoke(); } catch { }
+    }
 
-        foreach (LanTlsSessionTransport transport in _activeTransports.Values)
+    private async Task RecordDataPackageViewAsync(DataPackageView view, string srcName, LanTlsSessionTransport? targetTransport, bool broadcastAll)
+    {
+        if (view.Contains(StandardDataFormats.Bitmap))
         {
-            if (!transport.IsConnected) continue;
-            try { await transport.SendControlAsync(env, CancellationToken.None).ConfigureAwait(false); } catch { }
+            (byte[]? bytes, string mime) = await ClipboardBlobHelper.ReadClipboardBitmapAsync(view);
+            if (bytes is { Length: > 0 })
+            {
+                string hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
+                bool isNew = RecordClipAndCheckNew(hash, srcName, "[图片]", bytes);
+                ClipboardPushPayload imgPayload = bytes.Length > ClipboardBlobHelper.InlineImageThresholdBytes
+                    ? new ClipboardPushPayload("", hash, srcName, false, null, mime, false, ClipboardBlobHelper.WriteLocalBlobPosixPath(bytes, hash, mime), bytes.Length)
+                    : new ClipboardPushPayload("", hash, srcName, false, Convert.ToBase64String(bytes), mime);
+                if (targetTransport is not null && targetTransport.IsConnected) await SendClipPayloadAsync(targetTransport, imgPayload).ConfigureAwait(false);
+                else if (broadcastAll && isNew) await BroadcastClipPayloadAsync(imgPayload).ConfigureAwait(false);
+                return;
+            }
+        }
+        if (!view.Contains(StandardDataFormats.Text)) return;
+        string text = await view.GetTextAsync();
+        if (ClipboardGuard.ShouldBlockSensitive(text, false) || !ClipboardGuard.IsWithinInlineLimit(text)) return;
+        string textHash = ClipboardGuard.ComputeSha256Hex(text.Replace("\r\n", "\n"));
+        bool isNewText = RecordClipAndCheckNew(textHash, srcName, text);
+        var payload = new ClipboardPushPayload(text, textHash, srcName, false);
+        if (targetTransport is not null && targetTransport.IsConnected) await SendClipPayloadAsync(targetTransport, payload).ConfigureAwait(false);
+        else if (broadcastAll && isNewText) await BroadcastClipPayloadAsync(payload).ConfigureAwait(false);
+    }
+
+    private bool RecordClipAndCheckNew(string hash, string srcName, string text, byte[]? imgBytes = null)
+    {
+        lock (_clipLock)
+        {
+            bool isNew = hash != _lastAppliedClipHash && !_syncedClipHashes.Contains(hash);
+            UpsertDedupClipboardLocked(hash, srcName, text, imgBytes);
+            if (isNew) { _lastAppliedClipHash = hash; if (_syncedClipHashes.Count > 128) _syncedClipHashes.Clear(); _syncedClipHashes.Add(hash); }
+            return isNew;
         }
     }
 
-    private async Task HandleIncomingVfsListAsync(LanTlsSessionTransport transport, ControlEnvelope reqEnv, CancellationToken ct)
+    private static Task SendClipPayloadAsync(LanTlsSessionTransport t, ClipboardPushPayload payload)
     {
-        VfsListRequestPayload? req = reqEnv.Payload.Deserialize(Phase2JsonContext.Default.VfsListRequestPayload);
-        string safePath = ClipboardGuard.NormalizeSafePosixPath(req?.Path);
-        VfsListResultPayload result = SingleSyncRootManager.ListLocalRoot(safePath);
-        JsonElement elem = JsonSerializer.SerializeToElement(result, Phase2JsonContext.Default.VfsListResultPayload);
+        JsonElement elem = JsonSerializer.SerializeToElement(payload, Phase2JsonContext.Default.ClipboardPushPayload);
         long now = MonotonicClock.NowMs();
-        var resp = new ControlEnvelope(5, $"vfs-{now}-{Random.Shared.Next(1000, 9999)}", reqEnv.Id, now, "vfs_list_result", elem);
-        await transport.SendControlAsync(resp, ct).ConfigureAwait(false);
+        return t.SendControlAsync(new ControlEnvelope(5, $"clip-{now}-{Random.Shared.Next(1000, 9999)}", null, now, "clipboard_push", elem), CancellationToken.None).AsTask();
     }
 
-    private async Task HandleIncomingVfsReadAsync(LanTlsSessionTransport transport, ControlEnvelope reqEnv, CancellationToken ct)
+    private async Task BroadcastClipPayloadAsync(ClipboardPushPayload payload)
     {
-        VfsReadRequestPayload? req = reqEnv.Payload.Deserialize(Phase2JsonContext.Default.VfsReadRequestPayload);
-        string safePath = ClipboardGuard.NormalizeSafePosixPath(req?.Path);
-        VfsReadResultPayload result = SingleSyncRootManager.ReadLocalFileChunk(safePath, req?.Offset ?? 0, req?.Length ?? SingleSyncRootManager.MaxReadChunkBytes);
-        JsonElement elem = JsonSerializer.SerializeToElement(result, Phase2JsonContext.Default.VfsReadResultPayload);
-        long now = MonotonicClock.NowMs();
-        var resp = new ControlEnvelope(5, $"vfr-{now}-{Random.Shared.Next(1000, 9999)}", reqEnv.Id, now, "vfs_read_result", elem);
-        await transport.SendControlAsync(resp, ct).ConfigureAwait(false);
+        if (_activeTransports.IsEmpty) return;
+        foreach (LanTlsSessionTransport t in _activeTransports.Values)
+            if (t.IsConnected) { try { await SendClipPayloadAsync(t, payload).ConfigureAwait(false); } catch { } }
     }
 
-    private async Task HandleIncomingVfsMutateAsync(LanTlsSessionTransport transport, ControlEnvelope reqEnv, CancellationToken ct)
+    public Task BroadcastClipboardAsync(string text, string? precomputedHash = null) =>
+        BroadcastClipPayloadAsync(new ClipboardPushPayload(text, precomputedHash ?? ClipboardGuard.ComputeSha256Hex(text), Environment.MachineName, false));
+
+    private Task HandleIncomingVfsListAsync(LanTlsSessionTransport t, ControlEnvelope e, CancellationToken ct)
     {
-        VfsMutateRequestPayload? req = reqEnv.Payload.Deserialize(Phase2JsonContext.Default.VfsMutateRequestPayload);
-        VfsMutateResultPayload result = req is null
-            ? new VfsMutateResultPayload(false, "无效请求")
-            : SingleSyncRootManager.MutateLocalPath(req);
-        JsonElement elem = JsonSerializer.SerializeToElement(result, Phase2JsonContext.Default.VfsMutateResultPayload);
+        VfsListRequestPayload? r = e.Payload.Deserialize(Phase2JsonContext.Default.VfsListRequestPayload);
+        return SendReplyAsync(t, "vfs_list_result", e.Id, JsonSerializer.SerializeToElement(SingleSyncRootManager.ListLocalRoot(ClipboardGuard.NormalizeSafePosixPath(r?.Path), r?.Cursor ?? 0, r?.Limit ?? SingleSyncRootManager.DefaultListPageSize), Phase2JsonContext.Default.VfsListResultPayload), ct);
+    }
+    private Task HandleIncomingVfsStatAsync(LanTlsSessionTransport t, ControlEnvelope e, CancellationToken ct) =>
+        SendReplyAsync(t, "vfs_stat_result", e.Id, JsonSerializer.SerializeToElement(SingleSyncRootManager.StatLocalPath(ClipboardGuard.NormalizeSafePosixPath(e.Payload.Deserialize(Phase2JsonContext.Default.VfsStatRequestPayload)?.Path)), Phase2JsonContext.Default.VfsStatResultPayload), ct);
+    private Task HandleIncomingVfsReadAsync(LanTlsSessionTransport t, ControlEnvelope e, CancellationToken ct)
+    {
+        VfsReadRequestPayload? r = e.Payload.Deserialize(Phase2JsonContext.Default.VfsReadRequestPayload);
+        return SendReplyAsync(t, "vfs_read_result", e.Id, JsonSerializer.SerializeToElement(SingleSyncRootManager.ReadLocalFileChunk(ClipboardGuard.NormalizeSafePosixPath(r?.Path), r?.Offset ?? 0, r?.Length ?? SingleSyncRootManager.MaxReadChunkBytes), Phase2JsonContext.Default.VfsReadResultPayload), ct);
+    }
+    private Task HandleIncomingVfsMutateAsync(LanTlsSessionTransport t, ControlEnvelope e, CancellationToken ct)
+    {
+        VfsMutateRequestPayload? r = e.Payload.Deserialize(Phase2JsonContext.Default.VfsMutateRequestPayload);
+        return SendReplyAsync(t, "vfs_mutate_result", e.Id, JsonSerializer.SerializeToElement(r is null ? new VfsMutateResultPayload(false, "无效请求") : SingleSyncRootManager.MutateLocalPath(r), Phase2JsonContext.Default.VfsMutateResultPayload), ct);
+    }
+    private static Task SendReplyAsync(LanTlsSessionTransport t, string type, string replyTo, JsonElement payload, CancellationToken ct)
+    {
         long now = MonotonicClock.NowMs();
-        var resp = new ControlEnvelope(5, $"vfm-{now}-{Random.Shared.Next(1000, 9999)}", reqEnv.Id, now, "vfs_mutate_result", elem);
-        await transport.SendControlAsync(resp, ct).ConfigureAwait(false);
+        return t.SendControlAsync(new ControlEnvelope(5, $"vr-{now}-{Random.Shared.Next(1000, 9999)}", replyTo, now, type, payload), ct).AsTask();
     }
 
     public async Task<VfsListResultPayload?> RequestRemoteVfsListAsync(string peerId, string posixPath)
     {
         if (!_activeTransports.TryGetValue(peerId, out LanTlsSessionTransport? transport) || !transport.IsConnected) return null;
         string safePath = ClipboardGuard.NormalizeSafePosixPath(posixPath);
-        long now = MonotonicClock.NowMs();
-        string reqId = $"vfsq-{now}-{Random.Shared.Next(1000, 9999)}";
-        var tcs = new TaskCompletionSource<VfsListResultPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pendingVfsList[reqId] = tcs;
+        var merged = new List<VfsEntryDto>();
+        int cursor = 0;
+        for (int pageIdx = 0; pageIdx < 200; pageIdx++)
+        {
+            long now = MonotonicClock.NowMs();
+            string reqId = $"vfsq-{now}-{Random.Shared.Next(1000, 9999)}";
+            var tcs = new TaskCompletionSource<VfsListResultPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _pendingVfsList[reqId] = tcs;
+            VfsListResultPayload? page;
+            try
+            {
+                JsonElement elem = JsonSerializer.SerializeToElement(new VfsListRequestPayload(safePath, cursor, SingleSyncRootManager.DefaultListPageSize), Phase2JsonContext.Default.VfsListRequestPayload);
+                await transport.SendControlAsync(new ControlEnvelope(5, reqId, null, now, "vfs_list", elem), CancellationToken.None).ConfigureAwait(false);
+                using var cts = new CancellationTokenSource(SingleSyncRootLayout.FetchDataProgressTimeoutMs);
+                await using var reg = cts.Token.Register(() => tcs.TrySetCanceled());
+                page = await tcs.Task.ConfigureAwait(false);
+            }
+            catch { return merged.Count > 0 ? new VfsListResultPayload(safePath, true, null, merged) : null; }
+            finally { _pendingVfsList.TryRemove(reqId, out _); }
+            if (page is null || !page.Ok) return merged.Count > 0 ? new VfsListResultPayload(safePath, true, null, merged) : page;
+            merged.AddRange(page.Entries);
+            if (!page.HasMore || page.NextCursor <= cursor || page.Entries.Count == 0) break;
+            cursor = page.NextCursor;
+        }
+        return new VfsListResultPayload(safePath, true, null, merged);
+    }
+
+    public async Task<VfsStatResultPayload?> RequestRemoteVfsStatAsync(string peerId, string posixPath)
+    {
+        if (!_activeTransports.TryGetValue(peerId, out LanTlsSessionTransport? t) || !t.IsConnected) return null;
+        string safePath = ClipboardGuard.NormalizeSafePosixPath(posixPath);
+        long now = MonotonicClock.NowMs(); string reqId = $"vstq-{now}-{Random.Shared.Next(1000, 9999)}";
+        var tcs = new TaskCompletionSource<VfsStatResultPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pendingVfsStat[reqId] = tcs;
         try
         {
-            JsonElement elem = JsonSerializer.SerializeToElement(new VfsListRequestPayload(safePath), Phase2JsonContext.Default.VfsListRequestPayload);
-            await transport.SendControlAsync(new ControlEnvelope(5, reqId, null, now, "vfs_list", elem), CancellationToken.None).ConfigureAwait(false);
+            await t.SendControlAsync(new ControlEnvelope(5, reqId, null, now, "vfs_stat", JsonSerializer.SerializeToElement(new VfsStatRequestPayload(safePath), Phase2JsonContext.Default.VfsStatRequestPayload)), CancellationToken.None).ConfigureAwait(false);
             using var cts = new CancellationTokenSource(SingleSyncRootLayout.FetchDataProgressTimeoutMs);
             await using var reg = cts.Token.Register(() => tcs.TrySetCanceled());
             return await tcs.Task.ConfigureAwait(false);
         }
-        catch { return null; }
-        finally { _pendingVfsList.TryRemove(reqId, out _); }
+        catch { return null; } finally { _pendingVfsStat.TryRemove(reqId, out _); }
     }
 
     public async Task<VfsReadResultPayload?> RequestRemoteVfsReadAsync(string peerId, string posixPath, long offset, int length)
     {
-        if (!_activeTransports.TryGetValue(peerId, out LanTlsSessionTransport? transport) || !transport.IsConnected) return null;
+        if (_cvdtRegistry.TryGet(peerId, out _)) { CvdtReadResult bin = await _cvdtPool.ReadAsync(peerId, posixPath, offset, length, 0, 0).ConfigureAwait(false); if (bin.Ok) return new VfsReadResultPayload(posixPath, offset, true, bin.Eof, 0, Convert.ToBase64String(bin.Data), null); }
+        if (!_activeTransports.TryGetValue(peerId, out LanTlsSessionTransport? t) || !t.IsConnected) return null;
         string safePath = ClipboardGuard.NormalizeSafePosixPath(posixPath);
-        long now = MonotonicClock.NowMs();
-        string reqId = $"vfrq-{now}-{Random.Shared.Next(1000, 9999)}";
+        long now = MonotonicClock.NowMs(); string reqId = $"vfrq-{now}-{Random.Shared.Next(1000, 9999)}";
         var tcs = new TaskCompletionSource<VfsReadResultPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pendingVfsRead[reqId] = tcs;
         try
         {
-            JsonElement elem = JsonSerializer.SerializeToElement(new VfsReadRequestPayload(safePath, offset, length), Phase2JsonContext.Default.VfsReadRequestPayload);
-            await transport.SendControlAsync(new ControlEnvelope(5, reqId, null, now, "vfs_read", elem), CancellationToken.None).ConfigureAwait(false);
+            await t.SendControlAsync(new ControlEnvelope(5, reqId, null, now, "vfs_read", JsonSerializer.SerializeToElement(new VfsReadRequestPayload(safePath, offset, length), Phase2JsonContext.Default.VfsReadRequestPayload)), CancellationToken.None).ConfigureAwait(false);
             using var cts = new CancellationTokenSource(SingleSyncRootLayout.FetchDataProgressTimeoutMs);
             await using var reg = cts.Token.Register(() => tcs.TrySetCanceled());
             return await tcs.Task.ConfigureAwait(false);
         }
-        catch { return null; }
-        finally { _pendingVfsRead.TryRemove(reqId, out _); }
+        catch { return null; } finally { _pendingVfsRead.TryRemove(reqId, out _); }
+    }
+
+    private async Task<bool> RequestRemoteVfsMutateAsync(string peerId, VfsMutateRequestPayload req)
+    {
+        if (!_activeTransports.TryGetValue(peerId, out LanTlsSessionTransport? t) || !t.IsConnected) return false;
+        long now = MonotonicClock.NowMs(); string reqId = $"vfmq-{now}-{Random.Shared.Next(1000, 9999)}";
+        var tcs = new TaskCompletionSource<VfsMutateResultPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pendingVfsMutate[reqId] = tcs;
+        try
+        {
+            await t.SendControlAsync(new ControlEnvelope(5, reqId, null, now, "vfs_mutate", JsonSerializer.SerializeToElement(req, Phase2JsonContext.Default.VfsMutateRequestPayload)), CancellationToken.None).ConfigureAwait(false);
+            using var cts = new CancellationTokenSource(SingleSyncRootLayout.FetchDataProgressTimeoutMs);
+            await using var reg = cts.Token.Register(() => tcs.TrySetCanceled());
+            return (await tcs.Task.ConfigureAwait(false)).Ok;
+        }
+        catch { return false; } finally { _pendingVfsMutate.TryRemove(reqId, out _); }
     }
 
     public ScrollViewer BuildFeaturesView(IReadOnlyList<TrustedPeerRecord> trustedPeers, Func<string, bool> isOnline)
     {
-        StackPanel root = AppLocalState.CreatePageContainer("协同功能");
-
-        // Card 1: Native Windows Explorer Cloud Drive (Mount Full Device Roots)
-        var vfsPanel = new StackPanel { Spacing = 10 };
-        vfsPanel.Children.Add(new TextBlock { Text = "设备文件云盘（资源管理器原生挂载）", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        vfsPanel.Children.Add(new TextBlock
-        {
-            Text = $"{_cloudSync.StatusSummary}\n已在线设备的完整根目录会直接挂载在资源管理器中，可像本地文件夹一样直接打开、复制、剪切与粘贴。",
-            TextWrapping = TextWrapping.Wrap,
-            Opacity = 0.78
-        });
-
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-        Button openRootBtn = AppLocalState.CreatePrimaryButton("在资源管理器中打开 Coval");
-        openRootBtn.Click += (_, _) =>
-        {
-            string dir = SingleSyncRootManager.EnsureRootDirectory();
-            try { Process.Start(new ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true }); } catch { }
-        };
-        actions.Children.Add(openRootBtn);
-
-        foreach (TrustedPeerRecord peer in trustedPeers)
-        {
-            if (!isOnline(peer.DeviceId)) continue;
-            var peerBtn = new Button { Content = $"打开「{peer.DisplayName}」根目录" };
-            string peerDir = SingleSyncRootLayout.GetDeviceVirtualFolderPath(peer.DisplayName);
-            peerBtn.Click += (_, _) =>
-            {
-                _cloudSync.MountDeviceRoot(peer.DeviceId, peer.DisplayName);
-                try { Process.Start(new ProcessStartInfo("explorer.exe", peerDir) { UseShellExecute = true }); } catch { }
-            };
-            actions.Children.Add(peerBtn);
-        }
-        vfsPanel.Children.Add(actions);
-        root.Children.Add(AppLocalState.WrapFluentCard(vfsPanel));
-
-        // Card 2: Multi-device Real-time Clipboard (Unlimited count, 24h retention, deduped by normalized hash)
-        var clipPanel = new StackPanel { Spacing = 10 };
-        clipPanel.Children.Add(new TextBlock { Text = "多端剪贴板", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        clipPanel.Children.Add(new TextBlock { Text = "展示最近 24 小时内所有设备的全部剪贴板内容（无条数上限，相同内容自动去重）。", TextWrapping = TextWrapping.Wrap, Opacity = 0.78 });
         List<DeviceClipboardState> items;
-        lock (_clipLock)
-        {
-            PruneExpiredClipboardsLocked();
-            items = [.. _clipItems];
-        }
-        if (items.Count == 0)
-        {
-            clipPanel.Children.Add(new TextBlock { Text = "暂无同步内容，在任意设备复制文本即可查看。", Opacity = 0.68 });
-        }
-        else
-        {
-            foreach (DeviceClipboardState item in items)
-            {
-                clipPanel.Children.Add(AppLocalState.CreateMetricTile($"{item.DeviceName} · {item.TimeText}", item.Preview));
-            }
-        }
-        root.Children.Add(AppLocalState.WrapFluentCard(clipPanel));
-        return new ScrollViewer { Content = root };
+        List<RemoteNotificationItem> notifs;
+        lock (_clipLock) { PruneExpiredClipboardsLocked(); items = [.. _clipItems]; notifs = [.. _notifications]; }
+        return SynergyHubViewBuilder.Build(this, trustedPeers, isOnline, items, notifs);
     }
 
-    private void UpsertDedupClipboardLocked(string contentHash, string deviceName, string text)
+    private void UpsertDedupClipboardLocked(string contentHash, string deviceName, string text, byte[]? imageBytes = null)
     {
         PruneExpiredClipboardsLocked();
         string preview = text.Replace("\r", " ").Replace("\n", " ").Trim();
         if (preview.Length > 140) preview = preview[..140] + "...";
         _clipItems.RemoveAll(x => x.DeviceKey == contentHash);
-        _clipItems.Insert(0, new DeviceClipboardState(contentHash, deviceName, preview, text, DateTime.Now.ToString("HH:mm:ss"), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+        _clipItems.Insert(0, new DeviceClipboardState(contentHash, deviceName, preview, text, DateTime.Now.ToString("HH:mm:ss"), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), imageBytes));
     }
 
-    private void PruneExpiredClipboardsLocked()
-    {
-        long cutoff = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 86_400_000L;
-        _clipItems.RemoveAll(x => x.CreatedAtMs < cutoff);
-    }
+    private void PruneExpiredClipboardsLocked() => _clipItems.RemoveAll(x => x.CreatedAtMs < DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 86_400_000L);
 
     public void Dispose()
     {
-        if (_clipboardHooked)
-        {
-            Clipboard.ContentChanged -= OnLocalClipboardChanged;
-            _clipboardHooked = false;
-        }
-        _cloudSync.Dispose();
+        foreach (var cts in _pendingUnmounts.Values) { try { cts.Cancel(); cts.Dispose(); } catch { } }
+        _pendingUnmounts.Clear();
+        if (_clipboardHooked) { Clipboard.ContentChanged -= OnLocalClipboardChanged; Clipboard.HistoryChanged -= OnLocalClipboardHistoryChanged; _clipboardHooked = false; }
+        _winFspHost.Dispose(); _cvdtPool.Dispose();
     }
 }
