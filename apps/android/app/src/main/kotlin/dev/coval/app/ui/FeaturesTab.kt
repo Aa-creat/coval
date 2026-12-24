@@ -51,7 +51,7 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
     val context = LocalContext.current
     LaunchedEffect(Unit) { AndroidSynergyHub.init(context) }
 
-    val clipHistory by AndroidSynergyHub.clipHistory.collectAsState()
+    val deviceClipboards by AndroidSynergyHub.deviceClipboards.collectAsState()
     val connectedIds by AndroidSynergyHub.onlinePeerIds.collectAsState()
     val trustedPeers = remember(connectedIds) { AndroidTrustStore.loadAll(context) }
     val onlinePeers = remember(trustedPeers, connectedIds) {
@@ -152,10 +152,10 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Icon(Icons.Rounded.ContentPaste, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text(text = "多端自动剪贴板", style = MaterialTheme.typography.titleLarge)
+                        Text(text = "所有设备当前剪贴板", style = MaterialTheme.typography.titleLarge)
                     }
                     Text(
-                        text = "收到电脑或其他设备复制的内容会自动写入本机剪贴板；在本机复制后切回或停留于 Coval 会自动推送至所有在线设备（自动拦截敏感密码）。",
+                        text = "电脑复制可在后台自动写入本机；本机受 Android 10+ 系统限制需在前台/切回 Coval 时自动同步（Phase 4 启用输入法/特权层后支持全后台双向同步）。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -164,31 +164,31 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
                         onClick = { feedbackBanner = AndroidSynergyHub.sendCurrentSystemClipboard(context) },
                         shape = RoundedCornerShape(20.dp)
                     ) {
-                        Text("立即同步当前剪贴板")
+                        Text("立即同步本机剪贴板")
                     }
 
-                    if (clipHistory.isEmpty()) {
+                    if (deviceClipboards.isEmpty()) {
                         Text(
-                            text = "暂无同步记录",
+                            text = "暂无设备剪贴板内容",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
-                        clipHistory.take(6).forEach { rec ->
+                        deviceClipboards.forEach { rec ->
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
                                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                         cm?.setPrimaryClip(ClipData.newPlainText("Coval", rec.fullText))
-                                        feedbackBanner = "已复制到本机剪贴板"
+                                        feedbackBanner = "已复制「${rec.deviceName}」的剪贴板内容"
                                     },
                                 shape = RoundedCornerShape(16.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh
                             ) {
                                 Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                                     Text(
-                                        text = "${rec.sourceName} · ${rec.timeText}",
+                                        text = "${rec.deviceName} · ${rec.timeText}",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.primary
                                     )

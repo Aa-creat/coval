@@ -13,14 +13,14 @@ using Windows.ApplicationModel.DataTransfer;
 
 namespace Coval.App;
 
-internal sealed record ClipboardHistoryItem(string SourceName, string Preview, string FullText, string TimeText);
+internal sealed record DeviceClipboardState(string DeviceKey, string DeviceName, string Preview, string FullText, string TimeText);
 
 internal sealed class Phase2SynergyHub : IDisposable
 {
     private readonly ConcurrentDictionary<string, LanTlsSessionTransport> _activeTransports = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<VfsListResultPayload>> _pendingVfsList = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<VfsReadResultPayload>> _pendingVfsRead = new(StringComparer.Ordinal);
-    private readonly List<ClipboardHistoryItem> _clipHistory = [];
+    private readonly Dictionary<string, DeviceClipboardState> _deviceClipboards = new(StringComparer.Ordinal);
     private readonly object _clipLock = new();
     private readonly WindowsCloudSyncProvider _cloudSync;
     private DispatcherQueue? _dispatcher;
@@ -62,7 +62,7 @@ internal sealed class Phase2SynergyHub : IDisposable
         switch (env.Type)
         {
             case "clipboard_push":
-                HandleIncomingClipboard(peerName, env.Payload);
+                HandleIncomingClipboard(peerId, peerName, env.Payload);
                 break;
             case "vfs_list":
                 await HandleIncomingVfsListAsync(transport, env, ct).ConfigureAwait(false);
@@ -90,7 +90,7 @@ internal sealed class Phase2SynergyHub : IDisposable
         }
     }
 
-    private void HandleIncomingClipboard(string peerName, JsonElement payload)
+    private void HandleIncomingClipboard(string peerId, string peerName, JsonElement payload)
     {
         ClipboardPushPayload? msg = payload.Deserialize(Phase2JsonContext.Default.ClipboardPushPayload);
         if (msg is null || ClipboardGuard.ShouldBlockSensitive(msg.Text, msg.IsSensitive) || !ClipboardGuard.IsWithinInlineLimit(msg.Text))
@@ -98,12 +98,19 @@ internal sealed class Phase2SynergyHub : IDisposable
             return;
         }
 
-        string hash = ClipboardGuard.ComputeSha256Hex(msg.Text);
+        string normalized = msg.Text.Replace("\r\n", "\n");
+        string hash = ClipboardGuard.ComputeSha256Hex(normalized);
+        long now = MonotonicClock.NowMs();
         lock (_clipLock)
         {
+            UpdateDeviceClipboardLocked(peerId, string.IsNullOrWhiteSpace(msg.SourceDeviceName) ? peerName : msg.SourceDeviceName, msg.Text);
+            if (hash == _lastAppliedClipHash && now - _lastAppliedClipMonoMs < 15_000)
+            {
+                _dispatcher?.TryEnqueue(() => StateChanged?.Invoke());
+                return;
+            }
             _lastAppliedClipHash = hash;
-            _lastAppliedClipMonoMs = MonotonicClock.NowMs();
-            AddHistoryLocked(string.IsNullOrWhiteSpace(msg.SourceDeviceName) ? peerName : msg.SourceDeviceName, msg.Text);
+            _lastAppliedClipMonoMs = now;
         }
 
         _dispatcher?.TryEnqueue(() =>
@@ -131,14 +138,19 @@ internal sealed class Phase2SynergyHub : IDisposable
                 return;
             }
 
-            string hash = ClipboardGuard.ComputeSha256Hex(text);
+            string normalized = text.Replace("\r\n", "\n");
+            string hash = ClipboardGuard.ComputeSha256Hex(normalized);
             long now = MonotonicClock.NowMs();
             lock (_clipLock)
             {
-                if (hash == _lastAppliedClipHash && now - _lastAppliedClipMonoMs < 5_000) return;
+                UpdateDeviceClipboardLocked("__local__", $"{Environment.MachineName}（本机）", text);
+                if (hash == _lastAppliedClipHash && now - _lastAppliedClipMonoMs < 15_000)
+                {
+                    StateChanged?.Invoke();
+                    return;
+                }
                 _lastAppliedClipHash = hash;
                 _lastAppliedClipMonoMs = now;
-                AddHistoryLocked(Environment.MachineName, text);
             }
             StateChanged?.Invoke();
             await BroadcastClipboardAsync(text, hash).ConfigureAwait(false);
@@ -274,33 +286,32 @@ internal sealed class Phase2SynergyHub : IDisposable
         vfsPanel.Children.Add(actions);
         root.Children.Add(AppLocalState.WrapFluentCard(vfsPanel));
 
-        // Card 2: Multi-device Real-time Clipboard
+        // Card 2: Multi-device Real-time Clipboard (Per-device current clipboard, zero loop)
         var clipPanel = new StackPanel { Spacing = 10 };
-        clipPanel.Children.Add(new TextBlock { Text = "多端实时剪贴板", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        clipPanel.Children.Add(new TextBlock { Text = "本机复制会自动推送到所有在线设备；收到手机或平板复制的内容会自动写入本机剪贴板。", TextWrapping = TextWrapping.Wrap, Opacity = 0.78 });
-        List<ClipboardHistoryItem> items;
-        lock (_clipLock) { items = [.. _clipHistory]; }
+        clipPanel.Children.Add(new TextBlock { Text = "所有设备当前剪贴板", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        clipPanel.Children.Add(new TextBlock { Text = "按设备展示每台在线设备当前的剪贴板内容，复制自动同步且自动防循环。", TextWrapping = TextWrapping.Wrap, Opacity = 0.78 });
+        List<DeviceClipboardState> items;
+        lock (_clipLock) { items = [.. _deviceClipboards.Values]; }
         if (items.Count == 0)
         {
-            clipPanel.Children.Add(new TextBlock { Text = "暂无同步记录，在任意设备复制文本即可自动同步。", Opacity = 0.68 });
+            clipPanel.Children.Add(new TextBlock { Text = "暂无同步内容，在任意设备复制文本即可查看。", Opacity = 0.68 });
         }
         else
         {
-            foreach (ClipboardHistoryItem item in items.Take(6))
+            foreach (DeviceClipboardState item in items)
             {
-                clipPanel.Children.Add(AppLocalState.CreateMetricTile($"{item.SourceName} · {item.TimeText}", item.Preview));
+                clipPanel.Children.Add(AppLocalState.CreateMetricTile($"{item.DeviceName} · {item.TimeText}", item.Preview));
             }
         }
         root.Children.Add(AppLocalState.WrapFluentCard(clipPanel));
         return new ScrollViewer { Content = root };
     }
 
-    private void AddHistoryLocked(string sourceName, string text)
+    private void UpdateDeviceClipboardLocked(string deviceKey, string deviceName, string text)
     {
         string preview = text.Replace("\r", " ").Replace("\n", " ").Trim();
-        if (preview.Length > 120) preview = preview[..120] + "...";
-        _clipHistory.Insert(0, new ClipboardHistoryItem(sourceName, preview, text, DateTime.Now.ToString("HH:mm:ss")));
-        if (_clipHistory.Count > 20) _clipHistory.RemoveAt(_clipHistory.Count - 1);
+        if (preview.Length > 140) preview = preview[..140] + "...";
+        _deviceClipboards[deviceKey] = new DeviceClipboardState(deviceKey, deviceName, preview, text, DateTime.Now.ToString("HH:mm:ss"));
     }
 
     public void Dispose()

@@ -1,17 +1,20 @@
 using System.Runtime.InteropServices;
+using System.Text;
 using Coval.Core.Protocol;
 using Coval.Core.Vfs;
+using Microsoft.Win32;
 
 namespace Coval.Capabilities;
 
 /// <summary>
 /// Registers and connects the single Windows 11 Explorer Cloud Files SyncRoot (%USERPROFILE%\Coval\),
-/// mounting each connected remote device's full root directory natively in File Explorer with on-demand
-/// directory listing (FETCH_PLACEHOLDERS) and transparent file hydration (FETCH_DATA).
+/// pins it alongside "This PC" in Explorer's left navigation pane (HKCU Shell Namespace),
+/// and mounts each online peer's full root directory with on-demand listing & transparent hydration.
 /// </summary>
 public sealed class WindowsCloudSyncProvider : IDisposable
 {
     private static readonly Guid ProviderGuid = new("7C0A5E2B-8D41-4A9E-9F22-C0A150000005");
+    private const string ClsidString = "{7C0A5E2B-8D41-4A9E-9F22-C0A150000005}";
     private readonly Func<string, string, Task<VfsListResultPayload?>> _listRemoteAsync;
     private readonly Func<string, string, long, int, Task<VfsReadResultPayload?>> _readRemoteAsync;
     private readonly CldApiNative.CF_CALLBACK _fetchPlaceholdersCallback;
@@ -36,8 +39,13 @@ public sealed class WindowsCloudSyncProvider : IDisposable
     {
         if (_isConnected) return true;
         string rootPath = SingleSyncRootManager.EnsureRootDirectory();
+        EnsureExplorerNavigationPaneEntry(rootPath);
+
+        byte[] syncRootIdBytes = Encoding.UTF8.GetBytes("CovalSyncRootV5");
         IntPtr providerNamePtr = Marshal.StringToHGlobalUni(SingleSyncRootLayout.SyncRootDisplayName);
         IntPtr providerVerPtr = Marshal.StringToHGlobalUni("5.0.0");
+        IntPtr syncIdPtr = Marshal.AllocHGlobal(syncRootIdBytes.Length);
+        Marshal.Copy(syncRootIdBytes, 0, syncIdPtr, syncRootIdBytes.Length);
         try
         {
             var reg = new CldApiNative.CF_SYNC_REGISTRATION
@@ -45,23 +53,38 @@ public sealed class WindowsCloudSyncProvider : IDisposable
                 StructSize = (uint)Marshal.SizeOf<CldApiNative.CF_SYNC_REGISTRATION>(),
                 ProviderName = providerNamePtr,
                 ProviderVersion = providerVerPtr,
+                SyncRootIdentity = syncIdPtr,
+                SyncRootIdentityLength = (uint)syncRootIdBytes.Length,
+                FileIdentity = IntPtr.Zero,
+                FileIdentityLength = 0,
                 ProviderId = ProviderGuid
             };
             var policies = new CldApiNative.CF_SYNC_POLICIES
             {
                 StructSize = (uint)Marshal.SizeOf<CldApiNative.CF_SYNC_POLICIES>(),
                 HydrationPrimary = 2, // CF_HYDRATION_POLICY_FULL
+                HydrationModifier = 0,
                 PopulationPrimary = 2, // CF_POPULATION_POLICY_FULL
-                InSync = 1, // CF_INSYNC_POLICY_TRACK_FILE_CREATION_TIME
+                PopulationModifier = 0,
+                InSync = 0,
                 HardLink = 0,
                 PlaceholderManagement = 0
             };
 
+            // First try clean register; if already registered, update in place.
             int regHr = CldApiNative.CfRegisterSyncRoot(
                 rootPath,
                 in reg,
                 in policies,
-                CldApiNative.CF_REGISTER_FLAG_UPDATE | CldApiNative.CF_REGISTER_FLAG_DISABLE_ON_DEMAND_POPULATION_ON_ROOT);
+                CldApiNative.CF_REGISTER_FLAG_DISABLE_ON_DEMAND_POPULATION_ON_ROOT);
+            if (regHr < 0)
+            {
+                regHr = CldApiNative.CfRegisterSyncRoot(
+                    rootPath,
+                    in reg,
+                    in policies,
+                    CldApiNative.CF_REGISTER_FLAG_UPDATE | CldApiNative.CF_REGISTER_FLAG_DISABLE_ON_DEMAND_POPULATION_ON_ROOT);
+            }
 
             var callbacks = new[]
             {
@@ -91,8 +114,8 @@ public sealed class WindowsCloudSyncProvider : IDisposable
 
             _isConnected = connHr >= 0;
             StatusSummary = _isConnected
-                ? $"已挂载至资源管理器（{rootPath}）"
-                : $"资源管理器挂载降级（reg=0x{regHr:X8}, conn=0x{connHr:X8}）";
+                ? $"已挂载至资源管理器侧边栏与 {rootPath}"
+                : $"挂载失败（reg=0x{regHr:X8}, conn=0x{connHr:X8}）";
             return _isConnected;
         }
         catch (Exception ex)
@@ -104,7 +127,58 @@ public sealed class WindowsCloudSyncProvider : IDisposable
         {
             Marshal.FreeHGlobal(providerNamePtr);
             Marshal.FreeHGlobal(providerVerPtr);
+            Marshal.FreeHGlobal(syncIdPtr);
         }
+    }
+
+    /// <summary>
+    /// Pins "Coval" directly at the same hierarchy level as "This PC" in Explorer's left navigation pane (HKCU only, no UAC).
+    /// </summary>
+    private static void EnsureExplorerNavigationPaneEntry(string rootPath)
+    {
+        try
+        {
+            string iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "coval.ico");
+            string iconValue = File.Exists(iconPath) ? $"{iconPath},0" : "%SystemRoot%\\System32\\imageres.dll,-1043";
+
+            using (RegistryKey clsid = Registry.CurrentUser.CreateSubKey($@"Software\Classes\CLSID\{ClsidString}"))
+            {
+                clsid.SetValue(null, SingleSyncRootLayout.SyncRootDisplayName);
+                clsid.SetValue("System.IsPinnedToNameSpaceTree", 1, RegistryValueKind.DWord);
+                clsid.SetValue("SortOrderIndex", 0x42, RegistryValueKind.DWord);
+            }
+            using (RegistryKey icon = Registry.CurrentUser.CreateSubKey($@"Software\Classes\CLSID\{ClsidString}\DefaultIcon"))
+            {
+                icon.SetValue(null, iconValue);
+            }
+            using (RegistryKey inproc = Registry.CurrentUser.CreateSubKey($@"Software\Classes\CLSID\{ClsidString}\InProcServer32"))
+            {
+                inproc.SetValue(null, "%SystemRoot%\\System32\\shell32.dll", RegistryValueKind.ExpandString);
+            }
+            using (RegistryKey inst = Registry.CurrentUser.CreateSubKey($@"Software\Classes\CLSID\{ClsidString}\Instance"))
+            {
+                inst.SetValue("CLSID", "{0E5AAE11-A475-4c5b-AB00-C66DE400274E}");
+            }
+            using (RegistryKey bag = Registry.CurrentUser.CreateSubKey($@"Software\Classes\CLSID\{ClsidString}\Instance\InitPropertyBag"))
+            {
+                bag.SetValue("Attributes", 0x11, RegistryValueKind.DWord);
+                bag.SetValue("TargetFolderPath", rootPath, RegistryValueKind.ExpandString);
+            }
+            using (RegistryKey sf = Registry.CurrentUser.CreateSubKey($@"Software\Classes\CLSID\{ClsidString}\ShellFolder"))
+            {
+                sf.SetValue("FolderValueFlags", 0x28, RegistryValueKind.DWord);
+                sf.SetValue("Attributes", unchecked((int)0xF080004D), RegistryValueKind.DWord);
+            }
+            using (RegistryKey ns = Registry.CurrentUser.CreateSubKey($@"Software\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace\{ClsidString}"))
+            {
+                ns.SetValue(null, SingleSyncRootLayout.SyncRootDisplayName);
+            }
+            using (RegistryKey hide = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel"))
+            {
+                hide.SetValue(ClsidString, 1, RegistryValueKind.DWord);
+            }
+        }
+        catch { }
     }
 
     public void MountDeviceRoot(string deviceId, string rawDeviceDisplayName)
@@ -112,6 +186,18 @@ public sealed class WindowsCloudSyncProvider : IDisposable
         if (!_isConnected) return;
         string rootPath = SingleSyncRootManager.EnsureRootDirectory();
         string safeFolderName = FileIdentityCodec.SanitizeNtfsDisplayName(rawDeviceDisplayName);
+        string fullDevicePath = Path.Combine(rootPath, safeFolderName);
+
+        // If an earlier non-placeholder empty folder exists from Phase 2 preview, remove it so CfCreatePlaceholders creates a real cloud placeholder.
+        try
+        {
+            if (Directory.Exists(fullDevicePath) && !Directory.EnumerateFileSystemEntries(fullDevicePath).Any())
+            {
+                Directory.Delete(fullDevicePath, recursive: false);
+            }
+        }
+        catch { }
+
         byte[] identityBytes = FileIdentityCodec.Encode(deviceId, "/");
         IntPtr namePtr = Marshal.StringToHGlobalUni(safeFolderName);
         IntPtr idPtr = Marshal.AllocHGlobal(identityBytes.Length);
@@ -301,10 +387,7 @@ public sealed class WindowsCloudSyncProvider : IDisposable
     {
         deviceId = string.Empty;
         posixPath = "/";
-        if (info.FileIdentity == IntPtr.Zero || info.FileIdentityLength == 0 || info.FileIdentityLength > 4096)
-        {
-            return false;
-        }
+        if (info.FileIdentity == IntPtr.Zero || info.FileIdentityLength == 0 || info.FileIdentityLength > 4096) return false;
         try
         {
             byte[] buf = new byte[info.FileIdentityLength];

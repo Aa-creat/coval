@@ -59,7 +59,7 @@ class CovalDocumentsProvider : DocumentsProvider() {
             result.newRow().apply {
                 add(Root.COLUMN_ROOT_ID, "coval_empty")
                 add(Root.COLUMN_FLAGS, 0)
-                add(Root.COLUMN_ICON, R.mipmap.ic_launcher)
+                add(Root.COLUMN_ICON, R.drawable.ic_root_computer)
                 add(Root.COLUMN_TITLE, "Coval")
                 add(Root.COLUMN_SUMMARY, "暂无在线设备")
                 add(Root.COLUMN_DOCUMENT_ID, "coval_empty:/")
@@ -72,9 +72,12 @@ class CovalDocumentsProvider : DocumentsProvider() {
             result.newRow().apply {
                 add(Root.COLUMN_ROOT_ID, peer.deviceId)
                 add(Root.COLUMN_FLAGS, Root.FLAG_SUPPORTS_CREATE)
-                add(Root.COLUMN_ICON, R.mipmap.ic_launcher)
+                add(
+                    Root.COLUMN_ICON,
+                    if (peer.platform == "windows") R.drawable.ic_root_computer else R.drawable.ic_root_phone
+                )
                 add(Root.COLUMN_TITLE, peer.deviceName)
-                add(Root.COLUMN_SUMMARY, if (peer.platform == "windows") "Coval · Windows 电脑根目录" else "Coval · 设备根目录")
+                add(Root.COLUMN_SUMMARY, if (peer.platform == "windows") "Coval · 电脑根目录" else "Coval · 设备根目录")
                 add(Root.COLUMN_DOCUMENT_ID, "${peer.deviceId}:/")
                 add(Root.COLUMN_MIME_TYPES, "*/*")
             }
