@@ -3,13 +3,10 @@ package dev.coval.app.ui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -40,7 +37,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun NotificationsHubSection(
     items: List<RemoteNotificationItem>,
@@ -83,19 +79,17 @@ internal fun NotificationsHubSection(
             }
 
             if (!collapsed) {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items.forEach { item ->
-                        NotificationItemCard(
-                            item = item,
-                            modifier = Modifier.widthIn(min = 160.dp, max = if (isExpandedScreen) 310.dp else 280.dp),
-                            onReply = { txt -> onReply(item, txt) },
-                            onDismiss = { onDismiss(item) }
-                        )
-                    }
+                StaggeredMasonryGrid(
+                    items = items,
+                    columns = if (isExpandedScreen) 3 else 2,
+                    estimateWeight = { n -> 70 + n.title.length + n.text.length + if (n.canReply) 55 else 0 }
+                ) { item ->
+                    NotificationItemCard(
+                        item = item,
+                        modifier = Modifier.fillMaxWidth(),
+                        onReply = { txt -> onReply(item, txt) },
+                        onDismiss = { onDismiss(item) }
+                    )
                 }
             }
         }
@@ -111,7 +105,7 @@ private fun NotificationItemCard(
 ) {
     var replyDraft by remember(item.peerId, item.key) { mutableStateOf("") }
     val timeText = remember(item.postTimeMs) {
-        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(item.postTimeMs))
+        SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(item.postTimeMs))
     }
 
     Surface(

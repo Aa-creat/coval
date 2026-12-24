@@ -136,28 +136,19 @@ internal static class SynergyHubViewBuilder
             return AppLocalState.WrapFluentCard(panel);
         }
 
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
-        foreach (DeviceClipboardState item in items.Take(20))
-        {
-            row.Children.Add(BuildClipboardCard(item));
-        }
-        panel.Children.Add(new ScrollViewer
-        {
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            Content = row
-        });
+        var cards = items.Take(20).Select(BuildClipboardCard).Cast<UIElement>().ToList();
+        panel.Children.Add(ClipboardBlobHelper.BuildMasonryGrid(cards, columns: Math.Min(4, Math.Max(1, cards.Count)), spacing: 10));
         return AppLocalState.WrapFluentCard(panel);
     }
 
     private static Button BuildClipboardCard(DeviceClipboardState item)
     {
-        var body = new StackPanel { Spacing = 8, Width = 200 };
+        var body = new StackPanel { Spacing = 8, HorizontalAlignment = HorizontalAlignment.Stretch };
         if (item.ImageBytes is { Length: > 0 } imgBytes)
         {
-            var img = new Image { Height = 104, Stretch = Stretch.UniformToFill };
+            var img = new Image { MaxHeight = 220, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center };
             _ = LoadImageBytesAsync(img, imgBytes);
-            body.Children.Add(new Border { CornerRadius = new CornerRadius(8), Height = 104, Child = img });
+            body.Children.Add(new Border { CornerRadius = new CornerRadius(8), Child = img });
         }
         else
         {
@@ -166,8 +157,7 @@ internal static class SynergyHubViewBuilder
                 Text = item.Preview,
                 FontSize = 13,
                 TextWrapping = TextWrapping.Wrap,
-                MaxLines = 4,
-                MinHeight = 76,
+                MaxLines = 5,
                 TextTrimming = TextTrimming.CharacterEllipsis
             });
         }
@@ -185,7 +175,8 @@ internal static class SynergyHubViewBuilder
             Content = body,
             Padding = new Thickness(12, 10, 12, 10),
             CornerRadius = new CornerRadius(12),
-            VerticalAlignment = VerticalAlignment.Stretch
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch
         };
         btn.Click += (_, _) =>
         {
@@ -232,7 +223,7 @@ internal static class SynergyHubViewBuilder
     {
         string path = fi.FullName;
         string ext = fi.Extension.TrimStart('.').ToUpperInvariant();
-        string timeText = fi.LastWriteTime.ToString("yy-MM-dd HH:mm");
+        string timeText = fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss");
         var bmp = new BitmapImage { DecodePixelHeight = (int)height + 20, UriSource = new Uri(path) };
         var img = new Image { Source = bmp, Height = height, MaxWidth = 240, Stretch = Stretch.Uniform };
         var cardBody = new StackPanel { Spacing = 4, MinWidth = 126 };

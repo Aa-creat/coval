@@ -76,48 +76,68 @@ internal static class ClipboardBlobHelper
         header.Children.Add(titleRow);
 
         var toggleBtn = new Button { Content = _notificationsCollapsed ? "展开" : "收起", CornerRadius = new CornerRadius(8) };
-        toggleBtn.Click += (_, _) => { _notificationsCollapsed = !_notificationsCollapsed; hub.TriggerUiRefresh(); };
         Grid.SetColumn(toggleBtn, 1);
         header.Children.Add(toggleBtn);
         panel.Children.Add(header);
 
-        if (!_notificationsCollapsed)
+        var cards = new List<UIElement>();
+        foreach (RemoteNotificationItem n in items.Take(12))
         {
-            var cards = new List<UIElement>();
-            foreach (RemoteNotificationItem n in items.Take(12))
+            var card = new StackPanel { Spacing = 6 };
+            string time = DateTimeOffset.FromUnixTimeMilliseconds(n.PostTimeMs).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+            card.Children.Add(new TextBlock { Text = $"{n.AppName} · {n.PeerName} · {time}", FontSize = 11, Opacity = 0.68, TextTrimming = TextTrimming.CharacterEllipsis });
+            if (!string.IsNullOrWhiteSpace(n.Title))
+                card.Children.Add(new TextBlock { Text = n.Title, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis });
+            if (!string.IsNullOrWhiteSpace(n.Text))
+                card.Children.Add(new TextBlock { Text = n.Text, FontSize = 13, Opacity = 0.85, TextWrapping = TextWrapping.Wrap, MaxLines = 3, TextTrimming = TextTrimming.CharacterEllipsis });
+            var actionsRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            if (n.CanReply)
             {
-                var card = new StackPanel { Spacing = 6, MinWidth = 220, MaxWidth = 300 };
-                string time = DateTimeOffset.FromUnixTimeMilliseconds(n.PostTimeMs).ToLocalTime().ToString("HH:mm");
-                card.Children.Add(new TextBlock { Text = $"{n.AppName} · {n.PeerName} · {time}", FontSize = 11, Opacity = 0.68, TextTrimming = TextTrimming.CharacterEllipsis });
-                if (!string.IsNullOrWhiteSpace(n.Title))
-                    card.Children.Add(new TextBlock { Text = n.Title, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis });
-                if (!string.IsNullOrWhiteSpace(n.Text))
-                    card.Children.Add(new TextBlock { Text = n.Text, FontSize = 13, Opacity = 0.85, TextWrapping = TextWrapping.Wrap, MaxLines = 3, TextTrimming = TextTrimming.CharacterEllipsis });
-                var actionsRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-                if (n.CanReply)
-                {
-                    var box = new TextBox { PlaceholderText = "回复...", Width = 150 };
-                    Button sendBtn = AppLocalState.CreatePrimaryButton("回复");
-                    sendBtn.Click += (_, _) => { string txt = box.Text.Trim(); if (txt.Length > 0) { box.Text = ""; _ = hub.SendNotificationActionAsync(n.PeerId, n.Key, "reply", txt); } };
-                    actionsRow.Children.Add(box); actionsRow.Children.Add(sendBtn);
-                }
-                var dismissBtn = new Button { Content = "清除" };
-                dismissBtn.Click += (_, _) => _ = hub.SendNotificationActionAsync(n.PeerId, n.Key, "dismiss");
-                actionsRow.Children.Add(dismissBtn);
-                card.Children.Add(actionsRow);
-                cards.Add(new Border
-                {
-                    CornerRadius = new CornerRadius(12), Padding = new Thickness(12, 10, 12, 10),
-                    BorderThickness = new Thickness(1),
-                    VerticalAlignment = VerticalAlignment.Top,
-                    Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(16, 128, 128, 128)),
-                    BorderBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(28, 128, 128, 128)),
-                    Child = card
-                });
+                var box = new TextBox { PlaceholderText = "回复...", Width = 140 };
+                Button sendBtn = AppLocalState.CreatePrimaryButton("回复");
+                sendBtn.Click += (_, _) => { string txt = box.Text.Trim(); if (txt.Length > 0) { box.Text = ""; _ = hub.SendNotificationActionAsync(n.PeerId, n.Key, "reply", txt); } };
+                actionsRow.Children.Add(box); actionsRow.Children.Add(sendBtn);
             }
-            panel.Children.Add(UiLayoutHelpers.CreateFlowGroup(cards, maxPerRow: 3, spacing: 10));
+            var dismissBtn = new Button { Content = "清除" };
+            dismissBtn.Click += (_, _) => _ = hub.SendNotificationActionAsync(n.PeerId, n.Key, "dismiss");
+            actionsRow.Children.Add(dismissBtn);
+            card.Children.Add(actionsRow);
+            cards.Add(new Border
+            {
+                CornerRadius = new CornerRadius(12), Padding = new Thickness(12, 10, 12, 10),
+                BorderThickness = new Thickness(1),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(16, 128, 128, 128)),
+                BorderBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(28, 128, 128, 128)),
+                Child = card
+            });
         }
+        Grid cardsContainer = BuildMasonryGrid(cards, columns: Math.Min(3, Math.Max(1, cards.Count)));
+        cardsContainer.Visibility = _notificationsCollapsed ? Visibility.Collapsed : Visibility.Visible;
+        toggleBtn.Click += (_, _) =>
+        {
+            _notificationsCollapsed = !_notificationsCollapsed;
+            cardsContainer.Visibility = _notificationsCollapsed ? Visibility.Collapsed : Visibility.Visible;
+            toggleBtn.Content = _notificationsCollapsed ? "展开" : "收起";
+        };
+        panel.Children.Add(cardsContainer);
         return AppLocalState.WrapFluentCard(panel);
+    }
+
+    internal static Grid BuildMasonryGrid(IReadOnlyList<UIElement> items, int columns, double spacing = 10)
+    {
+        int colCount = Math.Max(1, columns);
+        var grid = new Grid { ColumnSpacing = spacing };
+        var cols = new StackPanel[colCount];
+        for (int c = 0; c < colCount; c++)
+        {
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            cols[c] = new StackPanel { Spacing = spacing };
+            Grid.SetColumn(cols[c], c);
+            grid.Children.Add(cols[c]);
+        }
+        for (int i = 0; i < items.Count; i++) cols[i % colCount].Children.Add(items[i]);
+        return grid;
     }
 
     internal static async Task<(byte[]?, string)> ReadClipboardBitmapAsync(DataPackageView view)

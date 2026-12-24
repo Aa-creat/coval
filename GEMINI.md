@@ -5,4 +5,5 @@
 1. **沟通与终端规范**：全程中文沟通；在 Windows 环境下统一使用 `pwsh`（PowerShell 7）与固定工具路径（`D:\Program Files\Git\cmd\git.exe`、`D:\Program Files\GitHub CLI\gh.exe`、`D:\Program Files\Python\Python315\python.exe`）。
 2. **最高架构事实源**：一切技术选型、协议帧头、安全边界与验收标准均以 [docs/architecture.md](docs/architecture.md)（v5.0 封板稿）、`spec/*` 与 [PROJECT_STATUS.md](PROJECT_STATUS.md) 为唯一依据，遵守 [AGENTS.md](AGENTS.md) 中的全部硬性红线。
 3. **CI 主动盯梢闭环**：凡推送触发 GitHub Actions 工作流（`.github/workflows/ci.yml`），必须通过 `gh run list` / `gh run watch` 持续跟踪至运行结束；若出现任何编译、裁剪、`--ci-smoke-test`、NDK 链接或黄金测试向量失败，必须立即 `gh run view <id> --log-failed` 定位根因并闭环修复至全绿。
-4. **连续性维护**：每次推进阶段状态、契约或关键工程决策后，及时同步更新根目录 [PROJECT_STATUS.md](PROJECT_STATUS.md)，严禁擅自添加开源 `LICENSE` 或提交敏感凭证。
+4. **Android 改动强制 ADB 双机自动安装**：每次修改并编通 Android 端后，**必须自动**通过无线 ADB（`$env:ADB_MDNS_OPENSCREEN = "1"`，覆盖安装至平板 `TB373FU` `10.165.29.68:5555` 与手机 `PLF110` `10.165.29.80:5555` 并拉起 `dev.coval.app/.MainActivity`），无需用户二次提醒。
+5. **连续性维护**：每次推进阶段状态、契约或关键工程决策后，及时同步更新根目录 [PROJECT_STATUS.md](PROJECT_STATUS.md)，严禁擅自添加开源 `LICENSE` 或提交敏感凭证。

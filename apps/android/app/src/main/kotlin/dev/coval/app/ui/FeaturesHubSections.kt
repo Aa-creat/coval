@@ -9,11 +9,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -63,7 +61,38 @@ import kotlinx.coroutines.withContext
 
 private val thumbDecodeSemaphore = Semaphore(2)
 
-@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun <T> StaggeredMasonryGrid(
+    items: List<T>,
+    columns: Int,
+    modifier: Modifier = Modifier,
+    spacing: androidx.compose.ui.unit.Dp = 10.dp,
+    estimateWeight: (T) -> Int = { 100 },
+    itemContent: @Composable (T) -> Unit
+) {
+    val colCount = columns.coerceAtLeast(1)
+    val buckets = remember(items, colCount) {
+        val cols = List(colCount) { ArrayList<T>() }
+        val heights = IntArray(colCount)
+        items.forEach { item ->
+            var minIdx = 0
+            for (i in 1 until colCount) {
+                if (heights[i] < heights[minIdx]) minIdx = i
+            }
+            cols[minIdx].add(item)
+            heights[minIdx] += estimateWeight(item).coerceAtLeast(40)
+        }
+        cols
+    }
+    Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(spacing)) {
+        buckets.forEach { colItems ->
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(spacing)) {
+                colItems.forEach { item -> itemContent(item) }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun ClipboardHubSection(
     context: Context,
@@ -85,34 +114,17 @@ internal fun ClipboardHubSection(
             }
             if (items.isEmpty()) {
                 Text("暂无剪贴板内容，在任意设备复制文本或图片即可显示。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else if (isExpandedScreen) {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items.forEach { rec ->
-                        ClipboardItemCard(
-                            rec = rec,
-                            modifier = Modifier.widthIn(min = 112.dp, max = 260.dp),
-                            onClick = { handleClipboardCardClick(context, rec, onFeedback) }
-                        )
-                    }
-                }
             } else {
-                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items.chunked(2).forEach { rowItems ->
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            rowItems.forEach { rec ->
-                                ClipboardItemCard(
-                                    rec = rec,
-                                    modifier = Modifier.weight(1f),
-                                    onClick = { handleClipboardCardClick(context, rec, onFeedback) }
-                                )
-                            }
-                            if (rowItems.size == 1) Spacer(modifier = Modifier.weight(1f))
-                        }
-                    }
+                StaggeredMasonryGrid(
+                    items = items,
+                    columns = if (isExpandedScreen) 4 else 2,
+                    estimateWeight = { rec -> if (rec.imageBytes != null) 160 else (55 + rec.preview.length).coerceAtMost(190) }
+                ) { rec ->
+                    ClipboardItemCard(
+                        rec = rec,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { handleClipboardCardClick(context, rec, onFeedback) }
+                    )
                 }
             }
         }
@@ -141,14 +153,15 @@ private fun ClipboardItemCard(rec: DeviceClipboardState, modifier: Modifier, onC
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (bmp != null) {
+                val ratio = if (bmp.height > 0) (bmp.width.toFloat() / bmp.height.toFloat()).coerceIn(0.45f, 2.5f) else 1.5f
                 Image(
                     bitmap = bmp,
                     contentDescription = "剪贴板图片",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxWidth().height(92.dp).clip(RoundedCornerShape(12.dp))
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxWidth().aspectRatio(ratio).clip(RoundedCornerShape(12.dp))
                 )
             } else {
-                Text(rec.preview, style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                Text(rec.preview, style = MaterialTheme.typography.bodyMedium, maxLines = 5, overflow = TextOverflow.Ellipsis)
             }
             Text(
                 text = "${rec.deviceName} · ${rec.timeText}",
@@ -390,7 +403,7 @@ private fun decodeSampledBitmap(bytes: ByteArray, targetWidth: Int): android.gra
 }.getOrNull()
 
 private fun formatHubTime(ms: Long): String =
-    SimpleDateFormat("yy-MM-dd HH:mm", Locale.getDefault()).format(Date(ms))
+    SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(ms))
 
 private fun formatHubBytes(bytes: Long): String = when {
     bytes >= 1024L * 1024 * 1024 -> String.format("%.1f GB", bytes / (1024.0 * 1024 * 1024))
