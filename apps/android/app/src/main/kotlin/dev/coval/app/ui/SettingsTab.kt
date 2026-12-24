@@ -44,7 +44,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.coval.app.ui.theme.CovalMd3ePalette
 import dev.coval.app.ui.theme.CovalThemeStore
+import dev.coval.app.ui.theme.SeedColorPickerDialog
 import dev.coval.app.ui.theme.ThemePreference
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -64,6 +66,18 @@ fun SettingsTab(
 ) {
     val context = LocalContext.current
     var showPermissionsPage by remember { mutableStateOf(false) }
+    var showCustomColorPicker by remember { mutableStateOf(false) }
+
+    if (showCustomColorPicker) {
+        SeedColorPickerDialog(
+            initialSeed = CovalThemeStore.resolveSeedColor(themePreference.seedId),
+            onDismiss = { showCustomColorPicker = false },
+            onConfirm = { picked ->
+                showCustomColorPicker = false
+                onSelectSeedColor("custom:${CovalMd3ePalette.toHex(picked)}")
+            }
+        )
+    }
 
     if (showPermissionsPage) {
         PermissionsSubPage(
@@ -187,6 +201,39 @@ fun SettingsTab(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                    }
+
+                    val isCustomSelected = !themePreference.useDynamicColor && CovalThemeStore.isCustomSeed(themePreference.seedId)
+                    val customSeedColor = CovalThemeStore.resolveSeedColor(themePreference.seedId)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(if (isCustomSelected) customSeedColor else MaterialTheme.colorScheme.surfaceContainerHighest)
+                                .border(
+                                    width = if (isCustomSelected) 3.dp else 1.5.dp,
+                                    color = if (isCustomSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
+                                    shape = CircleShape
+                                )
+                                .clickable { showCustomColorPicker = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Palette,
+                                contentDescription = "自选颜色",
+                                tint = if (isCustomSelected) Color.White else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Text(
+                            text = if (isCustomSelected) CovalMd3ePalette.toHex(customSeedColor) else "自选",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }

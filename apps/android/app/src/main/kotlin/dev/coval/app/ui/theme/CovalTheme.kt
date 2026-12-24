@@ -8,13 +8,10 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -61,8 +58,15 @@ object CovalThemeStore {
             .apply()
     }
 
-    fun resolveSeedColor(seedId: String): Color =
-        seedOptions.firstOrNull { it.id == seedId }?.seed ?: seedOptions.first().seed
+    fun resolveSeedColor(seedId: String): Color {
+        if (seedId.startsWith("custom:", ignoreCase = true)) {
+            val parsed = CovalMd3ePalette.parseHex(seedId.removePrefix("custom:"))
+            if (parsed != null && CovalMd3ePalette.isContrastAccessibleSeed(parsed)) return parsed
+        }
+        return seedOptions.firstOrNull { it.id == seedId }?.seed ?: seedOptions.first().seed
+    }
+
+    fun isCustomSeed(seedId: String): Boolean = seedId.startsWith("custom:", ignoreCase = true)
 }
 
 private val ExpressiveShapes = Shapes(
@@ -83,67 +87,8 @@ private val ExpressiveTypography = Typography(
     labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium)
 )
 
-fun generateSeedColorScheme(seed: Color, darkTheme: Boolean): ColorScheme {
-    return if (darkTheme) {
-        val primary = lerp(seed, Color.White, 0.42f)
-        val primaryContainer = lerp(seed, Color.Black, 0.55f)
-        val secondary = lerp(seed, Color(0xFFB0BEC5), 0.55f)
-        val secondaryContainer = lerp(seed, Color(0xFF1F242D), 0.72f)
-        val surface = lerp(Color(0xFF111318), seed, 0.04f)
-        val surfaceVariant = lerp(Color(0xFF1E222B), seed, 0.10f)
-        darkColorScheme(
-            primary = primary,
-            onPrimary = Color(0xFF0A1426),
-            primaryContainer = primaryContainer,
-            onPrimaryContainer = lerp(seed, Color.White, 0.85f),
-            secondary = secondary,
-            onSecondary = Color(0xFF151C24),
-            secondaryContainer = secondaryContainer,
-            onSecondaryContainer = lerp(seed, Color.White, 0.86f),
-            background = surface,
-            onBackground = Color(0xFFE6E8EE),
-            surface = surface,
-            onSurface = Color(0xFFE6E8EE),
-            surfaceVariant = surfaceVariant,
-            onSurfaceVariant = Color(0xFFC2C7D0),
-            surfaceContainerLowest = Color(0xFF0C0E13),
-            surfaceContainerLow = lerp(Color(0xFF161920), seed, 0.05f),
-            surfaceContainer = lerp(Color(0xFF1B1F27), seed, 0.07f),
-            surfaceContainerHigh = lerp(Color(0xFF232833), seed, 0.10f),
-            surfaceContainerHighest = lerp(Color(0xFF2B313E), seed, 0.13f),
-            outlineVariant = lerp(Color(0xFF39404F), seed, 0.14f)
-        )
-    } else {
-        val primary = lerp(seed, Color.Black, 0.08f)
-        val primaryContainer = lerp(seed, Color.White, 0.82f)
-        val secondary = lerp(seed, Color(0xFF455A64), 0.45f)
-        val secondaryContainer = lerp(seed, Color.White, 0.88f)
-        val surface = lerp(Color(0xFFFDFCFF), seed, 0.02f)
-        val surfaceVariant = lerp(Color(0xFFEEF1F7), seed, 0.07f)
-        lightColorScheme(
-            primary = primary,
-            onPrimary = Color.White,
-            primaryContainer = primaryContainer,
-            onPrimaryContainer = lerp(seed, Color.Black, 0.65f),
-            secondary = secondary,
-            onSecondary = Color.White,
-            secondaryContainer = secondaryContainer,
-            onSecondaryContainer = lerp(seed, Color.Black, 0.60f),
-            background = surface,
-            onBackground = Color(0xFF191C22),
-            surface = surface,
-            onSurface = Color(0xFF191C22),
-            surfaceVariant = surfaceVariant,
-            onSurfaceVariant = Color(0xFF434854),
-            surfaceContainerLowest = Color.White,
-            surfaceContainerLow = lerp(Color(0xFFF7F9FD), seed, 0.03f),
-            surfaceContainer = lerp(Color(0xFFF1F4FA), seed, 0.05f),
-            surfaceContainerHigh = lerp(Color(0xFFEAEFF8), seed, 0.07f),
-            surfaceContainerHighest = lerp(Color(0xFFE2E8F4), seed, 0.09f),
-            outlineVariant = lerp(Color(0xFFC4CAD6), seed, 0.10f)
-        )
-    }
-}
+fun generateSeedColorScheme(seed: Color, darkTheme: Boolean): ColorScheme =
+    CovalMd3ePalette.generateColorScheme(seed, darkTheme)
 
 @Composable
 fun CovalTheme(

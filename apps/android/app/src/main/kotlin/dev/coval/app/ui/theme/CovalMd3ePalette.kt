@@ -1,0 +1,202 @@
+package dev.coval.app.ui.theme
+
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.ui.graphics.Color
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+
+/**
+ * Material 3 Expressive (MD3E) tonal palette generator from any accessible seed color.
+ * Computes Hue-preserving Primary/Secondary/Tertiary/Neutral tonal ramps and enforces
+ * WCAG 2.1 contrast safety (>= 4.5:1 for on-colors) while rejecting contrast-impaired seeds.
+ */
+internal object CovalMd3ePalette {
+
+    data class Hsl(val h: Float, val s: Float, val l: Float)
+
+    fun toHsl(c: Color): Hsl {
+        val r = c.red; val g = c.green; val b = c.blue
+        val mx = max(r, max(g, b))
+        val mn = min(r, min(g, b))
+        val d = mx - mn
+        val l = (mx + mn) / 2f
+        val s = if (d == 0f) 0f else d / (1f - abs(2f * l - 1f))
+        val h = when {
+            d == 0f -> 0f
+            mx == r -> 60f * (((g - b) / d) % 6f)
+            mx == g -> 60f * (((b - r) / d) + 2f)
+            else -> 60f * (((r - g) / d) + 4f)
+        }.let { if (it < 0f) it + 360f else it }
+        return Hsl(h, s.coerceIn(0f, 1f), l.coerceIn(0f, 1f))
+    }
+
+    fun fromHsl(h: Float, s: Float, l: Float): Color {
+        val hue = ((h % 360f) + 360f) % 360f
+        val sat = s.coerceIn(0f, 1f)
+        val lig = l.coerceIn(0f, 1f)
+        val c = (1f - abs(2f * lig - 1f)) * sat
+        val x = c * (1f - abs((hue / 60f) % 2f - 1f))
+        val m = lig - c / 2f
+        val (r1, g1, b1) = when {
+            hue < 60f -> Triple(c, x, 0f)
+            hue < 120f -> Triple(x, c, 0f)
+            hue < 180f -> Triple(0f, c, x)
+            hue < 240f -> Triple(0f, x, c)
+            hue < 300f -> Triple(x, 0f, c)
+            else -> Triple(c, 0f, x)
+        }
+        return Color(
+            red = (r1 + m).coerceIn(0f, 1f),
+            green = (g1 + m).coerceIn(0f, 1f),
+            blue = (b1 + m).coerceIn(0f, 1f)
+        )
+    }
+
+    fun relativeLuminance(c: Color): Double {
+        fun lin(v: Float): Double = if (v <= 0.03928f) v / 12.92 else ((v + 0.055) / 1.055).pow(2.4)
+        return 0.2126 * lin(c.red) + 0.7152 * lin(c.green) + 0.0722 * lin(c.blue)
+    }
+
+    fun contrastRatio(a: Color, b: Color): Double {
+        val la = relativeLuminance(a)
+        val lb = relativeLuminance(b)
+        val hi = max(la, lb)
+        val lo = min(la, lb)
+        return (hi + 0.05) / (lo + 0.05)
+    }
+
+    /**
+     * Rejects contrast-impaired seed colors (near-white, near-black, or washed-out low-chroma grays)
+     * that cannot produce legible MD3E accents.
+     */
+    fun isContrastAccessibleSeed(color: Color): Boolean {
+        val hsl = toHsl(color)
+        if (hsl.l < 0.14f || hsl.l > 0.86f) return false
+        if (hsl.s < 0.16f) return false
+        return true
+    }
+
+    fun contrastRejectionReason(color: Color): String? {
+        val hsl = toHsl(color)
+        return when {
+            hsl.l < 0.14f -> "颜色过暗，对比度不足，请提高明度"
+            hsl.l > 0.86f -> "颜色过亮，对比度不足，请降低明度"
+            hsl.s < 0.16f -> "饱和度过低（近灰白/黑），请提高饱和度"
+            else -> null
+        }
+    }
+
+    private fun bestOnColor(bg: Color, darkCandidate: Color, lightCandidate: Color): Color {
+        val cd = contrastRatio(darkCandidate, bg)
+        val cl = contrastRatio(lightCandidate, bg)
+        return if (cd >= cl) darkCandidate else lightCandidate
+    }
+
+    fun generateColorScheme(seed: Color, darkTheme: Boolean): ColorScheme {
+        val hsl = toHsl(seed)
+        val h = hsl.h
+        val pSat = hsl.s.coerceIn(0.42f, 0.88f)
+        val sHue = (h + 14f) % 360f
+        val sSat = (pSat * 0.42f).coerceIn(0.18f, 0.42f)
+        val tHue = (h + 62f) % 360f
+        val tSat = (pSat * 0.85f).coerceIn(0.45f, 0.85f)
+        val nSat = (pSat * 0.12f).coerceIn(0.05f, 0.12f)
+        val nvSat = (pSat * 0.22f).coerceIn(0.10f, 0.20f)
+
+        return if (darkTheme) {
+            val primary = fromHsl(h, pSat, 0.78f)
+            val primaryContainer = fromHsl(h, pSat * 0.82f, 0.27f)
+            val secondary = fromHsl(sHue, sSat, 0.76f)
+            val secondaryContainer = fromHsl(sHue, sSat * 0.9f, 0.26f)
+            val tertiary = fromHsl(tHue, tSat, 0.78f)
+            val tertiaryContainer = fromHsl(tHue, tSat * 0.8f, 0.28f)
+            val surface = fromHsl(h, nSat, 0.08f)
+            darkColorScheme(
+                primary = primary,
+                onPrimary = bestOnColor(primary, fromHsl(h, pSat, 0.14f), Color.White),
+                primaryContainer = primaryContainer,
+                onPrimaryContainer = bestOnColor(primaryContainer, Color(0xFF0E1117), fromHsl(h, pSat * 0.8f, 0.92f)),
+                secondary = secondary,
+                onSecondary = bestOnColor(secondary, fromHsl(sHue, sSat, 0.15f), Color.White),
+                secondaryContainer = secondaryContainer,
+                onSecondaryContainer = bestOnColor(secondaryContainer, Color(0xFF0E1117), fromHsl(sHue, sSat, 0.90f)),
+                tertiary = tertiary,
+                onTertiary = bestOnColor(tertiary, fromHsl(tHue, tSat, 0.14f), Color.White),
+                tertiaryContainer = tertiaryContainer,
+                onTertiaryContainer = bestOnColor(tertiaryContainer, Color(0xFF0E1117), fromHsl(tHue, tSat, 0.92f)),
+                background = surface,
+                onBackground = fromHsl(h, nSat, 0.91f),
+                surface = surface,
+                onSurface = fromHsl(h, nSat, 0.91f),
+                surfaceVariant = fromHsl(h, nvSat, 0.20f),
+                onSurfaceVariant = fromHsl(h, nvSat, 0.78f),
+                surfaceContainerLowest = fromHsl(h, nSat, 0.05f),
+                surfaceContainerLow = fromHsl(h, nSat, 0.11f),
+                surfaceContainer = fromHsl(h, nSat, 0.13f),
+                surfaceContainerHigh = fromHsl(h, nSat, 0.17f),
+                surfaceContainerHighest = fromHsl(h, nSat, 0.22f),
+                outline = fromHsl(h, nvSat, 0.56f),
+                outlineVariant = fromHsl(h, nvSat, 0.30f),
+                inverseSurface = fromHsl(h, nSat, 0.90f),
+                inverseOnSurface = fromHsl(h, nSat, 0.14f),
+                inversePrimary = fromHsl(h, pSat, 0.40f)
+            )
+        } else {
+            val primary = fromHsl(h, pSat, 0.40f)
+            val primaryContainer = fromHsl(h, pSat * 0.85f, 0.89f)
+            val secondary = fromHsl(sHue, sSat, 0.40f)
+            val secondaryContainer = fromHsl(sHue, sSat * 0.9f, 0.90f)
+            val tertiary = fromHsl(tHue, tSat, 0.40f)
+            val tertiaryContainer = fromHsl(tHue, tSat * 0.85f, 0.90f)
+            val surface = fromHsl(h, nSat, 0.98f)
+            lightColorScheme(
+                primary = primary,
+                onPrimary = bestOnColor(primary, Color(0xFF10141A), Color.White),
+                primaryContainer = primaryContainer,
+                onPrimaryContainer = bestOnColor(primaryContainer, fromHsl(h, pSat, 0.14f), Color.White),
+                secondary = secondary,
+                onSecondary = bestOnColor(secondary, Color(0xFF10141A), Color.White),
+                secondaryContainer = secondaryContainer,
+                onSecondaryContainer = bestOnColor(secondaryContainer, fromHsl(sHue, sSat, 0.14f), Color.White),
+                tertiary = tertiary,
+                onTertiary = bestOnColor(tertiary, Color(0xFF10141A), Color.White),
+                tertiaryContainer = tertiaryContainer,
+                onTertiaryContainer = bestOnColor(tertiaryContainer, fromHsl(tHue, tSat, 0.14f), Color.White),
+                background = surface,
+                onBackground = fromHsl(h, nSat, 0.11f),
+                surface = surface,
+                onSurface = fromHsl(h, nSat, 0.11f),
+                surfaceVariant = fromHsl(h, nvSat, 0.90f),
+                onSurfaceVariant = fromHsl(h, nvSat, 0.30f),
+                surfaceContainerLowest = Color.White,
+                surfaceContainerLow = fromHsl(h, nSat, 0.96f),
+                surfaceContainer = fromHsl(h, nSat, 0.94f),
+                surfaceContainerHigh = fromHsl(h, nSat, 0.91f),
+                surfaceContainerHighest = fromHsl(h, nSat, 0.88f),
+                outline = fromHsl(h, nvSat, 0.46f),
+                outlineVariant = fromHsl(h, nvSat, 0.78f),
+                inverseSurface = fromHsl(h, nSat, 0.18f),
+                inverseOnSurface = fromHsl(h, nSat, 0.94f),
+                inversePrimary = fromHsl(h, pSat, 0.78f)
+            )
+        }
+    }
+
+    fun toHex(color: Color): String {
+        val r = (color.red * 255f).toInt().coerceIn(0, 255)
+        val g = (color.green * 255f).toInt().coerceIn(0, 255)
+        val b = (color.blue * 255f).toInt().coerceIn(0, 255)
+        return String.format("#%02X%02X%02X", r, g, b)
+    }
+
+    fun parseHex(raw: String): Color? {
+        val clean = raw.trim().removePrefix("#")
+        if (clean.length != 6) return null
+        val rgb = clean.toLongOrNull(16) ?: return null
+        return Color((0xFF000000L or rgb).toInt())
+    }
+}

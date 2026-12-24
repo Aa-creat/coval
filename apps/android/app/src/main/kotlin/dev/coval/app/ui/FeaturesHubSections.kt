@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -22,13 +21,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
@@ -201,49 +196,7 @@ internal fun GalleryHubSection(
 }
 
 @Composable
-internal fun AllPhotosGalleryPage(
-    peerId: String,
-    peerName: String,
-    photos: List<RemoteVfsEntry>,
-    isExpandedScreen: Boolean,
-    onBack: () -> Unit,
-    onOpenFile: (RemoteVfsEntry) -> Unit
-) {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(horizontal = if (isExpandedScreen) 28.dp else 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            FilledTonalButton(onClick = onBack, shape = RoundedCornerShape(20.dp)) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("返回")
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text("相册 · $peerName", style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("按时间新 → 旧共 ${photos.size} 张", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        if (photos.isEmpty()) {
-            Text("暂无照片", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = if (isExpandedScreen) 180.dp else 156.dp),
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 84.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(photos, key = { it.posixPath }) { entry ->
-                    RemotePhotoThumbCard(peerId = peerId, entry = entry, onClick = { onOpenFile(entry) }, fillWidth = true)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun RemotePhotoThumbCard(
+internal fun RemotePhotoThumbCard(
     peerId: String,
     entry: RemoteVfsEntry,
     onClick: () -> Unit,

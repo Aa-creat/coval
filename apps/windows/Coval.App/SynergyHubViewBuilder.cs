@@ -86,16 +86,35 @@ internal static class SynergyHubViewBuilder
             {
                 host.Children.Clear();
                 if (all.Count == 0) { host.Children.Add(new TextBlock { Text = "未找到照片。", Opacity = 0.68 }); return; }
-                host.Children.Add(new TextBlock { Text = $"按时间新 → 旧共 {all.Count} 张（已显示 {slice.Count} 张）", FontSize = 13, Opacity = 0.72 });
-                var grid = new Grid { ColumnSpacing = 12, RowSpacing = 12 };
-                for (int c = 0; c < 4; c++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                for (int i = 0; i < slice.Count; i++)
+                host.Children.Add(new TextBlock { Text = $"时间轴 · 共 {all.Count} 张（已显示 {slice.Count} 张）", FontSize = 13, Opacity = 0.72 });
+                foreach (IGrouping<DateTime, FileInfo> dayGroup in slice.GroupBy(f => f.LastWriteTime.Date).OrderByDescending(g => g.Key))
                 {
-                    if (i % 4 == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-                    Button tile = CreatePhotoTile(slice[i], 148, stretchHorizontal: true);
-                    Grid.SetRow(tile, i / 4); Grid.SetColumn(tile, i % 4); grid.Children.Add(tile);
+                    DateTime d = dayGroup.Key;
+                    string dayLabel = d == DateTime.Today ? $"今天 · {d:yyyy年MM月dd日}"
+                        : d == DateTime.Today.AddDays(-1) ? $"昨天 · {d:yyyy年MM月dd日}"
+                        : $"{d:yyyy年MM月dd日}";
+                    var dayHeader = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 6, 0, 2) };
+                    dayHeader.Children.Add(new Border
+                    {
+                        Width = 8, Height = 8, CornerRadius = new CornerRadius(4),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 59, 130, 246))
+                    });
+                    dayHeader.Children.Add(new TextBlock { Text = dayLabel, FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+                    dayHeader.Children.Add(new TextBlock { Text = $"{dayGroup.Count()} 张", FontSize = 12, Opacity = 0.65, VerticalAlignment = VerticalAlignment.Bottom });
+                    host.Children.Add(dayHeader);
+
+                    List<FileInfo> dayPhotos = dayGroup.ToList();
+                    var grid = new Grid { ColumnSpacing = 12, RowSpacing = 12 };
+                    for (int c = 0; c < 4; c++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    for (int i = 0; i < dayPhotos.Count; i++)
+                    {
+                        if (i % 4 == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                        Button tile = CreatePhotoTile(dayPhotos[i], 148, stretchHorizontal: true);
+                        Grid.SetRow(tile, i / 4); Grid.SetColumn(tile, i % 4); grid.Children.Add(tile);
+                    }
+                    host.Children.Add(grid);
                 }
-                host.Children.Add(grid);
                 if (slice.Count < all.Count)
                 {
                     Button moreBtn = AppLocalState.CreatePrimaryButton($"加载更多（剩余 {all.Count - slice.Count} 张）");

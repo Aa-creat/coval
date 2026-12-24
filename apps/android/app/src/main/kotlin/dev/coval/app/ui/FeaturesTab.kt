@@ -216,11 +216,17 @@ private fun openRemoteFileDirectly(context: Context, peerId: String, entry: Remo
 
 private fun openSystemFolderForPeer(context: Context, peerId: String, posixPath: String): Boolean {
     val docUri = DocumentsContract.buildDocumentUri(AndroidSynergyHub.DOCUMENTS_AUTHORITY, "$peerId:$posixPath")
-    val intent = Intent(Intent.ACTION_VIEW).apply {
+    val baseIntent = Intent(Intent.ACTION_VIEW).apply {
         setDataAndType(docUri, DocumentsContract.Document.MIME_TYPE_DIR)
+        putExtra(DocumentsContract.EXTRA_INITIAL_URI, docUri)
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
     }
-    return runCatching { context.startActivity(intent); true }.getOrDefault(false)
+    // Prefer AOSP/Google DocumentsUI which honors findDocumentPath() + EXTRA_INITIAL_URI to open the exact subfolder
+    for (pkg in listOf("com.google.android.documentsui", "com.android.documentsui")) {
+        val targeted = Intent(baseIntent).setPackage(pkg)
+        if (runCatching { context.startActivity(targeted); true }.getOrDefault(false)) return true
+    }
+    return runCatching { context.startActivity(baseIntent); true }.getOrDefault(false)
 }
 
 private fun openSystemFilesForPeer(context: Context, peerId: String): Boolean {

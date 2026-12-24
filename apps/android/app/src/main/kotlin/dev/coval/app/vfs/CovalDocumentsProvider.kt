@@ -12,6 +12,7 @@ import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
 import android.os.ProxyFileDescriptorCallback
 import android.os.storage.StorageManager
+import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.provider.DocumentsContract.Root
 import android.provider.DocumentsProvider
@@ -104,7 +105,7 @@ class CovalDocumentsProvider : DocumentsProvider() {
             }
             result.newRow().apply {
                 add(Root.COLUMN_ROOT_ID, peer.deviceId)
-                add(Root.COLUMN_FLAGS, Root.FLAG_SUPPORTS_CREATE or Root.FLAG_LOCAL_ONLY)
+                add(Root.COLUMN_FLAGS, Root.FLAG_SUPPORTS_CREATE or Root.FLAG_LOCAL_ONLY or Root.FLAG_SUPPORTS_IS_CHILD)
                 add(Root.COLUMN_ICON, iconRes)
                 add(Root.COLUMN_TITLE, peer.deviceName)
                 add(Root.COLUMN_SUMMARY, summary)
@@ -154,6 +155,31 @@ class CovalDocumentsProvider : DocumentsProvider() {
             addDocumentRow(result, docId, entry.name, entry.isDirectory, entry.sizeBytes, entry.modifiedMs)
         }
         return result
+    }
+
+    override fun isChildDocument(parentDocumentId: String, documentId: String): Boolean {
+        val (pPeer, pPath) = parseDocId(parentDocumentId)
+        val (cPeer, cPath) = parseDocId(documentId)
+        if (pPeer != cPeer) return false
+        if (pPath == "/") return true
+        return cPath == pPath || cPath.startsWith("${pPath.trimEnd('/')}/")
+    }
+
+    override fun findDocumentPath(parentDocumentId: String?, childDocumentId: String): DocumentsContract.Path {
+        val (cPeer, cPath) = parseDocId(childDocumentId)
+        val startPath = parentDocumentId?.let { parseDocId(it).second } ?: "/"
+        val pathIds = ArrayList<String>()
+        val rootId = if (parentDocumentId == null) cPeer else null
+        pathIds.add("$cPeer:$startPath")
+        if (cPath != startPath) {
+            val rel = if (startPath == "/") cPath.trimStart('/') else cPath.removePrefix(startPath.trimEnd('/')).trimStart('/')
+            var acc = if (startPath == "/") "" else startPath.trimEnd('/')
+            rel.split('/').filter { it.isNotEmpty() }.forEach { seg ->
+                acc = "$acc/$seg"
+                pathIds.add("$cPeer:$acc")
+            }
+        }
+        return DocumentsContract.Path(rootId, pathIds)
     }
 
     override fun openDocumentThumbnail(documentId: String, sizeHint: Point?, signal: CancellationSignal?): AssetFileDescriptor {

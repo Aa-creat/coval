@@ -41,8 +41,8 @@ internal sealed class TunableBackdropHost : IDisposable
         bool isDark = ResolveIsDark(theme);
         _config.Theme = isDark ? SystemBackdropTheme.Dark : SystemBackdropTheme.Light;
         Color tintColor = isDark
-            ? (mode == "acrylic" ? Color.FromArgb(255, 32, 32, 32) : Color.FromArgb(255, 24, 24, 24))
-            : Color.FromArgb(255, 243, 243, 243);
+            ? (mode == "acrylic" ? Color.FromArgb(255, 8, 8, 8) : Color.FromArgb(255, 16, 16, 16))
+            : Color.FromArgb(255, 255, 255, 255);
         Color fallbackColor = isDark
             ? Color.FromArgb(255, 32, 32, 32)
             : Color.FromArgb(255, 243, 243, 243);

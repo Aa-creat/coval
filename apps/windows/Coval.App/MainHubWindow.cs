@@ -92,8 +92,10 @@ public sealed class MainHubWindow : Window
             IsSettingsVisible = true,
             PaneDisplayMode = NavigationViewPaneDisplayMode.Auto,
             RequestedTheme = _themeMode,
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
             Content = _contentFrame
         };
+        _contentFrame.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
 
         var devicesItem = new NavigationViewItem { Content = "我的设备", Tag = "devices", Icon = new SymbolIcon(Symbol.CellPhone) };
         var featuresItem = new NavigationViewItem { Content = "协同功能", Tag = "features", Icon = new SymbolIcon(Symbol.AllApps) };
