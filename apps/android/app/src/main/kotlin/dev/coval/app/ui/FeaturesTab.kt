@@ -152,10 +152,10 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Icon(Icons.Rounded.ContentPaste, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text(text = "所有设备当前剪贴板", style = MaterialTheme.typography.titleLarge)
+                        Text(text = "多端剪贴板", style = MaterialTheme.typography.titleLarge)
                     }
                     Text(
-                        text = "电脑复制可在后台自动写入本机；本机受 Android 10+ 系统限制需在前台/切回 Coval 时自动同步（Phase 4 启用输入法/特权层后支持全后台双向同步）。",
+                        text = "汇总展示所有设备的剪贴板内容（相同内容自动去重不重复展示）；点击任意条目即可复制到本机。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

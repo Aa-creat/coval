@@ -183,7 +183,7 @@ private fun LocalHostStatusCard(
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = Build.MODEL ?: "本机",
+                        text = dev.coval.app.security.AndroidDeviceInfo.getDeviceName(),
                         style = MaterialTheme.typography.titleLarge
                     )
                     Text(

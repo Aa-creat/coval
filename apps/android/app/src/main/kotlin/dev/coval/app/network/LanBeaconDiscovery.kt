@@ -201,8 +201,8 @@ class LanBeaconScanner(
         val payload = JSONObject().apply {
             put("v", 5)
             put("deviceId", localDeviceId)
-            put("deviceName", Build.MODEL ?: "Android")
-            put("platform", "android")
+            put("deviceName", dev.coval.app.security.AndroidDeviceInfo.getDeviceName())
+            put("platform", dev.coval.app.security.AndroidDeviceInfo.getPlatformTag())
             put("controlPort", 47820)
             put("powerScore", 60)
         }.toString().toByteArray(StandardCharsets.UTF_8)

@@ -16,11 +16,11 @@ internal static unsafe partial class CldApiNative
     public const uint FILE_ATTRIBUTE_NORMAL = 0x80;
 
     public const int CF_CALLBACK_TYPE_FETCH_DATA = 0;
-    public const int CF_CALLBACK_TYPE_FETCH_PLACEHOLDERS = 2;
+    public const int CF_CALLBACK_TYPE_FETCH_PLACEHOLDERS = 3;
     public const int CF_CALLBACK_TYPE_NONE = unchecked((int)0xFFFFFFFF);
 
     public const int CF_OPERATION_TYPE_TRANSFER_DATA = 0;
-    public const int CF_OPERATION_TYPE_TRANSFER_PLACEHOLDERS = 2;
+    public const int CF_OPERATION_TYPE_TRANSFER_PLACEHOLDERS = 4;
 
     public const int CF_OPERATION_TRANSFER_PLACEHOLDERS_FLAG_NONE = 0;
     public const int CF_OPERATION_TRANSFER_PLACEHOLDERS_FLAG_STOP_ON_ERROR = 0x01;
@@ -202,4 +202,34 @@ internal static unsafe partial class CldApiNative
 
     [LibraryImport("cldapi.dll")]
     public static partial int CfExecute(in CF_OPERATION_INFO opInfo, ref CF_OPERATION_TRANSFER_PLACEHOLDERS_PARAMS opParams);
+
+    public static readonly IntPtr HKEY_CURRENT_USER = new(unchecked((int)0x80000001));
+    public const uint KEY_WRITE = 0x20006;
+    public const uint REG_SZ = 1;
+    public const uint REG_EXPAND_SZ = 2;
+    public const uint REG_DWORD = 4;
+
+    [LibraryImport("advapi32.dll", EntryPoint = "RegCreateKeyExW", StringMarshalling = StringMarshalling.Utf16)]
+    public static partial int RegCreateKeyEx(
+        IntPtr hKey,
+        string lpSubKey,
+        uint reserved,
+        string? lpClass,
+        uint dwOptions,
+        uint samDesired,
+        IntPtr lpSecurityAttributes,
+        out IntPtr phkResult,
+        out uint lpdwDisposition);
+
+    [LibraryImport("advapi32.dll", EntryPoint = "RegSetValueExW", StringMarshalling = StringMarshalling.Utf16)]
+    public static partial int RegSetValueEx(
+        IntPtr hKey,
+        string? lpValueName,
+        uint reserved,
+        uint dwType,
+        byte[] lpData,
+        uint cbData);
+
+    [LibraryImport("advapi32.dll")]
+    public static partial int RegCloseKey(IntPtr hKey);
 }

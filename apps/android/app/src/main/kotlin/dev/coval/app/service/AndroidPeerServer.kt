@@ -103,8 +103,8 @@ class AndroidPeerServer(
 
                 val localManifest = JSONObject().apply {
                     put("deviceId", localDeviceId)
-                    put("deviceName", Build.MODEL ?: "Android")
-                    put("platform", "android")
+                    put("deviceName", dev.coval.app.security.AndroidDeviceInfo.getDeviceName(context))
+                    put("platform", dev.coval.app.security.AndroidDeviceInfo.getPlatformTag(context))
                     put("protocolVersion", 5)
                     put("activeTier", 1)
                     put("powerScore", 60)
@@ -131,8 +131,10 @@ class AndroidPeerServer(
                 conn.sendControlJson(envelope("hello_ack", ackPayload, replyTo = helloEnv.optString("id")))
 
                 val isTrusted = AndroidTrustStore.loadAll(context).any { it.deviceId == peerId }
+                val isMobilePeer = remotePlatform == "android" || remotePlatform == "tablet"
                 if (isTrusted) {
-                    if (remotePlatform == "android" && UsbHandshakeRunner.hasActiveClient(peerId)) {
+                    AndroidTrustStore.saveOrUpdate(context, dev.coval.app.security.TrustedPeer(peerId, peerName, remotePlatform, remoteHost, 47820))
+                    if (isMobilePeer && UsbHandshakeRunner.hasActiveClient(peerId)) {
                         if (localDeviceId > peerId) {
                             // Higher deviceId keeps its outbound connection; close duplicate inbound.
                             return@use
@@ -146,7 +148,7 @@ class AndroidPeerServer(
 
                 // For Android-to-Android, enable kernel TCP KeepAlive (285s / 20s / 3)
                 // and long read timeout so sleeping mobile peers stay linked with minimal battery cost.
-                if (remotePlatform == "android") {
+                if (isMobilePeer) {
                     conn.applyKernelTcpKeepAlive(idleSec = 285, intervalSec = 20, count = 3)
                     conn.setReadTimeout(360_000)
                 } else {

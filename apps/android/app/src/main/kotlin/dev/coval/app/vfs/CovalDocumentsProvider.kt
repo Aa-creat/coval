@@ -69,15 +69,22 @@ class CovalDocumentsProvider : DocumentsProvider() {
         }
 
         onlinePeers.forEach { peer ->
+            val iconRes = when {
+                peer.platform == "windows" -> R.drawable.ic_root_computer
+                peer.platform == "tablet" || peer.deviceName.contains("TB", ignoreCase = true) -> R.drawable.ic_root_tablet
+                else -> R.drawable.ic_root_phone
+            }
+            val summary = when {
+                peer.platform == "windows" -> "Coval · 电脑根目录"
+                peer.platform == "tablet" -> "Coval · 平板根目录"
+                else -> "Coval · 手机根目录"
+            }
             result.newRow().apply {
                 add(Root.COLUMN_ROOT_ID, peer.deviceId)
-                add(Root.COLUMN_FLAGS, Root.FLAG_SUPPORTS_CREATE)
-                add(
-                    Root.COLUMN_ICON,
-                    if (peer.platform == "windows") R.drawable.ic_root_computer else R.drawable.ic_root_phone
-                )
+                add(Root.COLUMN_FLAGS, Root.FLAG_SUPPORTS_CREATE or Root.FLAG_LOCAL_ONLY)
+                add(Root.COLUMN_ICON, iconRes)
                 add(Root.COLUMN_TITLE, peer.deviceName)
-                add(Root.COLUMN_SUMMARY, if (peer.platform == "windows") "Coval · 电脑根目录" else "Coval · 设备根目录")
+                add(Root.COLUMN_SUMMARY, summary)
                 add(Root.COLUMN_DOCUMENT_ID, "${peer.deviceId}:/")
                 add(Root.COLUMN_MIME_TYPES, "*/*")
             }

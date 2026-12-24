@@ -2,7 +2,6 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Coval.Core.Protocol;
 using Coval.Core.Vfs;
-using Microsoft.Win32;
 
 namespace Coval.Capabilities;
 
@@ -113,6 +112,7 @@ public sealed class WindowsCloudSyncProvider : IDisposable
                 out _connectionKey);
 
             _isConnected = connHr >= 0;
+            LogSync($"Start root={rootPath} regHr=0x{regHr:X8} connHr=0x{connHr:X8} key={_connectionKey}");
             StatusSummary = _isConnected
                 ? $"已挂载至资源管理器侧边栏与 {rootPath}"
                 : $"挂载失败（reg=0x{regHr:X8}, conn=0x{connHr:X8}）";
@@ -140,45 +140,46 @@ public sealed class WindowsCloudSyncProvider : IDisposable
         {
             string iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "coval.ico");
             string iconValue = File.Exists(iconPath) ? $"{iconPath},0" : "%SystemRoot%\\System32\\imageres.dll,-1043";
+            string baseKey = $@"Software\Classes\CLSID\{ClsidString}";
 
-            using (RegistryKey clsid = Registry.CurrentUser.CreateSubKey($@"Software\Classes\CLSID\{ClsidString}"))
-            {
-                clsid.SetValue(null, SingleSyncRootLayout.SyncRootDisplayName);
-                clsid.SetValue("System.IsPinnedToNameSpaceTree", 1, RegistryValueKind.DWord);
-                clsid.SetValue("SortOrderIndex", 0x42, RegistryValueKind.DWord);
-            }
-            using (RegistryKey icon = Registry.CurrentUser.CreateSubKey($@"Software\Classes\CLSID\{ClsidString}\DefaultIcon"))
-            {
-                icon.SetValue(null, iconValue);
-            }
-            using (RegistryKey inproc = Registry.CurrentUser.CreateSubKey($@"Software\Classes\CLSID\{ClsidString}\InProcServer32"))
-            {
-                inproc.SetValue(null, "%SystemRoot%\\System32\\shell32.dll", RegistryValueKind.ExpandString);
-            }
-            using (RegistryKey inst = Registry.CurrentUser.CreateSubKey($@"Software\Classes\CLSID\{ClsidString}\Instance"))
-            {
-                inst.SetValue("CLSID", "{0E5AAE11-A475-4c5b-AB00-C66DE400274E}");
-            }
-            using (RegistryKey bag = Registry.CurrentUser.CreateSubKey($@"Software\Classes\CLSID\{ClsidString}\Instance\InitPropertyBag"))
-            {
-                bag.SetValue("Attributes", 0x11, RegistryValueKind.DWord);
-                bag.SetValue("TargetFolderPath", rootPath, RegistryValueKind.ExpandString);
-            }
-            using (RegistryKey sf = Registry.CurrentUser.CreateSubKey($@"Software\Classes\CLSID\{ClsidString}\ShellFolder"))
-            {
-                sf.SetValue("FolderValueFlags", 0x28, RegistryValueKind.DWord);
-                sf.SetValue("Attributes", unchecked((int)0xF080004D), RegistryValueKind.DWord);
-            }
-            using (RegistryKey ns = Registry.CurrentUser.CreateSubKey($@"Software\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace\{ClsidString}"))
-            {
-                ns.SetValue(null, SingleSyncRootLayout.SyncRootDisplayName);
-            }
-            using (RegistryKey hide = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel"))
-            {
-                hide.SetValue(ClsidString, 1, RegistryValueKind.DWord);
-            }
+            SetRegString(baseKey, null, SingleSyncRootLayout.SyncRootDisplayName, expand: false);
+            SetRegDword(baseKey, "System.IsPinnedToNameSpaceTree", 1);
+            SetRegDword(baseKey, "SortOrderIndex", 0x42);
+            SetRegString($@"{baseKey}\DefaultIcon", null, iconValue, expand: false);
+            SetRegString($@"{baseKey}\InProcServer32", null, "%SystemRoot%\\System32\\shell32.dll", expand: true);
+            SetRegString($@"{baseKey}\Instance", "CLSID", "{0E5AAE11-A475-4c5b-AB00-C66DE400274E}", expand: false);
+            SetRegDword($@"{baseKey}\Instance\InitPropertyBag", "Attributes", 0x11);
+            SetRegString($@"{baseKey}\Instance\InitPropertyBag", "TargetFolderPath", rootPath, expand: true);
+            SetRegDword($@"{baseKey}\ShellFolder", "FolderValueFlags", 0x28);
+            SetRegDword($@"{baseKey}\ShellFolder", "Attributes", unchecked((int)0xF080004D));
+            SetRegString($@"Software\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace\{ClsidString}", null, SingleSyncRootLayout.SyncRootDisplayName, expand: false);
+            SetRegDword(@"Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel", ClsidString, 1);
         }
         catch { }
+    }
+
+    private static void SetRegString(string subKey, string? valueName, string value, bool expand)
+    {
+        if (CldApiNative.RegCreateKeyEx(CldApiNative.HKEY_CURRENT_USER, subKey, 0, null, 0, CldApiNative.KEY_WRITE, IntPtr.Zero, out IntPtr hKey, out _) != 0)
+            return;
+        try
+        {
+            byte[] bytes = Encoding.Unicode.GetBytes(value + "\0");
+            CldApiNative.RegSetValueEx(hKey, valueName, 0, expand ? CldApiNative.REG_EXPAND_SZ : CldApiNative.REG_SZ, bytes, (uint)bytes.Length);
+        }
+        finally { CldApiNative.RegCloseKey(hKey); }
+    }
+
+    private static void SetRegDword(string subKey, string valueName, int value)
+    {
+        if (CldApiNative.RegCreateKeyEx(CldApiNative.HKEY_CURRENT_USER, subKey, 0, null, 0, CldApiNative.KEY_WRITE, IntPtr.Zero, out IntPtr hKey, out _) != 0)
+            return;
+        try
+        {
+            byte[] bytes = BitConverter.GetBytes(value);
+            CldApiNative.RegSetValueEx(hKey, valueName, 0, CldApiNative.REG_DWORD, bytes, (uint)bytes.Length);
+        }
+        finally { CldApiNative.RegCloseKey(hKey); }
     }
 
     public void MountDeviceRoot(string deviceId, string rawDeviceDisplayName)
@@ -237,7 +238,9 @@ public sealed class WindowsCloudSyncProvider : IDisposable
     private void OnFetchPlaceholders(in CldApiNative.CF_CALLBACK_INFO info, in CldApiNative.CF_CALLBACK_PARAMETERS parameters)
     {
         var opInfo = CreateOpInfo(info, CldApiNative.CF_OPERATION_TYPE_TRANSFER_PLACEHOLDERS);
-        if (!TryDecodeIdentity(info, out string deviceId, out string posixPath))
+        bool decodedOk = TryDecodeIdentity(info, out string deviceId, out string posixPath);
+        LogSync($"OnFetchPlaceholders decoded={decodedOk} idLen={info.FileIdentityLength} dev={(deviceId.Length >= 8 ? deviceId[..8] : deviceId)} path={posixPath} key={info.ConnectionKey} xfer={info.TransferKey}");
+        if (!decodedOk)
         {
             CompletePlaceholdersError(opInfo);
             return;
@@ -305,10 +308,12 @@ public sealed class WindowsCloudSyncProvider : IDisposable
                     PlaceholderArray = arrayPtr,
                     PlaceholderCount = (uint)count
                 };
-                CldApiNative.CfExecute(in opInfo, ref opParams);
+                int execHr = CldApiNative.CfExecute(in opInfo, ref opParams);
+                LogSync($"OnFetchPlaceholders CfExecute count={count} hr=0x{execHr:X8} processed={opParams.EntriesProcessed}");
             }
-            catch
+            catch (Exception ex)
             {
+                LogSync($"OnFetchPlaceholders exception={ex.GetType().Name}: {ex.Message}");
                 CompletePlaceholdersError(opInfo);
             }
             finally
@@ -427,6 +432,11 @@ public sealed class WindowsCloudSyncProvider : IDisposable
             Length = length
         };
         CldApiNative.CfExecute(in opInfo, ref opParams);
+    }
+
+    private static void LogSync(string msg)
+    {
+        try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "coval-sync-debug.log"), $"{DateTime.Now:HH:mm:ss.fff} {msg}{Environment.NewLine}"); } catch { }
     }
 
     public void Dispose()

@@ -20,7 +20,7 @@ internal sealed class Phase2SynergyHub : IDisposable
     private readonly ConcurrentDictionary<string, LanTlsSessionTransport> _activeTransports = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<VfsListResultPayload>> _pendingVfsList = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<VfsReadResultPayload>> _pendingVfsRead = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, DeviceClipboardState> _deviceClipboards = new(StringComparer.Ordinal);
+    private readonly List<DeviceClipboardState> _clipItems = [];
     private readonly object _clipLock = new();
     private readonly WindowsCloudSyncProvider _cloudSync;
     private DispatcherQueue? _dispatcher;
@@ -103,7 +103,7 @@ internal sealed class Phase2SynergyHub : IDisposable
         long now = MonotonicClock.NowMs();
         lock (_clipLock)
         {
-            UpdateDeviceClipboardLocked(peerId, string.IsNullOrWhiteSpace(msg.SourceDeviceName) ? peerName : msg.SourceDeviceName, msg.Text);
+            UpsertDedupClipboardLocked(hash, string.IsNullOrWhiteSpace(msg.SourceDeviceName) ? peerName : msg.SourceDeviceName, msg.Text);
             if (hash == _lastAppliedClipHash && now - _lastAppliedClipMonoMs < 15_000)
             {
                 _dispatcher?.TryEnqueue(() => StateChanged?.Invoke());
@@ -143,7 +143,7 @@ internal sealed class Phase2SynergyHub : IDisposable
             long now = MonotonicClock.NowMs();
             lock (_clipLock)
             {
-                UpdateDeviceClipboardLocked("__local__", $"{Environment.MachineName}（本机）", text);
+                UpsertDedupClipboardLocked(hash, Environment.MachineName, text);
                 if (hash == _lastAppliedClipHash && now - _lastAppliedClipMonoMs < 15_000)
                 {
                     StateChanged?.Invoke();
@@ -286,19 +286,19 @@ internal sealed class Phase2SynergyHub : IDisposable
         vfsPanel.Children.Add(actions);
         root.Children.Add(AppLocalState.WrapFluentCard(vfsPanel));
 
-        // Card 2: Multi-device Real-time Clipboard (Per-device current clipboard, zero loop)
+        // Card 2: Multi-device Real-time Clipboard (All content, deduped by normalized hash)
         var clipPanel = new StackPanel { Spacing = 10 };
-        clipPanel.Children.Add(new TextBlock { Text = "所有设备当前剪贴板", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        clipPanel.Children.Add(new TextBlock { Text = "按设备展示每台在线设备当前的剪贴板内容，复制自动同步且自动防循环。", TextWrapping = TextWrapping.Wrap, Opacity = 0.78 });
+        clipPanel.Children.Add(new TextBlock { Text = "多端剪贴板", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        clipPanel.Children.Add(new TextBlock { Text = "汇总展示所有设备的剪贴板内容（相同内容自动去重不重复展示）。", TextWrapping = TextWrapping.Wrap, Opacity = 0.78 });
         List<DeviceClipboardState> items;
-        lock (_clipLock) { items = [.. _deviceClipboards.Values]; }
+        lock (_clipLock) { items = [.. _clipItems]; }
         if (items.Count == 0)
         {
             clipPanel.Children.Add(new TextBlock { Text = "暂无同步内容，在任意设备复制文本即可查看。", Opacity = 0.68 });
         }
         else
         {
-            foreach (DeviceClipboardState item in items)
+            foreach (DeviceClipboardState item in items.Take(20))
             {
                 clipPanel.Children.Add(AppLocalState.CreateMetricTile($"{item.DeviceName} · {item.TimeText}", item.Preview));
             }
@@ -307,11 +307,13 @@ internal sealed class Phase2SynergyHub : IDisposable
         return new ScrollViewer { Content = root };
     }
 
-    private void UpdateDeviceClipboardLocked(string deviceKey, string deviceName, string text)
+    private void UpsertDedupClipboardLocked(string contentHash, string deviceName, string text)
     {
         string preview = text.Replace("\r", " ").Replace("\n", " ").Trim();
         if (preview.Length > 140) preview = preview[..140] + "...";
-        _deviceClipboards[deviceKey] = new DeviceClipboardState(deviceKey, deviceName, preview, text, DateTime.Now.ToString("HH:mm:ss"));
+        _clipItems.RemoveAll(x => x.DeviceKey == contentHash);
+        _clipItems.Insert(0, new DeviceClipboardState(contentHash, deviceName, preview, text, DateTime.Now.ToString("HH:mm:ss")));
+        if (_clipItems.Count > 30) _clipItems.RemoveAt(_clipItems.Count - 1);
     }
 
     public void Dispose()

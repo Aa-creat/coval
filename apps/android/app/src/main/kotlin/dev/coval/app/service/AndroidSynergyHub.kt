@@ -51,7 +51,7 @@ object AndroidSynergyHub {
     @Volatile private var lastClipHash: String = ""
     @Volatile private var lastClipMonoMs: Long = 0L
 
-    private val deviceClipboardsMap = ConcurrentHashMap<String, DeviceClipboardState>()
+    private val clipItemsList = ArrayList<DeviceClipboardState>()
     private val _deviceClipboards = MutableStateFlow<List<DeviceClipboardState>>(emptyList())
     val deviceClipboards: StateFlow<List<DeviceClipboardState>> = _deviceClipboards.asStateFlow()
 
@@ -61,6 +61,7 @@ object AndroidSynergyHub {
     fun init(context: Context) {
         val ctx = context.applicationContext
         appContext = ctx
+        dev.coval.app.security.AndroidDeviceInfo.init(ctx)
         if (!clipListenerRegistered) {
             clipListenerRegistered = true
             mainHandler.post {
@@ -82,6 +83,17 @@ object AndroidSynergyHub {
         activeSenders.remove(peerId, sender)
         _onlinePeerIds.value = activeSenders.keys.toSet()
         notifyDocumentsRootsChanged()
+    }
+
+    fun refreshTrustedPeerMetadata(peerId: String, deviceName: String, platform: String, host: String, port: Int) {
+        val ctx = appContext ?: return
+        if (dev.coval.app.security.AndroidTrustStore.loadAll(ctx).any { it.deviceId == peerId }) {
+            dev.coval.app.security.AndroidTrustStore.saveOrUpdate(
+                ctx,
+                dev.coval.app.security.TrustedPeer(peerId, deviceName, platform, host, port)
+            )
+            notifyDocumentsRootsChanged()
+        }
     }
 
     private fun notifyDocumentsRootsChanged() {
@@ -124,7 +136,7 @@ object AndroidSynergyHub {
         val normalized = text.replace("\r\n", "\n")
         val hash = sha256Hex(normalized)
         val now = SystemClock.elapsedRealtime()
-        recordDeviceClipboard("__local__", "${Build.MODEL ?: "本机"}（本机）", text)
+        recordDedupClipboard(hash, dev.coval.app.security.AndroidDeviceInfo.getDeviceName(context), text)
         if (hash == lastClipHash && now - lastClipMonoMs < 15_000L) return
         lastClipHash = hash
         lastClipMonoMs = now
@@ -146,7 +158,7 @@ object AndroidSynergyHub {
         val hash = sha256Hex(text.replace("\r\n", "\n"))
         lastClipHash = hash
         lastClipMonoMs = SystemClock.elapsedRealtime()
-        recordDeviceClipboard("__local__", "${Build.MODEL ?: "本机"}（本机）", text)
+        recordDedupClipboard(hash, dev.coval.app.security.AndroidDeviceInfo.getDeviceName(context), text)
         val count = broadcastClipboardInternal(text, hash)
         return "已同步至 $count 台在线设备"
     }
@@ -155,7 +167,7 @@ object AndroidSynergyHub {
         val payload = JSONObject().apply {
             put("text", text)
             put("sha256", hash)
-            put("sourceDeviceName", Build.MODEL ?: "Android")
+            put("sourceDeviceName", dev.coval.app.security.AndroidDeviceInfo.getDeviceName())
             put("isSensitive", false)
         }
         val frame = buildEnvelope("clipboard_push", payload)
@@ -239,9 +251,8 @@ object AndroidSynergyHub {
         if (payload.optBoolean("isSensitive", false) || text.isEmpty() || isBlockedSensitive(text)) return
         if (text.toByteArray(Charsets.UTF_8).size > MAX_INLINE_CLIP_BYTES) return
         val source = payload.optString("sourceDeviceName").ifBlank { peerName }
-        recordDeviceClipboard(peerId, source, text)
-
         val hash = sha256Hex(text.replace("\r\n", "\n"))
+        recordDedupClipboard(hash, source, text)
         val now = SystemClock.elapsedRealtime()
         if (hash == lastClipHash && now - lastClipMonoMs < 15_000L) return
         lastClipHash = hash
@@ -394,11 +405,15 @@ object AndroidSynergyHub {
         return RemoteVfsReadChunk(payload.optBoolean("ok"), payload.optBoolean("eof", true), payload.optLong("totalSize"), data, payload.optString("error").takeIf { it.isNotBlank() })
     }
 
-    private fun recordDeviceClipboard(deviceKey: String, deviceName: String, text: String) {
+    private fun recordDedupClipboard(contentHash: String, deviceName: String, text: String) {
         val preview = text.replace('\r', ' ').replace('\n', ' ').trim().let { if (it.length > 140) it.take(140) + "..." else it }
         val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
-        deviceClipboardsMap[deviceKey] = DeviceClipboardState(deviceKey, deviceName, preview, text, time)
-        _deviceClipboards.value = deviceClipboardsMap.values.sortedBy { if (it.deviceKey == "__local__") "" else it.deviceName }
+        synchronized(clipItemsList) {
+            clipItemsList.removeAll { it.deviceKey == contentHash }
+            clipItemsList.add(0, DeviceClipboardState(contentHash, deviceName, preview, text, time))
+            while (clipItemsList.size > 30) clipItemsList.removeAt(clipItemsList.lastIndex)
+            _deviceClipboards.value = clipItemsList.toList()
+        }
     }
 
     private fun isBlockedSensitive(text: String): Boolean =

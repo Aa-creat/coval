@@ -140,8 +140,8 @@ object UsbHandshakeRunner {
                 val seq = connSeq.incrementAndGet()
                 val manifest = JSONObject().apply {
                     put("deviceId", identity.deviceId)
-                    put("deviceName", Build.MODEL ?: "Android")
-                    put("platform", "android")
+                    put("deviceName", dev.coval.app.security.AndroidDeviceInfo.getDeviceName())
+                    put("platform", dev.coval.app.security.AndroidDeviceInfo.getPlatformTag())
                     put("protocolVersion", 5)
                     put("activeTier", 1)
                     put("powerScore", 60)
@@ -212,6 +212,7 @@ object UsbHandshakeRunner {
                 val handshakeMs = SystemClock.elapsedRealtime() - startMono
 
                 if (isAlreadyTrusted) {
+                    AndroidSynergyHub.refreshTrustedPeerMetadata(peerId, hostName, platform, host, port)
                     lastSummary = "已连接「$hostName」"
                     LivePeerRegistry.markConnected(peerId, lastSummary)
                 } else {
