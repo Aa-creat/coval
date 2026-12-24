@@ -142,6 +142,40 @@ test("WakeGateDO persists cooldown across eviction and purges on alarm", async (
   assert.equal(resAfterAlarm.status, 202);
 });
 
+test("WakeGateDO rejects concurrent in-flight wake requests with 429", async () => {
+  let releaseGet!: () => void;
+  const gateWait = new Promise<void>((r) => {
+    releaseGet = r;
+  });
+  const baseStorage = createMemoryStorage();
+  const slowStorage: WakeGateStorageLike = {
+    async get<T>(k: string) {
+      await gateWait;
+      return baseStorage.get<T>(k);
+    },
+    put: (k, v) => baseStorage.put(k, v),
+    deleteAll: () => baseStorage.deleteAll(),
+    setAlarm: (t) => baseStorage.setAlarm(t),
+  };
+  const gate = new WakeGateDO({ storage: slowStorage }, {});
+  const req1 = gate.fetch(
+    new Request("https://edge.coval.dev/v1/wake", {
+      method: "POST",
+      body: JSON.stringify({ fcmToken: "tok", nonceHex: "44444444444444444444444444444444", e2eeDoorbellB64: "AQID" }),
+    }),
+  );
+  const res2 = await gate.fetch(
+    new Request("https://edge.coval.dev/v1/wake", {
+      method: "POST",
+      body: JSON.stringify({ fcmToken: "tok", nonceHex: "55555555555555555555555555555555", e2eeDoorbellB64: "AQID" }),
+    }),
+  );
+  assert.equal(res2.status, 429);
+  releaseGet();
+  const res1 = await req1;
+  assert.equal(res1.status, 202);
+});
+
 test("SignalBoxDO deletes alarm when last signal is consumed", async () => {
   let deleteAlarmCalled = false;
   const box = new SignalBoxDO({

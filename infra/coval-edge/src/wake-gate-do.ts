@@ -31,6 +31,7 @@ const KEY_NONCES = "recentNonces";
 export class WakeGateDO {
   private readonly state: WakeGateStateLike;
   private readonly env: WakeGateEnv;
+  private inFlight = false;
 
   constructor(state: WakeGateStateLike, env: WakeGateEnv) {
     this.state = state;
@@ -41,6 +42,19 @@ export class WakeGateDO {
     if (request.method !== "POST") {
       return secureJson({ error: "method_not_allowed" }, 405);
     }
+
+    if (this.inFlight) {
+      return secureJson({ error: "wake_in_progress", retryAfterSec: 5 }, 429, { "Retry-After": "5" });
+    }
+    this.inFlight = true;
+    try {
+      return await this.handleWake(request);
+    } finally {
+      this.inFlight = false;
+    }
+  }
+
+  private async handleWake(request: Request): Promise<Response> {
 
     let body: Partial<VerifiedWakeDispatchBody>;
     try {
