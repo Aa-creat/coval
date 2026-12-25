@@ -1,0 +1,195 @@
+package dev.coval.app.media
+
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.media.projection.MediaProjection
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.SystemClock
+import android.view.Surface
+import dev.coval.core.media.MediaAbrController
+import dev.coval.core.media.MediaFragmentFlags
+import dev.coval.core.media.MediaFragmenter
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+class AndroidScreenCastEngine(
+    private val projection: MediaProjection,
+    initialWidth: Int,
+    initialHeight: Int,
+    private val densityDpi: Int,
+    private val mimeType: String = MediaFormat.MIMETYPE_VIDEO_AVC,
+    private val abr: MediaAbrController = MediaAbrController(),
+    private val getBufferedBytes: () -> Long = { 0L },
+    private val onFragmentReady: (ByteArray) -> Unit,
+    private val onStopped: () -> Unit = {}
+) {
+    private val running = AtomicBoolean(false)
+    private val streamEpoch = AtomicInteger(1)
+    private val frameSeq = AtomicLong(1)
+    private val lock = Any()
+
+    @Volatile private var width: Int = alignEven(initialWidth)
+    @Volatile private var height: Int = alignEven(initialHeight)
+    private var codec: MediaCodec? = null
+    private var inputSurface: Surface? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var drainThread: Thread? = null
+    private var callbackThread: HandlerThread? = null
+
+    private val projectionCallback = object : MediaProjection.Callback() {
+        override fun onStop() {
+            stop()
+        }
+    }
+
+    fun start() {
+        if (!running.compareAndSet(false, true)) return
+        val cbThread = HandlerThread("CovalProjCb").apply { start() }
+        callbackThread = cbThread
+        projection.registerCallback(projectionCallback, Handler(cbThread.looper))
+
+        synchronized(lock) {
+            val (enc, surf) = createAndStartEncoder(width, height, abr.currentBitrateBps)
+            codec = enc
+            inputSurface = surf
+            virtualDisplay = projection.createVirtualDisplay(
+                "CovalScreenCast",
+                width,
+                height,
+                densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                surf,
+                null,
+                Handler(cbThread.looper)
+            )
+        }
+        startDrainLoop()
+    }
+
+    /**
+     * Rotation-safe resize: keeps the existing MediaProjection token alive without re-prompting the user.
+     */
+    fun resize(newWidth: Int, newHeight: Int) {
+        val w = alignEven(newWidth)
+        val h = alignEven(newHeight)
+        if (!running.get() || (w == width && h == height)) return
+        synchronized(lock) {
+            width = w
+            height = h
+            streamEpoch.incrementAndGet()
+            val oldCodec = codec
+            val oldSurf = inputSurface
+            val (newCodec, newSurf) = createAndStartEncoder(w, h, abr.currentBitrateBps)
+            virtualDisplay?.resize(w, h, densityDpi)
+            virtualDisplay?.surface = newSurf
+            codec = newCodec
+            inputSurface = newSurf
+            runCatching { oldCodec?.stop() }
+            runCatching { oldCodec?.release() }
+            runCatching { oldSurf?.release() }
+        }
+    }
+
+    fun applyBitrate(bitrateBps: Int) {
+        val clamped = bitrateBps.coerceIn(MediaAbrController.MIN_BITRATE_BPS, MediaAbrController.MAX_BITRATE_BPS)
+        synchronized(lock) {
+            val enc = codec ?: return
+            val params = Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, clamped) }
+            runCatching { enc.setParameters(params) }
+        }
+    }
+
+    fun requestSyncFrame() {
+        streamEpoch.incrementAndGet()
+        synchronized(lock) {
+            val enc = codec ?: return
+            val params = Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }
+            runCatching { enc.setParameters(params) }
+        }
+    }
+
+    fun stop() {
+        if (!running.compareAndSet(true, false)) return
+        synchronized(lock) {
+            runCatching { virtualDisplay?.release() }
+            virtualDisplay = null
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
+            codec = null
+            runCatching { inputSurface?.release() }
+            inputSurface = null
+        }
+        runCatching { projection.unregisterCallback(projectionCallback) }
+        runCatching { projection.stop() }
+        runCatching { callbackThread?.quitSafely() }
+        callbackThread = null
+        drainThread?.interrupt()
+        drainThread = null
+        onStopped()
+    }
+
+    private fun createAndStartEncoder(w: Int, h: Int, bitrateBps: Int): Pair<MediaCodec, Surface> {
+        val format = MediaFormat.createVideoFormat(mimeType, w, h).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
+            setInteger(MediaFormat.KEY_FRAME_RATE, 60)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+            setInteger(MediaFormat.KEY_PRIORITY, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            }
+        }
+        val enc = MediaCodec.createEncoderByType(mimeType)
+        enc.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        val surf = enc.createInputSurface()
+        enc.start()
+        return enc to surf
+    }
+
+    private fun startDrainLoop() {
+        drainThread = Thread({
+            val info = MediaCodec.BufferInfo()
+            while (running.get()) {
+                val enc = synchronized(lock) { codec } ?: break
+                val idx = runCatching { enc.dequeueOutputBuffer(info, 15_000L) }.getOrDefault(-1)
+                if (idx < 0) continue
+                try {
+                    if (info.size > 0) {
+                        val isCsd = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                        val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                        val dropP = !isCsd && !isKey && abr.shouldDropPFrame(getBufferedBytes())
+                        if (!dropP) {
+                            val buf = enc.getOutputBuffer(idx)
+                            if (buf != null) {
+                                buf.position(info.offset)
+                                buf.limit(info.offset + info.size)
+                                val bytes = ByteArray(info.size)
+                                buf.get(bytes)
+                                val flags = (if (isKey) MediaFragmentFlags.KEYFRAME_IDR else 0) or
+                                    (if (isCsd) MediaFragmentFlags.CODEC_CSD else 0)
+                                val captureUs = SystemClock.elapsedRealtimeNanos() / 1000L
+                                val epoch = streamEpoch.get() and 0xFF
+                                val fid = frameSeq.getAndIncrement()
+                                val frags = MediaFragmenter.fragment(epoch, fid, flags, captureUs, bytes)
+                                frags.forEach(onFragmentReady)
+                            }
+                        }
+                    }
+                } finally {
+                    runCatching { enc.releaseOutputBuffer(idx, false) }
+                }
+            }
+        }, "CovalEncDrain").apply { isDaemon = true; start() }
+    }
+
+    companion object {
+        private fun alignEven(v: Int): Int = (v.coerceAtLeast(320) and 1.inv())
+    }
+}

@@ -127,10 +127,9 @@ object AndroidSynergyHub {
         when (env.optString("type")) {
             "clipboard_push" -> handleIncomingClipboard(peerId, peerName, env.optJSONObject("payload") ?: return)
             "notification_event" -> AndroidNotificationStore.handleIncoming(peerId, peerName, env.optJSONObject("payload") ?: return)
-            "notification_action" -> {
-                val p = env.optJSONObject("payload") ?: return
-                CovalNotificationListenerService.performRemoteAction(p.optString("key"), p.optString("action"), p.optString("replyText").takeIf { it.isNotBlank() })
-            }
+            "notification_action" -> env.optJSONObject("payload")?.let { p -> CovalNotificationListenerService.performRemoteAction(p.optString("key"), p.optString("action"), p.optString("replyText").takeIf { it.isNotBlank() }) }
+            "rtc_signal" -> env.optJSONObject("payload")?.let { dev.coval.app.media.AndroidMediaSessionHub.handleIncomingRtcSignal(peerId, it, replySender) }
+            "input_event" -> env.optJSONObject("payload")?.let { dev.coval.app.media.AndroidMediaSessionHub.handleIncomingInputEvent(peerId, it) }
             "vfs_list" -> handleIncomingVfsList(env, replySender)
             "vfs_list_result" -> pendingVfsList.remove(replyTo)?.complete(parseVfsListResult(env.optJSONObject("payload")))
             "vfs_stat" -> handleIncomingVfsStat(env, replySender)

@@ -43,6 +43,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
     private readonly WinFspDriveHost _winFspHost;
     private readonly ConcurrentDictionary<string, string> _peerPlatforms = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _pendingUnmounts = new(StringComparer.Ordinal);
+    public Coval.Core.Media.Phase3MediaSessionHub MediaHub { get; } = new();
     private readonly HashSet<string> _syncedClipHashes = new(StringComparer.Ordinal);
     private DispatcherQueue? _dispatcher;
     private string _lastAppliedClipHash = string.Empty;
@@ -152,6 +153,8 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
         {
             case "clipboard_push": HandleIncomingClipboard(peerId, peerName, env.Payload); break;
             case "notification_event": HandleIncomingNotification(peerId, peerName, env.Payload); break;
+            case "rtc_signal": MediaHub.HandleIncomingSignal(peerId, env.Payload); break;
+            case "input_event": MediaHub.HandleIncomingInput(peerId, env.Payload, MonotonicClock.NowMs()); break;
             case "vfs_list": await HandleIncomingVfsListAsync(transport, env, ct).ConfigureAwait(false); break;
             case "vfs_list_result":
                 if (env.ReplyTo is not null && _pendingVfsList.TryRemove(env.ReplyTo, out var listTcs) && env.Payload.Deserialize(Phase2JsonContext.Default.VfsListResultPayload) is { } listRes) listTcs.TrySetResult(listRes);
