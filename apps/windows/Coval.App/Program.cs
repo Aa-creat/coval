@@ -46,7 +46,7 @@ public static class Program
         Application.Start(p =>
         {
             _ = p;
-            var context = new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread());
+            var context = new SafeDispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread());
             SynchronizationContext.SetSynchronizationContext(context);
             _ = new App();
         });
@@ -193,5 +193,22 @@ public static class Program
             Log($"COVAL_USB_HOST_ERROR {ex}");
             return 1;
         }
+    }
+
+    private sealed class SafeDispatcherQueueSynchronizationContext(DispatcherQueue dispatcherQueue) : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback d, object? state)
+        {
+            dispatcherQueue.TryEnqueue(() =>
+            {
+                try { d(state); }
+                catch (Exception ex)
+                {
+                    try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "coval-ui-sync-err.log"), $"{DateTime.Now:HH:mm:ss.fff} {ex}\n---\n"); } catch { }
+                }
+            });
+        }
+
+        public override SynchronizationContext CreateCopy() => new SafeDispatcherQueueSynchronizationContext(dispatcherQueue);
     }
 }
