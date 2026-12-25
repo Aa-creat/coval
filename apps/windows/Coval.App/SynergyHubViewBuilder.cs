@@ -225,17 +225,22 @@ internal static class SynergyHubViewBuilder
         var codecCombo = new ComboBox
         {
             Header = "优先编码格式",
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            ItemsSource = new[] { "HEVC / H.265（推荐）", "AV1（硬件支持时）", "H.264（兼容）" },
-            SelectedIndex = 0
+            HorizontalAlignment = HorizontalAlignment.Stretch
         };
+        codecCombo.Items.Add("HEVC / H.265（推荐）");
+        codecCombo.Items.Add("AV1（硬件支持时）");
+        codecCombo.Items.Add("H.264（兼容）");
+        codecCombo.SelectedIndex = 0;
+
         var resCombo = new ComboBox
         {
             Header = "目标分辨率",
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            ItemsSource = new[] { "原生 1:1 像素", "1080p", "720p" },
-            SelectedIndex = 0
+            HorizontalAlignment = HorizontalAlignment.Stretch
         };
+        resCombo.Items.Add("原生 1:1 像素");
+        resCombo.Items.Add("1080p");
+        resCombo.Items.Add("720p");
+        resCombo.SelectedIndex = 0;
         var bitrateLabel = new TextBlock { Text = "目标码率：8.0 Mbps", FontSize = 13 };
         var bitrateSlider = new Slider { Minimum = 1.5, Maximum = 16.0, StepFrequency = 0.5, Value = 8.0 };
         bitrateSlider.ValueChanged += async (_, e) =>

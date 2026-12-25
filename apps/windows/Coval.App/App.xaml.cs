@@ -10,20 +10,30 @@ public partial class App : Application
     public App()
     {
         InitializeComponent();
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
+            try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "coval-gui-crash.log"), e.ExceptionObject?.ToString() ?? "unknown"); } catch { }
+        };
         UnhandledException += (_, e) =>
         {
-            File.WriteAllText(
-                Path.Combine(Path.GetTempPath(), "coval-gui-crash.log"),
-                e.Exception?.ToString() ?? e.Message);
+            try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "coval-gui-crash.log"), e.Exception?.ToString() ?? e.Message); } catch { }
         };
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
-        _mainWindow = new MainHubWindow();
-        if (!StartMinimized)
+        try
         {
-            _mainWindow.Activate();
+            _mainWindow = new MainHubWindow();
+            if (!StartMinimized)
+            {
+                _mainWindow.Activate();
+            }
+        }
+        catch (Exception ex)
+        {
+            try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "coval-gui-crash.log"), ex.ToString()); } catch { }
+            throw;
         }
     }
 }
