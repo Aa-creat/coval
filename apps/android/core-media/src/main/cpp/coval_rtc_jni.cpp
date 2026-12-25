@@ -23,6 +23,112 @@ std::shared_mutex g_routeMutex;
 std::unordered_map<std::string, uint64_t> g_ipToNetHandle;
 std::once_flag g_sctpInitOnce;
 
+JavaVM* g_jvm = nullptr;
+std::mutex g_cbMutex;
+jobject g_cbTarget = nullptr;
+jmethodID g_midOnLocalDesc = nullptr;
+jmethodID g_midOnLocalCand = nullptr;
+jmethodID g_midOnState = nullptr;
+jmethodID g_midOnDc = nullptr;
+jmethodID g_midOnDcOpen = nullptr;
+jmethodID g_midOnDcClosed = nullptr;
+jmethodID g_midOnDcMsg = nullptr;
+
+struct ScopedJniEnv {
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    ScopedJniEnv() {
+        if (!g_jvm) return;
+        jint rc = g_jvm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+        if (rc == JNI_EDETACHED) {
+            if (g_jvm->AttachCurrentThread(&env, nullptr) == JNI_OK) attached = true;
+        }
+    }
+    ~ScopedJniEnv() {
+        if (attached && g_jvm) g_jvm->DetachCurrentThread();
+    }
+};
+
+void OnLocalDescCb(int pc, const char* sdp, const char* type, void* /*ptr*/) {
+    ScopedJniEnv j;
+    if (!j.env) return;
+    std::lock_guard<std::mutex> lk(g_cbMutex);
+    if (!g_cbTarget || !g_midOnLocalDesc) return;
+    jstring jsdp = j.env->NewStringUTF(sdp ? sdp : "");
+    jstring jtype = j.env->NewStringUTF(type ? type : "");
+    j.env->CallVoidMethod(g_cbTarget, g_midOnLocalDesc, pc, jsdp, jtype);
+    j.env->DeleteLocalRef(jsdp);
+    j.env->DeleteLocalRef(jtype);
+}
+
+void OnLocalCandCb(int pc, const char* cand, const char* mid, void* /*ptr*/) {
+    ScopedJniEnv j;
+    if (!j.env) return;
+    std::lock_guard<std::mutex> lk(g_cbMutex);
+    if (!g_cbTarget || !g_midOnLocalCand) return;
+    jstring jcand = j.env->NewStringUTF(cand ? cand : "");
+    jstring jmid = j.env->NewStringUTF(mid ? mid : "");
+    j.env->CallVoidMethod(g_cbTarget, g_midOnLocalCand, pc, jcand, jmid);
+    j.env->DeleteLocalRef(jcand);
+    j.env->DeleteLocalRef(jmid);
+}
+
+void OnStateChangeCb(int pc, rtcState state, void* /*ptr*/) {
+    ScopedJniEnv j;
+    if (!j.env) return;
+    std::lock_guard<std::mutex> lk(g_cbMutex);
+    if (!g_cbTarget || !g_midOnState) return;
+    j.env->CallVoidMethod(g_cbTarget, g_midOnState, pc, static_cast<jint>(state));
+}
+
+void OnDcOpenCb(int dc, void* /*ptr*/) {
+    ScopedJniEnv j;
+    if (!j.env) return;
+    std::lock_guard<std::mutex> lk(g_cbMutex);
+    if (!g_cbTarget || !g_midOnDcOpen) return;
+    j.env->CallVoidMethod(g_cbTarget, g_midOnDcOpen, dc);
+}
+
+void OnDcClosedCb(int dc, void* /*ptr*/) {
+    ScopedJniEnv j;
+    if (!j.env) return;
+    std::lock_guard<std::mutex> lk(g_cbMutex);
+    if (!g_cbTarget || !g_midOnDcClosed) return;
+    j.env->CallVoidMethod(g_cbTarget, g_midOnDcClosed, dc);
+}
+
+void OnDcMsgCb(int dc, const char* message, int size, void* /*ptr*/) {
+    if (!message || size == 0) return;
+    ScopedJniEnv j;
+    if (!j.env) return;
+    int len = size < 0 ? static_cast<int>(std::char_traits<char>::length(message)) : size;
+    jbyteArray arr = j.env->NewByteArray(len);
+    if (!arr) return;
+    j.env->SetByteArrayRegion(arr, 0, len, reinterpret_cast<const jbyte*>(message));
+    {
+        std::lock_guard<std::mutex> lk(g_cbMutex);
+        if (g_cbTarget && g_midOnDcMsg) {
+            j.env->CallVoidMethod(g_cbTarget, g_midOnDcMsg, dc, arr, static_cast<jboolean>(size >= 0));
+        }
+    }
+    j.env->DeleteLocalRef(arr);
+}
+
+void OnDataChannelCb(int pc, int dc, void* /*ptr*/) {
+    rtcSetOpenCallback(dc, OnDcOpenCb);
+    rtcSetClosedCallback(dc, OnDcClosedCb);
+    rtcSetMessageCallback(dc, OnDcMsgCb);
+    char labelBuf[128] = {};
+    rtcGetDataChannelLabel(dc, labelBuf, sizeof(labelBuf));
+    ScopedJniEnv j;
+    if (!j.env) return;
+    std::lock_guard<std::mutex> lk(g_cbMutex);
+    if (!g_cbTarget || !g_midOnDc) return;
+    jstring jlbl = j.env->NewStringUTF(labelBuf);
+    j.env->CallVoidMethod(g_cbTarget, g_midOnDc, pc, dc, jlbl);
+    j.env->DeleteLocalRef(jlbl);
+}
+
 std::string ExtractIpLiteral(const struct sockaddr* addr) {
     if (!addr) return {};
     char buf[INET6_ADDRSTRLEN] = {};
@@ -73,6 +179,28 @@ extern "C" int __wrap_bind(int sockfd, const struct sockaddr* addr, socklen_t ad
         }
     }
     return __real_bind(sockfd, addr, addrlen);
+}
+
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
+    g_jvm = vm;
+    return JNI_VERSION_1_6;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_dev_coval_core_media_CovalRtcNative_nativeRegisterGlobalCallbackHost(JNIEnv* env, jobject /*thiz*/, jobject host) {
+    if (!host) return;
+    std::lock_guard<std::mutex> lk(g_cbMutex);
+    if (g_cbTarget) env->DeleteGlobalRef(g_cbTarget);
+    g_cbTarget = env->NewGlobalRef(host);
+    jclass cls = env->GetObjectClass(host);
+    g_midOnLocalDesc = env->GetMethodID(cls, "dispatchLocalDescription", "(ILjava/lang/String;Ljava/lang/String;)V");
+    g_midOnLocalCand = env->GetMethodID(cls, "dispatchLocalCandidate", "(ILjava/lang/String;Ljava/lang/String;)V");
+    g_midOnState = env->GetMethodID(cls, "dispatchStateChange", "(II)V");
+    g_midOnDc = env->GetMethodID(cls, "dispatchDataChannel", "(IILjava/lang/String;)V");
+    g_midOnDcOpen = env->GetMethodID(cls, "dispatchDataChannelOpen", "(I)V");
+    g_midOnDcClosed = env->GetMethodID(cls, "dispatchDataChannelClosed", "(I)V");
+    g_midOnDcMsg = env->GetMethodID(cls, "dispatchDataChannelMessage", "(I[BZ)V");
+    env->DeleteLocalRef(cls);
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -137,7 +265,14 @@ Java_dev_coval_core_media_CovalRtcNative_nativeCreatePeerConnection(
     cfg.iceServers = serverPtrs.empty() ? nullptr : serverPtrs.data();
     cfg.iceServersCount = static_cast<int>(serverPtrs.size());
     cfg.bindAddress = bindIp.empty() ? nullptr : bindIp.c_str();
-    return rtcCreatePeerConnection(&cfg);
+    int pc = rtcCreatePeerConnection(&cfg);
+    if (pc >= 0) {
+        rtcSetLocalDescriptionCallback(pc, OnLocalDescCb);
+        rtcSetLocalCandidateCallback(pc, OnLocalCandCb);
+        rtcSetStateChangeCallback(pc, OnStateChangeCb);
+        rtcSetDataChannelCallback(pc, OnDataChannelCb);
+    }
+    return pc;
 }
 
 extern "C" JNIEXPORT jint JNICALL
@@ -188,7 +323,13 @@ Java_dev_coval_core_media_CovalRtcNative_nativeCreateDataChannel(
     init.reliability.unreliable = (maxRetransmits >= 0);
     init.reliability.maxPacketLifeTime = 0;
     init.reliability.maxRetransmits = maxRetransmits >= 0 ? static_cast<unsigned int>(maxRetransmits) : 0u;
-    return rtcCreateDataChannelEx(pcId, lbl.c_str(), &init);
+    int dc = rtcCreateDataChannelEx(pcId, lbl.c_str(), &init);
+    if (dc >= 0) {
+        rtcSetOpenCallback(dc, OnDcOpenCb);
+        rtcSetClosedCallback(dc, OnDcClosedCb);
+        rtcSetMessageCallback(dc, OnDcMsgCb);
+    }
+    return dc;
 }
 
 extern "C" JNIEXPORT jint JNICALL

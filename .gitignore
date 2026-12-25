@@ -36,6 +36,8 @@ obj/
 **/bin/
 **/obj/
 out/
+publish-ci/
+**/publish-ci/
 build-native/
 **/build-native/
 x64/

@@ -1,0 +1,185 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Coval.Core.Doorbell;
+
+public sealed record SignalBoxPostRequest(
+    [property: JsonPropertyName("role")] string Role,
+    [property: JsonPropertyName("blob")] string Blob);
+
+public sealed record SignalBoxGetResponse(
+    [property: JsonPropertyName("role")] string Role,
+    [property: JsonPropertyName("blob")] string Blob);
+
+[JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+[JsonSerializable(typeof(SignalBoxPostRequest))]
+[JsonSerializable(typeof(SignalBoxGetResponse))]
+internal sealed partial class SignalBoxJsonContext : JsonSerializerContext;
+
+/// <summary>
+/// E2EE ephemeral signaling client for Cloudflare RAM-only SignalBoxDO (/v1/signal/{rendezvousId}).
+/// Zero-reflection Source Generator serialization; PublishTrimmed safe.
+/// </summary>
+public sealed class EdgeSignalBoxClient : IDisposable
+{
+    public const int MaxSignalBlobBytes = 16 * 1024;
+    public const int BucketWindowSeconds = 60;
+
+    private readonly HttpClient _http;
+    private readonly bool _ownsHttp;
+
+    public EdgeSignalBoxClient(HttpClient? httpClient = null, bool ownsHttp = false)
+    {
+        _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+        _ownsHttp = httpClient is null || ownsHttp;
+    }
+
+    public void Dispose()
+    {
+        if (_ownsHttp) _http.Dispose();
+    }
+
+    public static long ComputeTimeBucket(long unixTimeSeconds) => unixTimeSeconds / BucketWindowSeconds;
+
+    public static string DeriveRendezvousIdForTime(ReadOnlySpan<byte> pairKey32, long unixTimeSeconds) =>
+        DoorbellCrypto.DeriveRendezvousId(pairKey32, ComputeTimeBucket(unixTimeSeconds));
+
+    public static string EncryptSignalBlobB64(
+        ReadOnlySpan<byte> pairKey32,
+        string plaintextJson,
+        string rendezvousId,
+        string role)
+    {
+        ValidateRole(role);
+        if (pairKey32.Length != 32) throw new ArgumentException("pairKey must be 32 bytes.", nameof(pairKey32));
+
+        byte[] plain = Encoding.UTF8.GetBytes(plaintextJson);
+        byte[] output = new byte[DoorbellCrypto.NonceSize + DoorbellCrypto.TagSize + plain.Length];
+        Span<byte> nonce = output.AsSpan(0, DoorbellCrypto.NonceSize);
+        Span<byte> tag = output.AsSpan(DoorbellCrypto.NonceSize, DoorbellCrypto.TagSize);
+        Span<byte> cipher = output.AsSpan(DoorbellCrypto.NonceSize + DoorbellCrypto.TagSize);
+        RandomNumberGenerator.Fill(nonce);
+
+        byte[] aad = BuildAad(rendezvousId, role);
+        using var aes = new AesGcm(pairKey32, DoorbellCrypto.TagSize);
+        aes.Encrypt(nonce, plain, cipher, tag, aad);
+
+        string b64 = Convert.ToBase64String(output);
+        if (Encoding.UTF8.GetByteCount(b64) > MaxSignalBlobBytes)
+        {
+            throw new ArgumentOutOfRangeException(nameof(plaintextJson), "Encrypted signal blob exceeds 16 KiB limit.");
+        }
+        return b64;
+    }
+
+    public static string DecryptSignalBlobB64(
+        ReadOnlySpan<byte> pairKey32,
+        string blobB64,
+        string rendezvousId,
+        string role)
+    {
+        ValidateRole(role);
+        if (pairKey32.Length != 32) throw new ArgumentException("pairKey must be 32 bytes.", nameof(pairKey32));
+        if (Encoding.UTF8.GetByteCount(blobB64) > MaxSignalBlobBytes)
+        {
+            throw new CryptographicException("Signal blob exceeds 16 KiB limit.");
+        }
+
+        byte[] raw = Convert.FromBase64String(blobB64);
+        if (raw.Length < DoorbellCrypto.NonceSize + DoorbellCrypto.TagSize)
+        {
+            throw new CryptographicException("Signal blob truncated.");
+        }
+
+        ReadOnlySpan<byte> nonce = raw.AsSpan(0, DoorbellCrypto.NonceSize);
+        ReadOnlySpan<byte> tag = raw.AsSpan(DoorbellCrypto.NonceSize, DoorbellCrypto.TagSize);
+        ReadOnlySpan<byte> cipher = raw.AsSpan(DoorbellCrypto.NonceSize + DoorbellCrypto.TagSize);
+        byte[] plain = new byte[cipher.Length];
+        byte[] aad = BuildAad(rendezvousId, role);
+
+        using var aes = new AesGcm(pairKey32, DoorbellCrypto.TagSize);
+        aes.Decrypt(nonce, cipher, tag, plain, aad);
+        return Encoding.UTF8.GetString(plain);
+    }
+
+    public async Task<bool> PostSignalAsync(
+        Uri baseUri,
+        string rendezvousId,
+        string role,
+        ReadOnlyMemory<byte> pairKey32,
+        string plaintextJson,
+        string? bearerToken = null,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureHttps(baseUri);
+        ValidateRole(role);
+        string blob = EncryptSignalBlobB64(pairKey32.Span, plaintextJson, rendezvousId, role);
+        string json = JsonSerializer.Serialize(
+            new SignalBoxPostRequest(role, blob),
+            SignalBoxJsonContext.Default.SignalBoxPostRequest);
+
+        Uri target = new(EnsureTrailingSlash(baseUri), $"v1/signal/{rendezvousId.ToLowerInvariant()}");
+        using var req = new HttpRequestMessage(HttpMethod.Post, target)
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json")
+        };
+        if (!string.IsNullOrWhiteSpace(bearerToken))
+        {
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken.Trim());
+        }
+        using HttpResponseMessage res = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
+        return res.IsSuccessStatusCode;
+    }
+
+    public async Task<string?> FetchSignalAsync(
+        Uri baseUri,
+        string rendezvousId,
+        string role,
+        ReadOnlyMemory<byte> pairKey32,
+        string? bearerToken = null,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureHttps(baseUri);
+        ValidateRole(role);
+        Uri target = new(EnsureTrailingSlash(baseUri), $"v1/signal/{rendezvousId.ToLowerInvariant()}?role={role}");
+        using var req = new HttpRequestMessage(HttpMethod.Get, target);
+        if (!string.IsNullOrWhiteSpace(bearerToken))
+        {
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken.Trim());
+        }
+        using HttpResponseMessage res = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
+        if (res.StatusCode == HttpStatusCode.NotFound) return null;
+        if (!res.IsSuccessStatusCode) return null;
+
+        string body = await res.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        SignalBoxGetResponse? parsed = JsonSerializer.Deserialize(body, SignalBoxJsonContext.Default.SignalBoxGetResponse);
+        if (parsed is null || string.IsNullOrWhiteSpace(parsed.Blob)) return null;
+        return DecryptSignalBlobB64(pairKey32.Span, parsed.Blob, rendezvousId, role);
+    }
+
+    private static byte[] BuildAad(string rendezvousId, string role) =>
+        Encoding.UTF8.GetBytes($"coval-sig-v5|{rendezvousId.ToLowerInvariant()}|{role}");
+
+    private static void ValidateRole(string role)
+    {
+        if (role != "offer" && role != "answer")
+        {
+            throw new ArgumentException("Role must be 'offer' or 'answer'.", nameof(role));
+        }
+    }
+
+    private static void EnsureHttps(Uri uri)
+    {
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("Edge endpoint must use HTTPS.", nameof(uri));
+        }
+    }
+
+    private static Uri EnsureTrailingSlash(Uri uri) =>
+        uri.AbsoluteUri.EndsWith('/') ? uri : new Uri(uri.AbsoluteUri + "/");
+}

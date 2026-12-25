@@ -134,12 +134,22 @@ class MediaCastForegroundService : Service() {
             initialWidth = dm.widthPixels,
             initialHeight = dm.heightPixels,
             densityDpi = dm.densityDpi,
-            onFragmentReady = { /* Dispatched to active SCTP video DataChannel when bound */ },
+            getBufferedBytes = { AndroidMediaSessionHub.getVideoBufferedBytes(peerId) },
+            onFragmentReady = { frag -> AndroidMediaSessionHub.sendVideoFragment(peerId, frag) },
             onStopped = { stopSelf() }
         )
+        val hasMic = intent?.getBooleanExtra(EXTRA_HAS_MIC, false) ?: false
+        val audioEngine = if (hasMic) {
+            dev.coval.app.media.AndroidAudioCaptureEngine(
+                onPacketReady = { pkt -> AndroidMediaSessionHub.sendAudioFragment(peerId, pkt) }
+            )
+        } else {
+            null
+        }
         castEngine = engine
-        AndroidMediaSessionHub.attachCastEngine(peerId, sessionId, engine)
+        AndroidMediaSessionHub.attachCastEngine(peerId, sessionId, engine, audioEngine)
         engine.start()
+        audioEngine?.start()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

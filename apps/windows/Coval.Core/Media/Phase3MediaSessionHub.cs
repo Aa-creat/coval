@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using Coval.Core.Protocol;
+using Coval.Core.Transport;
 
 namespace Coval.Core.Media;
 
@@ -25,6 +26,8 @@ public sealed class Phase3MediaSessionHub
     private readonly ConcurrentDictionary<string, PeerMediaState> _peers = new(StringComparer.Ordinal);
     private long _msgSeq;
 
+    public WanBackoffScheduler WanBackoff { get; } = new();
+
     public event Action<string, AssembledMediaFrame>? FrameAssembled;
     public event Action<string, RtcSignalPayload>? SignalRequested;
     public event Action<string, RtcSignalPayload>? RemoteSignalReceived;
@@ -40,15 +43,21 @@ public sealed class Phase3MediaSessionHub
 
         switch (sig.Kind)
         {
+            case "offer":
+            case "answer":
+                WanBackoff.SetMediaActive(true);
+                break;
             case "pli":
                 state.Abr.UpdateBitrate(0, sig.SrttMs ?? 0.0, 0.0, pliTriggered: true);
                 break;
             case "telemetry":
                 double minRttMs = double.IsFinite(state.ClockSync.MinRttUs) ? state.ClockSync.MinRttUs / 1000.0 : 0.0;
+                WanBackoff.UpdateRtt(sig.SrttMs ?? 0.0, minRttMs);
                 state.Abr.UpdateBitrate(0, sig.SrttMs ?? 0.0, minRttMs, pliTriggered: false);
                 break;
             case "stop":
                 _peers.TryRemove(peerId, out _);
+                if (_peers.IsEmpty) WanBackoff.SetMediaActive(false);
                 break;
         }
 
