@@ -70,11 +70,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
         }
         if (_winFspHost.IsAvailable) WinFspDriveHost.CleanupLegacyCloudSyncEntry();
         Phase3MediaUiHelper.AttachRuntime(this);
-        _dispatcher.TryEnqueue(async () =>
-        {
-            await LoadWindowsClipboardHistoryAsync();
-            await CaptureLocalClipboardAsync(targetTransport: null, broadcastAll: false);
-        });
+        _dispatcher.TryEnqueue(async () => { try { await LoadWindowsClipboardHistoryAsync(); await CaptureLocalClipboardAsync(targetTransport: null, broadcastAll: false); } catch { } });
     }
 
     public string? GetMountPoint(string peerId) => _winFspHost.GetMountPoint(peerId);
@@ -104,11 +100,15 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
         }
         _dispatcher?.TryEnqueue(async () =>
         {
-            await LoadWindowsClipboardHistoryAsync();
-            await CaptureLocalClipboardAsync(targetTransport: null, broadcastAll: false);
-            List<DeviceClipboardState> snap;
-            lock (_clipLock) { PruneExpiredClipboardsLocked(); snap = _clipItems.Take(15).Reverse().ToList(); }
-            await ClipboardBlobHelper.SyncHistoryToPeerAsync(transport, snap, SendClipPayloadAsync);
+            try
+            {
+                await LoadWindowsClipboardHistoryAsync();
+                await CaptureLocalClipboardAsync(targetTransport: null, broadcastAll: false);
+                List<DeviceClipboardState> snap;
+                lock (_clipLock) { PruneExpiredClipboardsLocked(); snap = _clipItems.Take(15).Reverse().ToList(); }
+                await ClipboardBlobHelper.SyncHistoryToPeerAsync(transport, snap, SendClipPayloadAsync);
+            }
+            catch { }
         });
     }
 
@@ -214,7 +214,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
                 byte[]? imgBytes = await ClipboardBlobHelper.ReadRemoteBlobAsync(this, peerId, msg.BlobPath, msg.BlobSize).ConfigureAwait(false);
                 if (imgBytes is not { Length: > 0 }) return;
                 bool isNew = RecordClipAndCheckNew(Convert.ToHexStringLower(SHA256.HashData(imgBytes)), srcName, "[图片]", imgBytes);
-                _dispatcher?.TryEnqueue(async () => { if (isNew && !msg.HistorySync) await ClipboardBlobHelper.SetWindowsClipboardImageAsync(imgBytes); StateChanged?.Invoke(); });
+                _dispatcher?.TryEnqueue(async () => { try { if (isNew && !msg.HistorySync) await ClipboardBlobHelper.SetWindowsClipboardImageAsync(imgBytes); StateChanged?.Invoke(); } catch { } });
             });
             return;
         }
@@ -225,7 +225,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
                 byte[] imgBytes = Convert.FromBase64String(msg.ImageB64);
                 if (imgBytes.Length == 0 || imgBytes.Length > ClipboardBlobHelper.MaxOffloadImageBytes) return;
                 bool isNew = RecordClipAndCheckNew(Convert.ToHexStringLower(SHA256.HashData(imgBytes)), srcName, "[图片]", imgBytes);
-                _dispatcher?.TryEnqueue(async () => { if (isNew && !msg.HistorySync) await ClipboardBlobHelper.SetWindowsClipboardImageAsync(imgBytes); StateChanged?.Invoke(); });
+                _dispatcher?.TryEnqueue(async () => { try { if (isNew && !msg.HistorySync) await ClipboardBlobHelper.SetWindowsClipboardImageAsync(imgBytes); StateChanged?.Invoke(); } catch { } });
             }
             catch { }
             return;
@@ -239,8 +239,8 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
         });
     }
 
-    private async void OnLocalClipboardChanged(object? sender, object e) => await CaptureLocalClipboardAsync(targetTransport: null, broadcastAll: true);
-    private async void OnLocalClipboardHistoryChanged(object? sender, ClipboardHistoryChangedEventArgs e) => await LoadWindowsClipboardHistoryAsync();
+    private async void OnLocalClipboardChanged(object? sender, object e) { try { await CaptureLocalClipboardAsync(targetTransport: null, broadcastAll: true); } catch { } }
+    private async void OnLocalClipboardHistoryChanged(object? sender, ClipboardHistoryChangedEventArgs e) { try { await LoadWindowsClipboardHistoryAsync(); } catch { } }
     private async Task LoadWindowsClipboardHistoryAsync()
     {
         try
