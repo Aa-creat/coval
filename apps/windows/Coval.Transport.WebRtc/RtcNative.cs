@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace Coval.Transport.WebRtc;
@@ -15,17 +16,98 @@ public struct RtcSctpSettings
     public int MinRetransmitTimeoutMs;
     public int MaxRetransmitTimeoutMs;
     public int InitialRetransmitTimeoutMs;
-    public uint MaxRetransmitAttempts;
-    public uint HeartbeatIntervalMs;
+    public int MaxRetransmitAttempts;
+    public int HeartbeatIntervalMs;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct RtcReliability
+{
+    public byte Unordered;
+    public byte Unreliable;
+    public uint MaxPacketLifeTime;
+    public uint MaxRetransmits;
+
+    public readonly bool IsUnordered => Unordered != 0;
+    public readonly bool IsUnreliable => Unreliable != 0;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct RtcDataChannelInit
+{
+    public RtcReliability Reliability;
+    public nint Protocol;
+    public byte Negotiated;
+    public byte ManualStream;
+    public ushort Stream;
 }
 
 public static partial class RtcNative
 {
     public const int CongestionControlRtcc = 3;
+    public const int ErrSuccess = 0;
+
+    [LibraryImport("datachannel", EntryPoint = "rtcPreload")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [return: MarshalAs(UnmanagedType.I1)]
+    public static partial bool RtcPreload();
+
+    [LibraryImport("datachannel", EntryPoint = "rtcCleanup")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void RtcCleanup();
 
     [LibraryImport("datachannel", EntryPoint = "rtcSetSctpSettings")]
-    [UnmanagedCallConv(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
-    internal static partial void RtcSetSctpSettings(in RtcSctpSettings settings);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int RtcSetSctpSettings(in RtcSctpSettings settings);
+
+    [LibraryImport("datachannel", EntryPoint = "rtcClosePeerConnection")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int RtcClosePeerConnection(int pc);
+
+    [LibraryImport("datachannel", EntryPoint = "rtcDeletePeerConnection")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int RtcDeletePeerConnection(int pc);
+
+    [LibraryImport("datachannel", EntryPoint = "rtcSetLocalDescription", StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int RtcSetLocalDescription(int pc, string? type);
+
+    [LibraryImport("datachannel", EntryPoint = "rtcSetRemoteDescription", StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int RtcSetRemoteDescription(int pc, string sdp, string type);
+
+    [LibraryImport("datachannel", EntryPoint = "rtcAddRemoteCandidate", StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int RtcAddRemoteCandidate(int pc, string cand, string mid);
+
+    [LibraryImport("datachannel", EntryPoint = "rtcCreateDataChannelEx", StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int RtcCreateDataChannelEx(int pc, string label, in RtcDataChannelInit init);
+
+    [LibraryImport("datachannel", EntryPoint = "rtcSendMessage")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int RtcSendMessage(int id, nint data, int size);
+
+    [LibraryImport("datachannel", EntryPoint = "rtcGetBufferedAmount")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int RtcGetBufferedAmount(int id);
+
+    [LibraryImport("datachannel", EntryPoint = "rtcSetBufferedAmountLowThreshold")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int RtcSetBufferedAmountLowThreshold(int id, int amount);
+
+    [LibraryImport("datachannel", EntryPoint = "rtcIsOpen")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [return: MarshalAs(UnmanagedType.I1)]
+    public static partial bool RtcIsOpen(int id);
+
+    [LibraryImport("datachannel", EntryPoint = "rtcClose")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int RtcClose(int id);
+
+    [LibraryImport("datachannel", EntryPoint = "rtcDelete")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int RtcDelete(int id);
 
     public static RtcSctpSettings CreateLowLatencyProfile() => new()
     {
@@ -34,5 +116,32 @@ public static partial class RtcNative
         MinRetransmitTimeoutMs = 40,
         MaxRetransmitTimeoutMs = 1000,
         DelayedSackTimeMs = 5
+    };
+
+    public static RtcDataChannelInit CreateControlChannelInit() => new()
+    {
+        Reliability = new RtcReliability { Unordered = 0, Unreliable = 0 }
+    };
+
+    public static RtcDataChannelInit CreateVideoChannelInit() => new()
+    {
+        Reliability = new RtcReliability
+        {
+            Unordered = 0,
+            Unreliable = 1,
+            MaxPacketLifeTime = 0,
+            MaxRetransmits = 2
+        }
+    };
+
+    public static RtcDataChannelInit CreateAudioChannelInit() => new()
+    {
+        Reliability = new RtcReliability
+        {
+            Unordered = 1,
+            Unreliable = 1,
+            MaxPacketLifeTime = 0,
+            MaxRetransmits = 0
+        }
     };
 }

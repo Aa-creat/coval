@@ -2,6 +2,7 @@ import java.util.Properties
 
 plugins {
     id("com.android.library")
+    id("org.jetbrains.kotlin.plugin.serialization")
 }
 
 fun resolveInstalledNdkVersion(minMajor: Int = 27, minMinor: Int = 2): String? {
