@@ -4,6 +4,7 @@ import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.media.projection.MediaProjection
 import android.os.Build
@@ -24,7 +25,7 @@ class AndroidScreenCastEngine(
     initialWidth: Int,
     initialHeight: Int,
     private val densityDpi: Int,
-    private val mimeType: String = MediaFormat.MIMETYPE_VIDEO_AVC,
+    private val mimeType: String = pickDefaultHardwareMime(),
     private val abr: MediaAbrController = MediaAbrController(),
     private val getBufferedBytes: () -> Long = { 0L },
     private val onFragmentReady: (ByteArray) -> Unit,
@@ -36,6 +37,9 @@ class AndroidScreenCastEngine(
     private val frameSeq = AtomicLong(1)
     private val lock = Any()
 
+    @Volatile private var rawWidth: Int = alignEven(initialWidth)
+    @Volatile private var rawHeight: Int = alignEven(initialHeight)
+    @Volatile private var maxLongEdge: Int = 0
     @Volatile private var width: Int = alignEven(initialWidth)
     @Volatile private var height: Int = alignEven(initialHeight)
     private var codec: MediaCodec? = null
@@ -78,8 +82,9 @@ class AndroidScreenCastEngine(
      * Rotation-safe resize: keeps the existing MediaProjection token alive without re-prompting the user.
      */
     fun resize(newWidth: Int, newHeight: Int) {
-        val w = alignEven(newWidth)
-        val h = alignEven(newHeight)
+        rawWidth = alignEven(newWidth)
+        rawHeight = alignEven(newHeight)
+        val (w, h) = computeScaledSize(rawWidth, rawHeight, maxLongEdge)
         if (!running.get() || (w == width && h == height)) return
         synchronized(lock) {
             width = w
@@ -96,6 +101,11 @@ class AndroidScreenCastEngine(
             runCatching { oldCodec?.release() }
             runCatching { oldSurf?.release() }
         }
+    }
+
+    fun setMaxLongEdge(edge: Int) {
+        maxLongEdge = edge.coerceAtLeast(0)
+        resize(rawWidth, rawHeight)
     }
 
     fun applyBitrate(bitrateBps: Int) {
@@ -173,8 +183,10 @@ class AndroidScreenCastEngine(
                                 buf.limit(info.offset + info.size)
                                 val bytes = ByteArray(info.size)
                                 buf.get(bytes)
+                                val codecFlag = codecFlagForMime(mimeType)
                                 val flags = (if (isKey) MediaFragmentFlags.KEYFRAME_IDR else 0) or
-                                    (if (isCsd) MediaFragmentFlags.CODEC_CSD else 0)
+                                    (if (isCsd) MediaFragmentFlags.CODEC_CSD else 0) or
+                                    codecFlag
                                 val captureUs = SystemClock.elapsedRealtimeNanos() / 1000L
                                 onEncodedAccessUnit?.invoke(flags, width, height, captureUs, bytes)
                                 val epoch = streamEpoch.get() and 0xFF
@@ -192,6 +204,45 @@ class AndroidScreenCastEngine(
     }
 
     companion object {
+        const val CODEC_MASK = 0x30
+        const val CODEC_H264 = 0x00
+        const val CODEC_HEVC = 0x10
+        const val CODEC_AV1 = 0x20
+
+        fun codecFlagForMime(mime: String): Int = when (mime) {
+            MediaFormat.MIMETYPE_VIDEO_HEVC -> CODEC_HEVC
+            MediaFormat.MIMETYPE_VIDEO_AV1 -> CODEC_AV1
+            else -> CODEC_H264
+        }
+
+        fun mimeForCodecFlag(flags: Int): String = when (flags and CODEC_MASK) {
+            CODEC_HEVC -> MediaFormat.MIMETYPE_VIDEO_HEVC
+            CODEC_AV1 -> MediaFormat.MIMETYPE_VIDEO_AV1
+            else -> MediaFormat.MIMETYPE_VIDEO_AVC
+        }
+
+        fun hasHardwareEncoder(mime: String): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return mime == MediaFormat.MIMETYPE_VIDEO_AVC
+            val list = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+            return list.any { info ->
+                info.isEncoder && info.isHardwareAccelerated && !info.isSoftwareOnly &&
+                    info.supportedTypes.any { it.equals(mime, ignoreCase = true) }
+            }
+        }
+
+        fun pickDefaultHardwareMime(): String = when {
+            hasHardwareEncoder(MediaFormat.MIMETYPE_VIDEO_HEVC) -> MediaFormat.MIMETYPE_VIDEO_HEVC
+            else -> MediaFormat.MIMETYPE_VIDEO_AVC
+        }
+
+        fun computeScaledSize(w: Int, h: Int, maxEdge: Int): Pair<Int, Int> {
+            if (maxEdge <= 0) return alignEven(w) to alignEven(h)
+            val longSide = maxOf(w, h)
+            if (longSide <= maxEdge) return alignEven(w) to alignEven(h)
+            val scale = maxEdge.toDouble() / longSide.toDouble()
+            return alignEven((w * scale).toInt()) to alignEven((h * scale).toInt())
+        }
+
         private fun alignEven(v: Int): Int = (v.coerceAtLeast(320) and 1.inv())
     }
 }

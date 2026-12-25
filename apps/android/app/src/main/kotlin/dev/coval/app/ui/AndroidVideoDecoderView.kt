@@ -5,13 +5,18 @@ import android.media.MediaFormat
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -26,22 +31,25 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import dev.coval.app.media.AndroidScreenCastEngine
 import dev.coval.app.media.CvmdMediaTransport
 import dev.coval.app.media.CvmdVideoFrame
 import dev.coval.core.media.MediaFragmentFlags
 
 /**
- * Hardware H.264 MediaCodec video surface that decodes incoming CVMD frames directly to GPU.
+ * Hardware HEVC / AV1 / H.264 MediaCodec video surface rendered inside a realistic phone-sized frame
+ * that fits strictly within a single screen height (no vertical page scrolling).
  */
 @Composable
 fun AndroidVideoDecoderView(
     peerId: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onStreamMeta: (codecLabel: String, width: Int, height: Int) -> Unit = { _, _, _ -> }
 ) {
-    var aspectRatio by remember { mutableFloatStateOf(16f / 9f) }
+    var aspectRatio by remember { mutableFloatStateOf(9f / 20f) }
     var hasFrame by remember { mutableStateOf(false) }
 
-    val decoderState = remember(peerId) { SurfaceH264Decoder() }
+    val decoderState = remember(peerId) { SurfaceMultiCodecDecoder() }
 
     DisposableEffect(peerId) {
         val listener: (CvmdVideoFrame) -> Unit = { frame ->
@@ -49,8 +57,15 @@ fun AndroidVideoDecoderView(
                 if (frame.width > 0 && frame.height > 0) {
                     val nextRatio = frame.width.toFloat() / frame.height.toFloat()
                     if (kotlin.math.abs(nextRatio - aspectRatio) > 0.02f) {
-                        aspectRatio = nextRatio.coerceIn(0.35f, 3.0f)
+                        aspectRatio = nextRatio.coerceIn(0.38f, 2.6f)
                     }
+                    val mime = AndroidScreenCastEngine.mimeForCodecFlag(frame.flags)
+                    val label = when (mime) {
+                        MediaFormat.MIMETYPE_VIDEO_HEVC -> "HEVC"
+                        MediaFormat.MIMETYPE_VIDEO_AV1 -> "AV1"
+                        else -> "H.264"
+                    }
+                    onStreamMeta(label, frame.width, frame.height)
                 }
                 if (!hasFrame) hasFrame = true
                 decoderState.submitFrame(frame)
@@ -63,81 +78,86 @@ fun AndroidVideoDecoderView(
         }
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .aspectRatio(aspectRatio)
-            .clip(RoundedCornerShape(18.dp))
-            .background(Color.Black),
-        contentAlignment = Alignment.Center
+    BoxWithConstraints(
+        modifier = modifier.fillMaxHeight(),
+        contentAlignment = Alignment.CenterEnd
     ) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                SurfaceView(ctx).apply {
-                    holder.addCallback(object : SurfaceHolder.Callback {
-                        override fun surfaceCreated(holder: SurfaceHolder) {
-                            decoderState.attachSurface(holder.surface)
-                        }
+        val availW = maxWidth
+        val availH = maxHeight
+        val isPortrait = aspectRatio < 1f
+        val targetH = if (isPortrait) minOf(availH, 760.dp) else minOf(availH, availW / aspectRatio)
+        val rawW = targetH * aspectRatio
+        val finalW = if (isPortrait) minOf(rawW, minOf(availW, 390.dp)) else minOf(rawW, availW)
+        val finalH = minOf(finalW / aspectRatio, availH)
 
-                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                            decoderState.attachSurface(holder.surface)
+        Surface(
+            modifier = Modifier.width(finalW).height(finalH),
+            shape = RoundedCornerShape(28.dp),
+            color = Color(0xFF0E1117),
+            border = BorderStroke(2.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Box(
+                modifier = Modifier.fillMaxSize().padding(4.dp).clip(RoundedCornerShape(24.dp)).background(Color.Black),
+                contentAlignment = Alignment.Center
+            ) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        SurfaceView(ctx).apply {
+                            holder.addCallback(object : SurfaceHolder.Callback {
+                                override fun surfaceCreated(holder: SurfaceHolder) = decoderState.attachSurface(holder.surface)
+                                override fun surfaceChanged(holder: SurfaceHolder, f: Int, w: Int, h: Int) = decoderState.attachSurface(holder.surface)
+                                override fun surfaceDestroyed(holder: SurfaceHolder) = decoderState.detachSurface()
+                            })
                         }
-
-                        override fun surfaceDestroyed(holder: SurfaceHolder) {
-                            decoderState.detachSurface()
-                        }
-                    })
+                    }
+                )
+                if (!hasFrame) {
+                    Text(
+                        text = "等待对端画面…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.72f)
+                    )
                 }
             }
-        )
-        if (!hasFrame) {
-            Text(
-                text = "等待对端发送屏幕画面…",
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color.White.copy(alpha = 0.78f)
-            )
         }
     }
 }
 
-private class SurfaceH264Decoder {
+private class SurfaceMultiCodecDecoder {
     private val lock = Any()
     private var surface: Surface? = null
     private var codec: MediaCodec? = null
+    private var configuredMime: String = ""
     private var configuredW = 0
     private var configuredH = 0
     private var lastCsd: ByteArray? = null
 
-    fun attachSurface(s: Surface) {
-        synchronized(lock) {
-            surface = s
-        }
-    }
+    fun attachSurface(s: Surface) = synchronized(lock) { surface = s }
 
-    fun detachSurface() {
-        synchronized(lock) {
-            surface = null
-            releaseCodecLocked()
-        }
+    fun detachSurface() = synchronized(lock) {
+        surface = null
+        releaseCodecLocked()
     }
 
     fun submitFrame(frame: CvmdVideoFrame) {
         synchronized(lock) {
             val s = surface ?: return
+            val mime = AndroidScreenCastEngine.mimeForCodecFlag(frame.flags)
             val isCsd = (frame.flags and MediaFragmentFlags.CODEC_CSD) != 0
             if (isCsd) lastCsd = frame.payload
 
             val w = frame.width.coerceAtLeast(320)
             val h = frame.height.coerceAtLeast(320)
-            if (codec == null || w != configuredW || h != configuredH) {
+            if (codec == null || mime != configuredMime || w != configuredW || h != configuredH) {
                 releaseCodecLocked()
                 runCatching {
-                    val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h)
-                    val dec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                    val fmt = MediaFormat.createVideoFormat(mime, w, h)
+                    val dec = MediaCodec.createDecoderByType(mime)
                     dec.configure(fmt, s, null, 0)
                     dec.start()
                     codec = dec
+                    configuredMime = mime
                     configuredW = w
                     configuredH = h
                     lastCsd?.let { csd -> feedBufferLocked(dec, csd, 0L, MediaCodec.BUFFER_FLAG_CODEC_CONFIG) }
@@ -168,25 +188,20 @@ private class SurfaceH264Decoder {
         val info = MediaCodec.BufferInfo()
         while (true) {
             val outIdx = runCatching { dec.dequeueOutputBuffer(info, 0L) }.getOrDefault(-1)
-            if (outIdx >= 0) {
-                runCatching { dec.releaseOutputBuffer(outIdx, true) }
-            } else {
-                break
-            }
+            if (outIdx >= 0) runCatching { dec.releaseOutputBuffer(outIdx, true) } else break
         }
     }
 
-    fun release() {
-        synchronized(lock) {
-            releaseCodecLocked()
-            surface = null
-        }
+    fun release() = synchronized(lock) {
+        releaseCodecLocked()
+        surface = null
     }
 
     private fun releaseCodecLocked() {
         runCatching { codec?.stop() }
         runCatching { codec?.release() }
         codec = null
+        configuredMime = ""
         configuredW = 0
         configuredH = 0
     }

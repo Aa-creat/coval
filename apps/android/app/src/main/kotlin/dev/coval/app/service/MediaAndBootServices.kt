@@ -60,6 +60,9 @@ class MediaCastForegroundService : Service() {
         const val EXTRA_RESULT_DATA = "result_data"
         const val EXTRA_PEER_ID = "peer_id"
         const val EXTRA_SESSION_ID = "session_id"
+        const val EXTRA_CODEC_MIME = "codec_mime"
+        const val EXTRA_BITRATE_BPS = "bitrate_bps"
+        const val EXTRA_MAX_EDGE = "max_edge"
     }
 
     private var castEngine: AndroidScreenCastEngine? = null
@@ -130,12 +133,19 @@ class MediaCastForegroundService : Service() {
         val projMgr = getSystemService(MediaProjectionManager::class.java) ?: return
         val projection = projMgr.getMediaProjection(resultCode, resultData) ?: return
         val dm = resources.displayMetrics
+        val codecMime = intent?.getStringExtra(EXTRA_CODEC_MIME)?.takeIf { it.isNotBlank() }
+            ?: AndroidScreenCastEngine.pickDefaultHardwareMime()
+        val initBitrate = intent?.getIntExtra(EXTRA_BITRATE_BPS, 8_000_000) ?: 8_000_000
+        val maxEdge = intent?.getIntExtra(EXTRA_MAX_EDGE, 0) ?: 0
+        val (scaledW, scaledH) = AndroidScreenCastEngine.computeScaledSize(dm.widthPixels, dm.heightPixels, maxEdge)
         dev.coval.app.media.CvmdMediaTransport.startOutbound(this, peerId)
         val engine = AndroidScreenCastEngine(
             projection = projection,
-            initialWidth = dm.widthPixels,
-            initialHeight = dm.heightPixels,
+            initialWidth = scaledW,
+            initialHeight = scaledH,
             densityDpi = dm.densityDpi,
+            mimeType = codecMime,
+            abr = dev.coval.core.media.MediaAbrController(initBitrate),
             getBufferedBytes = { AndroidMediaSessionHub.getVideoBufferedBytes(peerId) },
             onFragmentReady = { frag -> AndroidMediaSessionHub.sendVideoFragment(peerId, frag) },
             onEncodedAccessUnit = { f, w, h, ts, bytes ->

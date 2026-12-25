@@ -311,36 +311,6 @@ internal fun RecentFilesOverlayDialog(
 }
 
 @Composable
-internal fun ScreenCastSecondaryPage(
-    activePeer: TrustedPeer?,
-    isExpandedScreen: Boolean,
-    onBack: () -> Unit,
-    onFeedback: (String) -> Unit
-) {
-    BackHandler { onBack() }
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = if (isExpandedScreen) 28.dp else 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            FilledTonalButton(onClick = onBack, shape = RoundedCornerShape(20.dp)) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("返回")
-            }
-            Text("屏幕共享 · ${activePeer?.deviceName ?: "未连接"}", style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        ScreenCastCard(activePeer = activePeer, onFeedback = onFeedback)
-        if (activePeer != null) {
-            AndroidVideoDecoderView(peerId = activePeer.deviceId)
-        }
-    }
-}
-
-@Composable
 internal fun FilesSecondaryPage(
     peerName: String?,
     folders: List<RemoteVfsEntry>,

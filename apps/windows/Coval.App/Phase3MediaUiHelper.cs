@@ -36,7 +36,10 @@ internal static class Phase3MediaUiHelper
                 if (!shown && frame.Value.Width > 0 && frame.Value.Height > 0)
                 {
                     shown = true;
-                    viewer.ShowAndInitialize(frame.Value.Width, frame.Value.Height);
+                    viewer.ShowAndInitialize(
+                        frame.Value.Width,
+                        frame.Value.Height,
+                        CvmdStreamProtocol.GetCodecFlag(frame.Value.Flags));
                 }
                 viewer.EnqueueFrame(frame.Value);
             }

@@ -4,6 +4,7 @@ using Coval.Core.Media;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Windows.Graphics;
 using Windows.Media.Core;
 using Windows.Media.MediaProperties;
 using Windows.Media.Playback;
@@ -11,8 +12,9 @@ using Windows.Media.Playback;
 namespace Coval.App;
 
 /// <summary>
-/// Live hardware-accelerated H.264 screen cast viewer window on Windows using WinUI 3
+/// Live hardware-accelerated HEVC / H.264 screen cast viewer on Windows using WinUI 3
 /// MediaPlayerElement + Windows.Media.Core.MediaStreamSource (zero reflection, PublishTrimmed safe).
+/// Automatically sizes to realistic phone proportions and supports both embedded and standalone views.
 /// </summary>
 internal sealed class WindowsScreenCastWindow
 {
@@ -36,7 +38,7 @@ internal sealed class WindowsScreenCastWindow
         _dispatcher = dispatcher;
     }
 
-    public void ShowAndInitialize(int width, int height)
+    public void ShowAndInitialize(int width, int height, byte codecFlag)
     {
         _dispatcher.TryEnqueue(() =>
         {
@@ -46,9 +48,11 @@ internal sealed class WindowsScreenCastWindow
                 return;
             }
 
-            uint w = (uint)Math.Clamp(width <= 0 ? 1280 : width, 320, 4096);
-            uint h = (uint)Math.Clamp(height <= 0 ? 720 : height, 320, 4096);
-            VideoEncodingProperties props = VideoEncodingProperties.CreateH264();
+            uint w = (uint)Math.Clamp(width <= 0 ? 1080 : width, 320, 4096);
+            uint h = (uint)Math.Clamp(height <= 0 ? 2400 : height, 320, 4096);
+            VideoEncodingProperties props = codecFlag == CvmdStreamProtocol.CodecHevc
+                ? VideoEncodingProperties.CreateHevc()
+                : VideoEncodingProperties.CreateH264();
             props.Width = w;
             props.Height = h;
             props.FrameRate.Numerator = 60;
@@ -81,11 +85,16 @@ internal sealed class WindowsScreenCastWindow
             };
             element.SetMediaPlayer(player);
 
+            string codecLabel = codecFlag == CvmdStreamProtocol.CodecHevc ? "HEVC" : "H.264";
             var win = new Window
             {
-                Title = $"屏幕共享 · {_peerName}",
+                Title = $"屏幕共享 · {_peerName} ({codecLabel})",
                 Content = element
             };
+            bool isPortrait = h >= w;
+            int winW = isPortrait ? 410 : 880;
+            int winH = isPortrait ? 840 : 520;
+            try { win.AppWindow.Resize(new SizeInt32(winW, winH)); } catch { }
             win.Closed += (_, _) => CloseInternal();
             _window = win;
             win.Activate();

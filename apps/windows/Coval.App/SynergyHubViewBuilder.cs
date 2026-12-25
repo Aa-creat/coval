@@ -201,14 +201,97 @@ internal static class SynergyHubViewBuilder
 
     private static ScrollViewer BuildScreenCastPage(Phase2SynergyHub hub, TrustedPeerRecord? activePeer)
     {
-        StackPanel root = AppLocalState.CreatePageContainer($"屏幕协作 · {activePeer?.DisplayName ?? "未连接"}");
-        root.MaxWidth = 1040;
-        root.HorizontalAlignment = HorizontalAlignment.Center;
+        var split = new Grid
+        {
+            ColumnSpacing = 24,
+            MaxWidth = 1040,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            Padding = new Thickness(24, 16, 24, 16),
+            MinHeight = 640
+        };
+        split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(340) });
+        split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        // Left: control panel (back, start/stop, codec, resolution, bitrate slider)
+        var left = new StackPanel { Spacing = 14 };
         var backBtn = new Button { Content = "← 返回协同功能", CornerRadius = new CornerRadius(8) };
         backBtn.Click += (_, _) => { _activePage = WinSecondaryPage.None; hub.TriggerUiRefresh(); };
-        root.Children.Add(backBtn);
-        root.Children.Add(Phase3MediaUiHelper.BuildMediaSection(hub, activePeer));
-        return new ScrollViewer { Content = root };
+        left.Children.Add(backBtn);
+        left.Children.Add(Phase3MediaUiHelper.BuildMediaSection(hub, activePeer));
+
+        var tuningPanel = new StackPanel { Spacing = 10 };
+        tuningPanel.Children.Add(new TextBlock { Text = "画质与传输设置", FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        var codecCombo = new ComboBox
+        {
+            Header = "优先编码格式",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            ItemsSource = new[] { "HEVC / H.265（推荐）", "AV1（硬件支持时）", "H.264（兼容）" },
+            SelectedIndex = 0
+        };
+        var resCombo = new ComboBox
+        {
+            Header = "目标分辨率",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            ItemsSource = new[] { "原生 1:1 像素", "1080p", "720p" },
+            SelectedIndex = 0
+        };
+        var bitrateLabel = new TextBlock { Text = "目标码率：8.0 Mbps", FontSize = 13 };
+        var bitrateSlider = new Slider { Minimum = 1.5, Maximum = 16.0, StepFrequency = 0.5, Value = 8.0 };
+        bitrateSlider.ValueChanged += async (_, e) =>
+        {
+            bitrateLabel.Text = $"目标码率：{e.NewValue:F1} Mbps";
+            if (activePeer is not null)
+            {
+                var sig = new Coval.Core.Protocol.RtcSignalPayload(
+                    $"win-{activePeer.DeviceId[..Math.Min(8, activePeer.DeviceId.Length)]}",
+                    "telemetry",
+                    BitrateBps: (int)(e.NewValue * 1_000_000));
+                await hub.SendMediaSignalAsync(activePeer.DeviceId, sig);
+            }
+        };
+        tuningPanel.Children.Add(codecCombo);
+        tuningPanel.Children.Add(resCombo);
+        tuningPanel.Children.Add(bitrateLabel);
+        tuningPanel.Children.Add(bitrateSlider);
+        left.Children.Add(AppLocalState.WrapFluentCard(tuningPanel));
+
+        Grid.SetColumn(left, 0);
+        split.Children.Add(left);
+
+        // Right: realistic phone-sized frame (right-aligned, fits in single screen without vertical scrolling)
+        var phoneFrame = new Border
+        {
+            Width = 340,
+            Height = 680,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            CornerRadius = new CornerRadius(28),
+            BorderThickness = new Thickness(2),
+            BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(90, 148, 163, 184)),
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 14, 17, 23)),
+            Child = new TextBlock
+            {
+                Text = activePeer is null
+                    ? "请先连接手机或平板"
+                    : $"等待「{activePeer.DisplayName}」画面…\n收到推流后将以真实手机比例显示",
+                TextAlignment = TextAlignment.Center,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(200, 255, 255, 255)),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(20)
+            }
+        };
+        Grid.SetColumn(phoneFrame, 1);
+        split.Children.Add(phoneFrame);
+
+        return new ScrollViewer
+        {
+            Content = split,
+            VerticalScrollMode = ScrollMode.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
     }
 
     private static ScrollViewer BuildFilesPage(Phase2SynergyHub hub, TrustedPeerRecord peer, string drive)

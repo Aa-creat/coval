@@ -17,7 +17,13 @@ public static class CvmdStreamProtocol
 {
     public const int FrameHeaderBytes = 17;
     public const int MaxFramePayloadBytes = 4 * 1024 * 1024;
+    public const byte CodecMask = 0x30;
+    public const byte CodecH264 = 0x00;
+    public const byte CodecHevc = 0x10;
+    public const byte CodecAv1 = 0x20;
     public static readonly byte[] MagicBytes = "CVMD"u8.ToArray();
+
+    public static byte GetCodecFlag(byte flags) => (byte)(flags & CodecMask);
 
     public static bool IsCvmdMagic(ReadOnlySpan<byte> first4) =>
         first4.Length == 4

@@ -69,6 +69,16 @@ object AndroidMediaSessionHub {
     fun getVideoBufferedBytes(peerId: String): Long =
         sessions[peerId]?.rtcSession?.getVideoBufferedBytes() ?: 0L
 
+    fun updateActiveCastBitrate(bitrateBps: Int) {
+        activeCastEngine?.applyBitrate(bitrateBps)
+        val cur = _activeSession.value ?: return
+        _activeSession.value = cur.copy(currentBitrateBps = bitrateBps)
+    }
+
+    fun updateActiveCastMaxEdge(maxLongEdge: Int) {
+        activeCastEngine?.setMaxLongEdge(maxLongEdge)
+    }
+
     fun startRtcOffer(
         peerId: String,
         sessionId: String,

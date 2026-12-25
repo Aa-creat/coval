@@ -83,6 +83,10 @@
 ## 5. 最近会话记录
 
 - **2026-12-25**：
+  - **多编码器升级（HEVC 默认首选 / 硬件 AV1 自动探测 / H.264 兜底）+ 大屏一屏无滚动左右双栏投屏页（左控制菜单、右真实手机尺寸画面）**：
+    - **编解码升级**：[CvmdStreamProtocol.cs](apps/windows/Coval.Core/Media/CvmdStreamProtocol.cs) 与 [AndroidScreenCastEngine.kt](apps/android/app/src/main/kotlin/dev/coval/app/media/AndroidScreenCastEngine.kt) 扩展 `flags` 高位携带 `HEVC`/`AV1`/`H.264` 标识，Android 自动探测硬件编码器（优先 `HEVC`，仅当设备具备真硬件编码器时开放 `AV1`），并支持实时调节码率（`1.5–16 Mbps`）与分辨率（原生 `1:1` / `1080p` / `720p`）；[AndroidVideoDecoderView.kt](apps/android/app/src/main/kotlin/dev/coval/app/ui/AndroidVideoDecoderView.kt) 与 [WindowsScreenCastWindow.cs](apps/windows/Coval.App/WindowsScreenCastWindow.cs) 按帧头自动匹配对应硬件解码器；
+    - **大屏单屏左右双栏布局**：[ScreenCastCard.kt](apps/android/app/src/main/kotlin/dev/coval/app/ui/ScreenCastCard.kt) 与 [SynergyHubViewBuilder.cs](apps/windows/Coval.App/SynergyHubViewBuilder.cs) 锁定一屏高度禁止整页上下滚动，左侧为编码/分辨率/码率调节与启停菜单，右侧为真实手机尺寸比例（居中偏右）实时画面框；
+    - **验证与双机部署**：全仓 154 个业务源码 `<= 450` 行 **0 违规**；Windows 停旧进程发布回原默认目录通过 `Coval.Core.Tests` **30/30** 与 `--ci-smoke-test`（退出码 `0`）并自动启动；Android 全绿并经无线 ADB 覆盖安装启动至 `TB373FU` 与 `PLF110`。
   - **双端功能页全面重构（单行剪贴板条 + 3 列小卡片 + 悬浮/二级页 + 跨应用拖拽 + 返回手势 + 远程唤醒悬浮卡）+ 消除 Y:/Z: 盘符回环 + 同端口 `"CVMD"` 实时 H.264 硬件解码出画面**：
     - **根除文件回环**：[WinFspDriveHost.cs](apps/windows/Coval.Capabilities/WinFspDriveHost.cs) 记录已挂载盘符集合并在 [SingleSyncRootManager.cs](apps/windows/Coval.Capabilities/SingleSyncRootManager.cs) 列表根盘符时自动过滤 Coval 虚拟盘，彻底消除 Y:/Z: 回环；
     - **真实投屏出画面**：新增同端口 `"CVMD"` 二进制 H.264 视频流通道（[CvmdStreamProtocol.cs](apps/windows/Coval.Core/Media/CvmdStreamProtocol.cs) / [CvmdMediaTransport.kt](apps/android/app/src/main/kotlin/dev/coval/app/media/CvmdMediaTransport.kt)，接入 [LanHubEngine.cs](apps/windows/Coval.App/LanHubEngine.cs) 与 [AndroidPeerServer.kt](apps/android/app/src/main/kotlin/dev/coval/app/service/AndroidPeerServer.kt)）；新增 Android [AndroidVideoDecoderView.kt](apps/android/app/src/main/kotlin/dev/coval/app/ui/AndroidVideoDecoderView.kt)（`MediaCodec` GPU `SurfaceView` 硬解）与 Windows [WindowsScreenCastWindow.cs](apps/windows/Coval.App/WindowsScreenCastWindow.cs)（`MediaStreamSource` + `MediaPlayerElement` 硬解窗口），手机/平板点「开始共享屏幕」双端即可实时显示画面；
