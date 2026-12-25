@@ -211,7 +211,8 @@ public sealed class CvdtDataClientPool : IDisposable
         bool trackPrefetch = priority >= 100;
         if (trackPrefetch && _activePrefetchStreams.Count > 2048) _activePrefetchStreams.Clear();
         var streamMap = trackPrefetch ? _activePrefetchStreams.GetOrAdd($"{peerId}:{posixPath}", _ => new ConcurrentDictionary<uint, CvdtPooledConn>()) : null;
-        for (int attempt = 0; attempt < 2; attempt++)
+        int maxAttempts = trackPrefetch ? 2 : 4;
+        for (int attempt = 0; attempt < maxAttempts; attempt++)
         {
             CvdtPooledConn? conn = await AcquireConnAsync(peerId, ct).ConfigureAwait(false);
             if (conn is null) return new CvdtReadResult(false, CovalFsError.Estale, [], true);
@@ -221,7 +222,13 @@ public sealed class CvdtDataClientPool : IDisposable
             {
                 byte[] req = CvdtProtocol.BuildReadReq(sid, priority, offset, length, posixPath);
                 CvdtReadResult res = await conn.ExecuteStreamAsync(sid, req, ct).ConfigureAwait(false);
-                if (res.Ok || res.Error != CovalFsError.Estale) return res;
+                if (res.Ok) return res;
+                if (res.Error == CovalFsError.Ebusy && !trackPrefetch && attempt + 1 < maxAttempts)
+                {
+                    await Task.Delay(40 * (attempt + 1), ct).ConfigureAwait(false);
+                    continue;
+                }
+                if (res.Error != CovalFsError.Estale) return res;
             }
             finally
             {

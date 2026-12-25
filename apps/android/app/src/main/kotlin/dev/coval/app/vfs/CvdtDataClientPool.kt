@@ -185,13 +185,19 @@ object CvdtDataClientPool {
         val trackPrefetch = priority >= 100
         if (trackPrefetch && activePrefetchStreams.size > 2048) activePrefetchStreams.clear()
         val streamMap = if (trackPrefetch) activePrefetchStreams.computeIfAbsent("$peerId:$posixPath") { ConcurrentHashMap() } else null
-        repeat(2) {
+        val maxAttempts = if (trackPrefetch) 2 else 4
+        for (attempt in 0 until maxAttempts) {
             val conn = acquireConn(peerId) ?: return CvdtReadResult(false, CovalFsError.ESTALE, ByteArray(0), true)
             val sid = nextId()
             streamMap?.put(sid, conn)
             try {
                 val res = conn.executeStream(sid, CvdtProtocol.buildReadReq(sid, priority, offset, length, posixPath))
-                if (res.ok || res.error != CovalFsError.ESTALE) return res
+                if (res.ok) return res
+                if (res.error == CovalFsError.EBUSY && !trackPrefetch && attempt + 1 < maxAttempts) {
+                    runCatching { Thread.sleep(40L * (attempt + 1)) }
+                    continue
+                }
+                if (res.error != CovalFsError.ESTALE) return res
             } finally {
                 streamMap?.remove(sid)
             }
