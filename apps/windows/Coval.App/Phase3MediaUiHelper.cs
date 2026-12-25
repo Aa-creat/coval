@@ -16,27 +16,34 @@ internal static class Phase3MediaUiHelper
     private static CancellationTokenSource? _deadmanCts;
     private static int _runtimeAttached;
 
-    public static async Task HandleIncomingCvmdStreamAsync(Phase2SynergyHub hub, LanTlsSessionTransport transport, CancellationToken ct)
+    public static async Task HandleIncomingCvmdStreamAsync(
+        Phase2SynergyHub hub,
+        LanTlsSessionTransport transport,
+        string? peerDisplayName,
+        CancellationToken ct)
     {
         string peerId = transport.PeerDeviceId;
+        string titleName = string.IsNullOrWhiteSpace(peerDisplayName) ? peerId[..Math.Min(8, peerId.Length)] : peerDisplayName;
         var dq = hub.UiDispatcher;
         if (dq is null) return;
 
         var viewer = ActiveViewers.AddOrUpdate(
             peerId,
-            _ => new WindowsScreenCastWindow(peerId[..Math.Min(8, peerId.Length)], dq),
-            (_, old) => old.IsClosed ? new WindowsScreenCastWindow(peerId[..Math.Min(8, peerId.Length)], dq) : old);
-        bool shown = false;
+            _ => new WindowsScreenCastWindow(titleName, dq),
+            (_, old) => old.IsClosed ? new WindowsScreenCastWindow(titleName, dq) : old);
+        viewer.OpenPlaceholderWindow();
+
+        bool started = false;
         try
         {
             while (!ct.IsCancellationRequested && !viewer.IsClosed)
             {
                 CvmdVideoFrame? frame = await CvmdStreamProtocol.ReadFrameAsync(transport.RawStream, ct).ConfigureAwait(false);
                 if (frame is null) break;
-                if (!shown && frame.Value.Width > 0 && frame.Value.Height > 0)
+                if (!started && frame.Value.Width > 0 && frame.Value.Height > 0)
                 {
-                    shown = true;
-                    viewer.ShowAndInitialize(
+                    started = true;
+                    viewer.StartDecodePipeline(
                         frame.Value.Width,
                         frame.Value.Height,
                         CvmdStreamProtocol.GetCodecFlag(frame.Value.Flags));

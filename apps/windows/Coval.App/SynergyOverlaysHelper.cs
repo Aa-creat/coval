@@ -193,18 +193,20 @@ internal static class SynergyOverlaysHelper
                 var row = new StackPanel { Spacing = 2 };
                 row.Children.Add(new TextBlock { Text = f.Name, FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, MaxLines = 2 });
                 row.Children.Add(new TextBlock { Text = $"{f.LastWriteTime:yyyy-MM-dd HH:mm} · {FormatSize(f.Length)}", FontSize = 11, Opacity = 0.65 });
-                var btn = new Button
+                var card = new Border
                 {
-                    Content = row,
+                    Child = row,
                     HorizontalAlignment = HorizontalAlignment.Stretch,
-                    HorizontalContentAlignment = HorizontalAlignment.Left,
                     Padding = new Thickness(12, 9, 12, 9),
-                    CornerRadius = new CornerRadius(10)
+                    CornerRadius = new CornerRadius(10),
+                    Background = new SolidColorBrush(Windows.UI.Color.FromArgb(24, 128, 128, 128)),
+                    BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(36, 128, 128, 128)),
+                    BorderThickness = new Thickness(1)
                 };
                 string path = f.FullName;
-                btn.Click += (_, _) => { try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { } };
-                AttachFileDragOut(btn, path);
-                list.Children.Add(btn);
+                card.Tapped += (_, _) => { try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { } };
+                AttachFileDragOut(card, path);
+                list.Children.Add(card);
             }
         }
 

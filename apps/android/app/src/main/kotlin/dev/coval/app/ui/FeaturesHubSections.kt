@@ -4,8 +4,10 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -215,13 +217,15 @@ internal fun GalleryHubSection(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun RemotePhotoThumbCard(
     peerId: String,
     entry: RemoteVfsEntry,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    fillWidth: Boolean = false
+    fillWidth: Boolean = false,
+    onLongClick: (() -> Unit)? = null
 ) {
     var thumb by remember(peerId, entry.posixPath) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(peerId, entry.posixPath) {
@@ -242,7 +246,8 @@ internal fun RemotePhotoThumbCard(
         (previewHeight * (img.width.toFloat() / img.height.toFloat())).coerceIn(58.dp, 224.dp)
     } else 112.dp
     Surface(
-        modifier = (if (fillWidth) modifier else modifier.widthIn(min = 118.dp, max = 244.dp)).clickable(onClick = onClick),
+        modifier = (if (fillWidth) modifier else modifier.widthIn(min = 118.dp, max = 244.dp))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {

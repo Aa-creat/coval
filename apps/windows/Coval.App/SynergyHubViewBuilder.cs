@@ -241,8 +241,13 @@ internal static class SynergyHubViewBuilder
         resCombo.Items.Add("1080p");
         resCombo.Items.Add("720p");
         resCombo.SelectedIndex = 0;
-        var bitrateLabel = new TextBlock { Text = "目标码率：8.0 Mbps", FontSize = 13 };
-        var bitrateSlider = new Slider { Minimum = 1.5, Maximum = 16.0, StepFrequency = 0.5, Value = 8.0 };
+        var bitrateLabel = new TextBlock { Text = "目标码率：10.0 Mbps", FontSize = 13 };
+        var bitrateSlider = new Slider { Minimum = 1.5, Maximum = 16.0, StepFrequency = 0.5, Value = 10.0 };
+        resCombo.SelectionChanged += (_, _) =>
+        {
+            double rec = resCombo.SelectedIndex switch { 1 => 6.0, 2 => 3.0, _ => 10.0 };
+            bitrateSlider.Value = rec;
+        };
         bitrateSlider.ValueChanged += async (_, e) =>
         {
             bitrateLabel.Text = $"目标码率：{e.NewValue:F1} Mbps";
@@ -370,7 +375,7 @@ internal static class SynergyHubViewBuilder
                     for (int i = 0; i < dayPhotos.Count; i++)
                     {
                         if (i % 4 == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-                        Button tile = CreatePhotoTile(dayPhotos[i], 148);
+                        Border tile = CreatePhotoTile(dayPhotos[i], 148);
                         Grid.SetRow(tile, i / 4); Grid.SetColumn(tile, i % 4); grid.Children.Add(tile);
                     }
                     host.Children.Add(grid);
@@ -386,7 +391,7 @@ internal static class SynergyHubViewBuilder
         return new ScrollViewer { Content = root };
     }
 
-    private static Button CreatePhotoTile(FileInfo f, double imgHeight)
+    private static Border CreatePhotoTile(FileInfo f, double imgHeight)
     {
         string path = f.FullName;
         var card = new StackPanel { Spacing = 4 };
@@ -394,17 +399,19 @@ internal static class SynergyHubViewBuilder
         try { img.Source = new BitmapImage(new Uri(path)) { DecodePixelHeight = 320 }; } catch { }
         card.Children.Add(img);
         card.Children.Add(new TextBlock { Text = $"{f.LastWriteTime:yy-MM-dd HH:mm}", FontSize = 11, Opacity = 0.68 });
-        var btn = new Button
+        var tile = new Border
         {
-            Content = card,
+            Child = card,
             Padding = new Thickness(6),
             CornerRadius = new CornerRadius(10),
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(24, 128, 128, 128)),
+            BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(36, 128, 128, 128)),
+            BorderThickness = new Thickness(1)
         };
-        btn.Click += (_, _) => { try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { } };
-        SynergyOverlaysHelper.AttachFileDragOut(btn, path);
-        return btn;
+        tile.Tapped += (_, _) => { try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { } };
+        SynergyOverlaysHelper.AttachFileDragOut(tile, path);
+        return tile;
     }
 
     private static List<FileInfo> FindRecentPhotos(string drive, int maxCount)

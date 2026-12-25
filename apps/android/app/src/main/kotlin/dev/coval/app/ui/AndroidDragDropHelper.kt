@@ -2,42 +2,58 @@ package dev.coval.app.ui
 
 import android.content.ClipData
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Point
+import android.graphics.RectF
 import android.provider.DocumentsContract
 import android.view.View
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalView
 import dev.coval.app.service.AndroidSynergyHub
 import dev.coval.app.service.RemoteVfsEntry
 
 /**
- * Enables Android cross-app drag-and-drop on long press for remote gallery photos and recent files
- * using SAF document URIs with DRAG_FLAG_GLOBAL | DRAG_FLAG_GLOBAL_URI_READ.
+ * Starts a native Android cross-app drag-and-drop operation with a compact pill drag shadow
+ * and SAF document URI (DRAG_FLAG_GLOBAL | DRAG_FLAG_GLOBAL_URI_READ).
+ * Triggered directly from combinedClickable(onLongClick) so child click handlers never swallow it.
  */
-@Composable
-internal fun Modifier.covalDragOutFile(
+internal fun startCovalFileDragOut(
+    view: View,
     context: Context,
     peerId: String?,
     entry: RemoteVfsEntry
-): Modifier = composed {
-    val view = LocalView.current
-    if (peerId.isNullOrBlank() || entry.isDirectory) return@composed this
-    this.pointerInput(peerId, entry.posixPath) {
-        detectDragGesturesAfterLongPress(
-            onDragStart = {
-                val docUri = DocumentsContract.buildDocumentUri(
-                    AndroidSynergyHub.DOCUMENTS_AUTHORITY,
-                    "$peerId:${entry.posixPath}"
-                )
-                val clip = ClipData.newUri(context.contentResolver, entry.name, docUri)
-                val shadow = View.DragShadowBuilder(view)
-                val flags = View.DRAG_FLAG_GLOBAL or View.DRAG_FLAG_GLOBAL_URI_READ
-                runCatching { view.startDragAndDrop(clip, shadow, null, flags) }
-            },
-            onDrag = { _, _ -> }
-        )
+): Boolean {
+    if (peerId.isNullOrBlank() || entry.isDirectory) return false
+    val docUri = DocumentsContract.buildDocumentUri(
+        AndroidSynergyHub.DOCUMENTS_AUTHORITY,
+        "$peerId:${entry.posixPath}"
+    )
+    val clip = ClipData.newUri(context.contentResolver, entry.name, docUri)
+    val shadow = CompactFileDragShadow(entry.name)
+    val flags = View.DRAG_FLAG_GLOBAL or View.DRAG_FLAG_GLOBAL_URI_READ
+    return runCatching { view.startDragAndDrop(clip, shadow, null, flags) }.getOrDefault(false)
+}
+
+private class CompactFileDragShadow(private val label: String) : View.DragShadowBuilder() {
+    private val widthPx = 420
+    private val heightPx = 112
+
+    override fun onProvideShadowMetrics(outShadowSize: Point, outShadowTouchPoint: Point) {
+        outShadowSize.set(widthPx, heightPx)
+        outShadowTouchPoint.set(widthPx / 2, heightPx / 2)
+    }
+
+    override fun onDrawShadow(canvas: Canvas) {
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(235, 30, 41, 59)
+        }
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 36f
+        }
+        val rect = RectF(4f, 4f, widthPx - 4f, heightPx - 4f)
+        canvas.drawRoundRect(rect, 32f, 32f, bgPaint)
+        val trimmed = if (label.length > 16) label.take(15) + "…" else label
+        canvas.drawText(trimmed, 32f, heightPx * 0.62f, textPaint)
     }
 }

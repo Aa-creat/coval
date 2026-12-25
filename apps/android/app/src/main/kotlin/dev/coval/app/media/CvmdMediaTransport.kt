@@ -49,8 +49,11 @@ object CvmdMediaTransport {
 
     fun startOutbound(context: Context, peerId: String) {
         stopOutbound()
-        val peer = AndroidTrustStore.loadAll(context).firstOrNull { it.deviceId == peerId } ?: return
-        if (peer.lastHostAddress.isBlank()) return
+        val live = dev.coval.app.network.LivePeerRegistry.snapshot().firstOrNull { it.deviceId == peerId }
+        val trusted = AndroidTrustStore.loadAll(context).firstOrNull { it.deviceId == peerId }
+        val host = live?.hostAddress?.takeIf { it.isNotBlank() } ?: trusted?.lastHostAddress.orEmpty()
+        val port = (live?.controlPort?.takeIf { it > 0 } ?: trusted?.controlPort?.takeIf { it > 0 } ?: 47820)
+        if (host.isBlank()) return
         targetPeerId = peerId
         sendQueue.clear()
         if (!senderRunning.compareAndSet(false, true)) return
@@ -60,8 +63,7 @@ object CvmdMediaTransport {
             var dos: DataOutputStream? = null
             try {
                 val identity = AndroidIdentityStore.loadOrCreate()
-                val port = if (peer.controlPort > 0) peer.controlPort else 47820
-                client = LanTlsClient.connect(peer.lastHostAddress, port, identity.keyManagers, timeoutMs = 5_000)
+                client = LanTlsClient.connect(host, port, identity.keyManagers, timeoutMs = 5_000)
                 client.setReadTimeout(0)
                 dos = DataOutputStream(client.rawOutputStream)
                 dos.write(MAGIC)

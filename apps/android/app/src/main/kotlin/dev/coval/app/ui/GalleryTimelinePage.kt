@@ -31,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.coval.app.service.RemoteVfsEntry
@@ -56,6 +57,7 @@ internal fun AllPhotosGalleryPage(
 ) {
     BackHandler { onBack() }
     val context = LocalContext.current
+    val view = LocalView.current
     val groups = remember(photos) { groupPhotosByDay(photos) }
 
     Column(
@@ -105,9 +107,13 @@ internal fun AllPhotosGalleryPage(
                         }
                     }
                     items(group.photos, key = { it.posixPath }) { entry ->
-                        Box(modifier = Modifier.covalDragOutFile(context, peerId, entry)) {
-                            RemotePhotoThumbCard(peerId = peerId, entry = entry, onClick = { onOpenFile(entry) }, fillWidth = true)
-                        }
+                        RemotePhotoThumbCard(
+                            peerId = peerId,
+                            entry = entry,
+                            onClick = { onOpenFile(entry) },
+                            fillWidth = true,
+                            onLongClick = { startCovalFileDragOut(view, context, peerId, entry) }
+                        )
                     }
                 }
             }

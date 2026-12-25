@@ -5,8 +5,10 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -46,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -248,6 +251,7 @@ private fun ClipboardOverlayTile(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun RecentFilesOverlayDialog(
     context: Context,
@@ -257,6 +261,7 @@ internal fun RecentFilesOverlayDialog(
     onDismiss: () -> Unit,
     onOpenFile: (RemoteVfsEntry) -> Unit
 ) {
+    val view = LocalView.current
     val timeFmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
@@ -284,8 +289,10 @@ internal fun RecentFilesOverlayDialog(
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .covalDragOutFile(context, peerId, entry)
-                                    .clickable { onOpenFile(entry) },
+                                    .combinedClickable(
+                                        onClick = { onOpenFile(entry) },
+                                        onLongClick = { startCovalFileDragOut(view, context, peerId, entry) }
+                                    ),
                                 shape = RoundedCornerShape(16.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh
                             ) {

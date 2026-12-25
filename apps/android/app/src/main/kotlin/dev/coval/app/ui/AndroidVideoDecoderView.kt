@@ -1,10 +1,10 @@
 package dev.coval.app.ui
 
+import android.graphics.SurfaceTexture
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.view.Surface
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.view.TextureView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -37,8 +37,8 @@ import dev.coval.app.media.CvmdVideoFrame
 import dev.coval.core.media.MediaFragmentFlags
 
 /**
- * Hardware HEVC / AV1 / H.264 MediaCodec video surface rendered inside a realistic phone-sized frame
- * that fits strictly within a single screen height (no vertical page scrolling).
+ * Hardware HEVC / AV1 / H.264 MediaCodec video view backed by TextureView so Compose clipping,
+ * aspect ratio, and scaling match 100% accurately with zero SurfaceView coordinate offset.
  */
 @Composable
 fun AndroidVideoDecoderView(
@@ -49,7 +49,7 @@ fun AndroidVideoDecoderView(
     var aspectRatio by remember { mutableFloatStateOf(9f / 20f) }
     var hasFrame by remember { mutableStateOf(false) }
 
-    val decoderState = remember(peerId) { SurfaceMultiCodecDecoder() }
+    val decoderState = remember(peerId) { TextureMultiCodecDecoder() }
 
     DisposableEffect(peerId) {
         val listener: (CvmdVideoFrame) -> Unit = { frame ->
@@ -103,12 +103,22 @@ fun AndroidVideoDecoderView(
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
-                        SurfaceView(ctx).apply {
-                            holder.addCallback(object : SurfaceHolder.Callback {
-                                override fun surfaceCreated(holder: SurfaceHolder) = decoderState.attachSurface(holder.surface)
-                                override fun surfaceChanged(holder: SurfaceHolder, f: Int, w: Int, h: Int) = decoderState.attachSurface(holder.surface)
-                                override fun surfaceDestroyed(holder: SurfaceHolder) = decoderState.detachSurface()
-                            })
+                        TextureView(ctx).apply {
+                            isOpaque = true
+                            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                    decoderState.attachSurface(Surface(st))
+                                }
+
+                                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
+
+                                override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                    decoderState.detachSurface()
+                                    return true
+                                }
+
+                                override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                            }
                         }
                     }
                 )
@@ -124,7 +134,7 @@ fun AndroidVideoDecoderView(
     }
 }
 
-private class SurfaceMultiCodecDecoder {
+private class TextureMultiCodecDecoder {
     private val lock = Any()
     private var surface: Surface? = null
     private var codec: MediaCodec? = null
@@ -133,11 +143,15 @@ private class SurfaceMultiCodecDecoder {
     private var configuredH = 0
     private var lastCsd: ByteArray? = null
 
-    fun attachSurface(s: Surface) = synchronized(lock) { surface = s }
+    fun attachSurface(s: Surface) = synchronized(lock) {
+        surface?.release()
+        surface = s
+    }
 
     fun detachSurface() = synchronized(lock) {
-        surface = null
         releaseCodecLocked()
+        surface?.release()
+        surface = null
     }
 
     fun submitFrame(frame: CvmdVideoFrame) {
@@ -155,6 +169,7 @@ private class SurfaceMultiCodecDecoder {
                     val fmt = MediaFormat.createVideoFormat(mime, w, h)
                     val dec = MediaCodec.createDecoderByType(mime)
                     dec.configure(fmt, s, null, 0)
+                    dec.setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT)
                     dec.start()
                     codec = dec
                     configuredMime = mime
@@ -194,6 +209,7 @@ private class SurfaceMultiCodecDecoder {
 
     fun release() = synchronized(lock) {
         releaseCodecLocked()
+        surface?.release()
         surface = null
     }
 

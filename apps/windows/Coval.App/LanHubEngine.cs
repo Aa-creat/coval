@@ -264,7 +264,8 @@ internal sealed class LanHubEngine : IDisposable
                 }
                 if (streamKind == "CVMD")
                 {
-                    await Phase3MediaUiHelper.HandleIncomingCvmdStreamAsync(_synergyHub, transport, connCts.Token);
+                    string? dispName = _trustStore.ListTrusted().FirstOrDefault(p => p.DeviceId == transport.PeerDeviceId)?.DisplayName;
+                    await Phase3MediaUiHelper.HandleIncomingCvmdStreamAsync(_synergyHub, transport, dispName, connCts.Token);
                     return;
                 }
                 ActivePeerSession session = await _sessionMgr.HandshakeAsResponderAsync(transport, MonotonicClock.NowMs(), connCts.Token);

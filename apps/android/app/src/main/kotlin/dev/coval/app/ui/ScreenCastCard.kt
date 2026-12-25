@@ -79,7 +79,15 @@ internal fun ScreenCastSecondaryPage(
     val hasAv1 = remember { AndroidScreenCastEngine.hasHardwareEncoder(MediaFormat.MIMETYPE_VIDEO_AV1) }
     var selectedMime by remember { mutableStateOf(AndroidScreenCastEngine.pickDefaultHardwareMime()) }
     var selectedMaxEdge by remember { mutableIntStateOf(0) } // 0=原生, 1920=1080p, 1280=720p
-    var bitrateMbps by remember { mutableFloatStateOf(8f) }
+    fun recommendedBitrateMbps(maxEdge: Int, mime: String): Float {
+        val base = when (maxEdge) {
+            1280 -> 3.0f
+            1920 -> 6.0f
+            else -> 10.0f
+        }
+        return if (mime == MediaFormat.MIMETYPE_VIDEO_AVC) (base * 1.25f).coerceAtMost(16f) else base
+    }
+    var bitrateMbps by remember { mutableFloatStateOf(recommendedBitrateMbps(selectedMaxEdge, selectedMime)) }
     var incomingMeta by remember { mutableStateOf<String?>(null) }
 
     val projectionLauncher = rememberLauncherForActivityResult(
@@ -175,20 +183,29 @@ internal fun ScreenCastSecondaryPage(
                     if (hasHevc) {
                         FilterChip(
                             selected = selectedMime == MediaFormat.MIMETYPE_VIDEO_HEVC,
-                            onClick = { selectedMime = MediaFormat.MIMETYPE_VIDEO_HEVC },
+                            onClick = {
+                                selectedMime = MediaFormat.MIMETYPE_VIDEO_HEVC
+                                bitrateMbps = recommendedBitrateMbps(selectedMaxEdge, selectedMime)
+                            },
                             label = { Text("HEVC (推荐)") }
                         )
                     }
                     if (hasAv1) {
                         FilterChip(
                             selected = selectedMime == MediaFormat.MIMETYPE_VIDEO_AV1,
-                            onClick = { selectedMime = MediaFormat.MIMETYPE_VIDEO_AV1 },
+                            onClick = {
+                                selectedMime = MediaFormat.MIMETYPE_VIDEO_AV1
+                                bitrateMbps = recommendedBitrateMbps(selectedMaxEdge, selectedMime)
+                            },
                             label = { Text("AV1 (硬编)") }
                         )
                     }
                     FilterChip(
                         selected = selectedMime == MediaFormat.MIMETYPE_VIDEO_AVC,
-                        onClick = { selectedMime = MediaFormat.MIMETYPE_VIDEO_AVC },
+                        onClick = {
+                            selectedMime = MediaFormat.MIMETYPE_VIDEO_AVC
+                            bitrateMbps = recommendedBitrateMbps(selectedMaxEdge, selectedMime)
+                        },
                         label = { Text("H.264") }
                     )
                 }
@@ -200,7 +217,11 @@ internal fun ScreenCastSecondaryPage(
                             selected = selectedMaxEdge == edge,
                             onClick = {
                                 selectedMaxEdge = edge
-                                if (isCastingToActive) AndroidMediaSessionHub.updateActiveCastMaxEdge(edge)
+                                bitrateMbps = recommendedBitrateMbps(edge, selectedMime)
+                                if (isCastingToActive) {
+                                    AndroidMediaSessionHub.updateActiveCastMaxEdge(edge)
+                                    AndroidMediaSessionHub.updateActiveCastBitrate((bitrateMbps * 1_000_000f).toInt())
+                                }
                             },
                             label = { Text(label) }
                         )
