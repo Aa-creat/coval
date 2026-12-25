@@ -7,30 +7,33 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 include(FetchContent)
 
-# 1. MbedTLS 3.6.2 (static, no tests/programs, enable DTLS-SRTP via user config header — zero upstream fork)
+# 1. MbedTLS 4.3.0 (static, no tests/programs, enable DTLS-SRTP via user config header — zero upstream fork)
 set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
 set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
 set(MBEDTLS_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
 set(USE_SHARED_MBEDTLS_LIBRARY OFF CACHE BOOL "" FORCE)
 set(USE_STATIC_MBEDTLS_LIBRARY ON CACHE BOOL "" FORCE)
-add_compile_definitions(MBEDTLS_USER_CONFIG_FILE="${CMAKE_CURRENT_SOURCE_DIR}/cmake/coval_mbedtls_config.h")
+add_compile_definitions(
+    MBEDTLS_USER_CONFIG_FILE="${CMAKE_CURRENT_SOURCE_DIR}/cmake/coval_mbedtls_config.h"
+    TF_PSA_CRYPTO_USER_CONFIG_FILE="${CMAKE_CURRENT_SOURCE_DIR}/cmake/coval_tf_psa_crypto_config.h"
+)
 
 FetchContent_Declare(
     mbedtls
-    URL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.2/mbedtls-3.6.2.tar.bz2
+    URL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-4.3.0/mbedtls-4.3.0.tar.bz2
 )
 FetchContent_MakeAvailable(mbedtls)
 
 list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
-# 2. libopus 1.5.2 (static, 20ms In-band FEC audio)
+# 2. libopus 1.6.1 (static, 20ms In-band FEC audio)
 set(OPUS_BUILD_SHARED_LIBRARY OFF CACHE BOOL "" FORCE)
 set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
 set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
 
 FetchContent_Declare(
     opus
-    URL https://github.com/xiph/opus/archive/refs/tags/v1.5.2.tar.gz
+    URL https://github.com/xiph/opus/archive/refs/tags/v1.6.1.tar.gz
 )
 FetchContent_MakeAvailable(opus)
 
@@ -47,7 +50,7 @@ set(PREFER_SYSTEM_LIB OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(
     libdatachannel
     GIT_REPOSITORY https://github.com/paullouisageneau/libdatachannel.git
-    GIT_TAG v0.22.4
+    GIT_TAG v0.25.0
     GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(libdatachannel)
@@ -61,12 +64,18 @@ target_include_directories(coval_rtc PRIVATE
     "${opus_SOURCE_DIR}/include"
 )
 
+if(TARGET tfpsacrypto)
+    set(_coval_mbedcrypto_target tfpsacrypto)
+else()
+    set(_coval_mbedcrypto_target mbedcrypto)
+endif()
+
 target_link_libraries(coval_rtc PRIVATE
     datachannel-static
     opus
     mbedtls
     mbedx509
-    mbedcrypto
+    ${_coval_mbedcrypto_target}
     android
     log
 )
