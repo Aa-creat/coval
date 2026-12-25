@@ -24,7 +24,7 @@ internal static class SynergyHubViewBuilder
     private static bool _showAllPhotosView;
     private static int _allPhotosLimit = 60;
     private static readonly string[] ImageExts = [".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".heic", ".heif"];
-    private static readonly HashSet<string> IgnoredRecentExts = new(StringComparer.OrdinalIgnoreCase) { ".lnk", ".url", ".ini", ".tmp", ".db" };
+    private static readonly HashSet<string> IgnoredRecentExts = new(StringComparer.OrdinalIgnoreCase) { ".lnk", ".url", ".ini", ".tmp", ".db", ".exe", ".bat", ".cmd", ".ps1", ".vbs", ".msi", ".scr" };
 
     public static ScrollViewer Build(
         Phase2SynergyHub hub,

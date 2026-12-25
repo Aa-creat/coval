@@ -9,7 +9,7 @@ namespace Coval.App;
 /// </summary>
 internal sealed unsafe partial class WindowsTrayHost : IDisposable
 {
-    public const string WakeEventName = @"Global\CovalWindowsAppShowWindowEvent";
+    public const string WakeEventName = @"Local\CovalWindowsAppShowWindowEvent";
     private const uint WM_APP_TRAY = 0x8001;
     private const uint WM_LBUTTONUP = 0x0202;
     private const uint WM_LBUTTONDBLCLK = 0x0203;

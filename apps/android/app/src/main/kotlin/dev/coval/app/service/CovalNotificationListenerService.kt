@@ -61,6 +61,7 @@ class CovalNotificationListenerService : NotificationListenerService() {
         val item = sbn ?: return
         if (item.packageName == packageName || item.isOngoing) return
         val n = item.notification ?: return
+        if (n.visibility == Notification.VISIBILITY_SECRET) return
         val extras = n.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val text = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT)

@@ -131,7 +131,8 @@ internal object AndroidLocalVfsHandler {
 
     fun buildMutatePayload(reqPayload: JSONObject?): JSONObject {
         val op = reqPayload?.optString("op", "").orEmpty()
-        val target = resolveAndroidRootFile(AndroidSynergyHub.normalizeSafePosixPath(reqPayload?.optString("path", "/")))
+        val safePath = AndroidSynergyHub.normalizeSafePosixPath(reqPayload?.optString("path", "/"))
+        val target = resolveAndroidRootFile(safePath)
         var ok = false
         var errMsg: String? = null
         if (target == null) {
@@ -140,10 +141,21 @@ internal object AndroidLocalVfsHandler {
             runCatching {
                 when (op) {
                     "mkdir" -> ok = target.mkdirs() || target.isDirectory
-                    "delete" -> ok = if (target.isDirectory) target.deleteRecursively() else target.delete()
+                    "delete" -> {
+                        if (safePath == "/" || safePath.equals("/Android", ignoreCase = true)) {
+                            errMsg = "禁止删除根目录或系统受保护目录"
+                        } else {
+                            ok = if (target.isDirectory) target.deleteRecursively() else target.delete()
+                        }
+                    }
                     "rename" -> {
-                        val dst = resolveAndroidRootFile(AndroidSynergyHub.normalizeSafePosixPath(reqPayload?.optString("targetPath", "/")))
-                        ok = dst != null && target.renameTo(dst)
+                        val dstSafe = AndroidSynergyHub.normalizeSafePosixPath(reqPayload?.optString("targetPath", "/"))
+                        if (safePath == "/" || dstSafe == "/") {
+                            errMsg = "禁止重命名根目录"
+                        } else {
+                            val dst = resolveAndroidRootFile(dstSafe)
+                            ok = dst != null && target.renameTo(dst)
+                        }
                     }
                     "write_chunk" -> {
                         target.parentFile?.mkdirs()

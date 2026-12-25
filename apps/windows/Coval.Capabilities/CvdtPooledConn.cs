@@ -84,6 +84,8 @@ internal sealed class CvdtPooledConn : IDisposable
                 if (!await CvdtProtocol.ReadExactAsync(_transport.RawStream, hdrBuf, _cts.Token).ConfigureAwait(false))
                     break;
                 DataChunkHeader hdr = DataChunkHeader.ReadFrom(hdrBuf);
+                if (hdr.PayloadLen > DataChunkHeader.MaxChunkPayloadBytes)
+                    break;
                 int len = (int)hdr.PayloadLen;
 
                 // Drain unknown/cancelled stream payloads cleanly without breaking framing.

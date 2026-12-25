@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text;
 using Coval.Core.Vfs;
 
@@ -144,7 +145,15 @@ internal static unsafe partial class WinFspNative
     public static byte[] GetDefaultSecurityDescriptor()
     {
         if (_defaultSdBytes is not null) return _defaultSdBytes;
-        const string sddl = "O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;WD)(A;;FA;;;AC)";
+        string userSid = "IU";
+        try
+        {
+            string? sid = WindowsIdentity.GetCurrent().User?.Value;
+            if (!string.IsNullOrWhiteSpace(sid) && sid.StartsWith("S-1-", StringComparison.Ordinal)) userSid = sid;
+        }
+        catch { }
+        // Restrict virtual drive to SYSTEM, Administrators, current logged-in user (no Everyone/WD), and AppContainer (Win11 inbox apps).
+        string sddl = $"O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{userSid})(A;;FA;;;AC)";
         if (ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, out IntPtr pSd, out uint sdLen) && pSd != IntPtr.Zero && sdLen > 0)
         {
             try

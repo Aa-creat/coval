@@ -173,11 +173,14 @@ public static partial class SingleSyncRootManager
                     Directory.CreateDirectory(physical);
                     return new VfsMutateResultPayload(true, null);
                 case "delete":
+                    if (IsProtectedRootPath(safePath)) return new VfsMutateResultPayload(false, "禁止删除根目录或盘符根路径");
                     if (Directory.Exists(physical)) Directory.Delete(physical, recursive: true);
                     else if (File.Exists(physical)) File.Delete(physical);
                     return new VfsMutateResultPayload(true, null);
                 case "rename":
-                    string? dst = ResolveWindowsPhysicalPath(ClipboardGuard.NormalizeSafePosixPath(req.TargetPath));
+                    string dstSafe = ClipboardGuard.NormalizeSafePosixPath(req.TargetPath);
+                    if (IsProtectedRootPath(safePath) || IsProtectedRootPath(dstSafe)) return new VfsMutateResultPayload(false, "禁止重命名根目录或盘符根路径");
+                    string? dst = ResolveWindowsPhysicalPath(dstSafe);
                     if (dst is null) return new VfsMutateResultPayload(false, "目标路径无效");
                     if (Directory.Exists(physical)) Directory.Move(physical, dst);
                     else if (File.Exists(physical)) File.Move(physical, dst, overwrite: true);
@@ -200,6 +203,13 @@ public static partial class SingleSyncRootManager
         {
             return new VfsMutateResultPayload(false, ex.Message);
         }
+    }
+
+    private static bool IsProtectedRootPath(string normalizedPosixPath)
+    {
+        if (string.IsNullOrWhiteSpace(normalizedPosixPath) || normalizedPosixPath == "/") return true;
+        string[] segs = normalizedPosixPath.TrimStart('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+        return segs.Length <= 1 && segs.Length > 0 && segs[0].TrimEnd(':').Length == 1;
     }
 
     public static string? ResolveWindowsPhysicalPath(string normalizedPosixPath)

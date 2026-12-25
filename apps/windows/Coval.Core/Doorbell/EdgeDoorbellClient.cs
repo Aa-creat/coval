@@ -36,13 +36,33 @@ internal sealed partial class EdgeJsonContext : JsonSerializerContext;
 /// <summary>
 /// Optional self-hosted Cloudflare Edge doorbell client (zero-reflection, PublishTrimmed safe).
 /// </summary>
-public sealed class EdgeDoorbellClient
+public sealed class EdgeDoorbellClient : IDisposable
 {
     private readonly HttpClient _http;
+    private readonly bool _ownsHttp;
+    private readonly X509Certificate2? _ownedCert;
 
-    public EdgeDoorbellClient(HttpClient? httpClient = null)
+    public EdgeDoorbellClient(HttpClient? httpClient = null, bool ownsHttp = false, X509Certificate2? ownedCert = null)
     {
         _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+        _ownsHttp = httpClient is null || ownsHttp;
+        _ownedCert = ownedCert;
+    }
+
+    public static EdgeDoorbellClient CreateWithOptionalPfx(string? pfxPath, string password = "")
+    {
+        var handler = new HttpClientHandler();
+        X509Certificate2? cert = null;
+        if (!string.IsNullOrWhiteSpace(pfxPath) && File.Exists(pfxPath))
+        {
+            cert = X509CertificateLoader.LoadPkcs12FromFile(
+                pfxPath,
+                password,
+                X509KeyStorageFlags.UserKeySet);
+            handler.ClientCertificates.Add(cert);
+        }
+        var http = new HttpClient(handler, disposeHandler: true) { Timeout = TimeSpan.FromSeconds(8) };
+        return new EdgeDoorbellClient(http, ownsHttp: true, ownedCert: cert);
     }
 
     public static HttpClient CreateHttpClientWithOptionalPfx(string? pfxPath, string password = "")
@@ -57,6 +77,12 @@ public sealed class EdgeDoorbellClient
             handler.ClientCertificates.Add(cert);
         }
         return new HttpClient(handler, disposeHandler: true) { Timeout = TimeSpan.FromSeconds(8) };
+    }
+
+    public void Dispose()
+    {
+        if (_ownsHttp) _http.Dispose();
+        _ownedCert?.Dispose();
     }
 
     public static string ComputeCallerProofHex(

@@ -234,6 +234,7 @@ object AndroidSynergyHub {
             }
             if (!page.ok) return if (merged.isNotEmpty()) merged else null
             merged.addAll(page.entries)
+            if (vfsEntryMetaCache.size > 4096) vfsEntryMetaCache.clear()
             page.entries.forEach { e -> vfsEntryMetaCache["$peerId:${e.posixPath}"] = e }
             if (!page.hasMore || page.nextCursor <= cursor || page.entries.isEmpty()) break
             cursor = page.nextCursor

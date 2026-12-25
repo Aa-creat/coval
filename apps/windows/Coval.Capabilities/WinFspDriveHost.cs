@@ -62,7 +62,17 @@ public sealed class WinFspDriveHost : IDisposable
 
     internal static void Log(string msg)
     {
-        try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "coval-winfsp.log"), $"{DateTime.Now:HH:mm:ss.fff} {msg}\n"); } catch { }
+        try
+        {
+            string logPath = Path.Combine(Path.GetTempPath(), "coval-winfsp.log");
+            if (File.Exists(logPath) && new FileInfo(logPath).Length > 5 * 1024 * 1024)
+            {
+                string backup = logPath + ".1";
+                File.Move(logPath, backup, overwrite: true);
+            }
+            File.AppendAllText(logPath, $"{DateTime.Now:HH:mm:ss.fff} {msg}\n");
+        }
+        catch { }
     }
 
     public void UnmountDevice(string peerId)

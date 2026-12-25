@@ -34,7 +34,7 @@ public static class Program
             return RunLiveHostOnceAsync(lanPort, broadcastLanBeacon: true).GetAwaiter().GetResult();
         }
 
-        using var singleInstanceMutex = new Mutex(initiallyOwned: true, name: @"Global\CovalWindowsAppSingleInstance", out bool createdNew);
+        using var singleInstanceMutex = new Mutex(initiallyOwned: true, name: @"Local\CovalWindowsAppSingleInstance", out bool createdNew);
         if (!createdNew)
         {
             WindowsTrayHost.SignalExistingInstanceToShow();

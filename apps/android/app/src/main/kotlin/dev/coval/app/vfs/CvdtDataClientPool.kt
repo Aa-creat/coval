@@ -278,7 +278,9 @@ object CvdtDataClientPool {
             try {
                 while (isAlive && CvdtProtocol.readExact(tls.rawInputStream, hdrBuf)) {
                     val hdr = DataChunkHeader.decode(hdrBuf)
-                    val len = hdr.payloadLen.toInt()
+                    val lenLong = hdr.payloadLen.toLong()
+                    if (lenLong < 0L || lenLong > DataChunkHeader.MAX_CHUNK_PAYLOAD_BYTES.toLong()) break
+                    val len = lenLong.toInt()
                     val p = pending[hdr.streamId.toInt()]
                     if (p == null) {
                         if (len > 0) CvdtProtocol.discardExact(tls.rawInputStream, len)

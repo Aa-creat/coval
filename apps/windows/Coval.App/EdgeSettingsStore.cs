@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using System.Text;
 using Coval.Core.Doorbell;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -6,8 +8,9 @@ namespace Coval.App;
 
 internal sealed record EdgeRelaySettings(string BaseUrl, string IssueToken);
 
-internal static class EdgeSettingsStore
+internal static partial class EdgeSettingsStore
 {
+    private const uint CryptProtectUiForbidden = 0x1;
     private static string ConfigPath => Path.Combine(AppLocalState.GetDataDir(), "edge-relay.txt");
 
     public static EdgeRelaySettings Load()
@@ -25,7 +28,8 @@ internal static class EdgeSettingsStore
             string key = line[..sep].Trim();
             string val = line[(sep + 1)..].Trim();
             if (key == "base_url") url = val;
-            else if (key == "issue_token") token = val;
+            else if (key == "issue_token_dpapi") token = UnprotectDpapiBase64(val);
+            else if (key == "issue_token" && string.IsNullOrEmpty(token)) token = val;
         }
         return new EdgeRelaySettings(url, token);
     }
@@ -39,8 +43,64 @@ internal static class EdgeSettingsStore
             if (File.Exists(ConfigPath)) File.Delete(ConfigPath);
             return;
         }
-        File.WriteAllLines(ConfigPath, [$"base_url={url}", $"issue_token={token}"]);
+        string protectedToken = string.IsNullOrEmpty(token) ? string.Empty : ProtectDpapiBase64(token);
+        File.WriteAllLines(ConfigPath, [$"base_url={url}", $"issue_token_dpapi={protectedToken}"]);
     }
+
+    private static unsafe string ProtectDpapiBase64(string plain)
+    {
+        byte[] raw = Encoding.UTF8.GetBytes(plain);
+        fixed (byte* pIn = raw)
+        {
+            var inBlob = new DATA_BLOB { cbData = (uint)raw.Length, pbData = (nint)pIn };
+            if (!CryptProtectData(in inBlob, null, nint.Zero, nint.Zero, nint.Zero, CryptProtectUiForbidden, out DATA_BLOB outBlob))
+                return string.Empty;
+            try
+            {
+                byte[] cipher = new byte[outBlob.cbData];
+                Marshal.Copy(outBlob.pbData, cipher, 0, cipher.Length);
+                return Convert.ToBase64String(cipher);
+            }
+            finally { _ = LocalFree(outBlob.pbData); }
+        }
+    }
+
+    private static unsafe string UnprotectDpapiBase64(string b64)
+    {
+        if (string.IsNullOrWhiteSpace(b64)) return string.Empty;
+        try
+        {
+            byte[] cipher = Convert.FromBase64String(b64);
+            fixed (byte* pIn = cipher)
+            {
+                var inBlob = new DATA_BLOB { cbData = (uint)cipher.Length, pbData = (nint)pIn };
+                if (!CryptUnprotectData(in inBlob, nint.Zero, nint.Zero, nint.Zero, nint.Zero, CryptProtectUiForbidden, out DATA_BLOB outBlob))
+                    return string.Empty;
+                try
+                {
+                    byte[] plain = new byte[outBlob.cbData];
+                    Marshal.Copy(outBlob.pbData, plain, 0, plain.Length);
+                    return Encoding.UTF8.GetString(plain);
+                }
+                finally { _ = LocalFree(outBlob.pbData); }
+            }
+        }
+        catch { return string.Empty; }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DATA_BLOB { public uint cbData; public nint pbData; }
+
+    [LibraryImport("crypt32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool CryptProtectData(in DATA_BLOB pDataIn, string? szDataDescr, nint pOptionalEntropy, nint pvReserved, nint pPromptStruct, uint dwFlags, out DATA_BLOB pDataOut);
+
+    [LibraryImport("crypt32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool CryptUnprotectData(in DATA_BLOB pDataIn, nint ppszDataDescr, nint pOptionalEntropy, nint pvReserved, nint pPromptStruct, uint dwFlags, out DATA_BLOB pDataOut);
+
+    [LibraryImport("kernel32.dll")]
+    private static partial nint LocalFree(nint hMem);
 
     public static Border BuildEdgeSettingsCard()
     {
@@ -101,8 +161,7 @@ internal static class EdgeSettingsStore
             try
             {
                 string pfxPath = Path.Combine(AppLocalState.GetDataDir(), "edge-client.pfx");
-                using HttpClient http = EdgeDoorbellClient.CreateHttpClientWithOptionalPfx(pfxPath);
-                var client = new EdgeDoorbellClient(http);
+                using EdgeDoorbellClient client = EdgeDoorbellClient.CreateWithOptionalPfx(pfxPath);
                 bool ok = await client.CheckHealthAsync(uri, tokenBox.Password);
                 statusText.Text = ok ? "连通测试成功，双向认证已通过" : "服务拒绝访问，请检查令牌或客户端证书";
             }
