@@ -80,29 +80,63 @@ internal static class ClipboardBlobHelper
         header.Children.Add(toggleBtn);
         panel.Children.Add(header);
 
-        var cards = new List<UIElement>();
+        var weightedCards = new List<(UIElement Element, int Weight)>();
         foreach (RemoteNotificationItem n in items.Take(12))
         {
             var card = new StackPanel { Spacing = 6 };
+            var topRow = new Grid { ColumnSpacing = 6 };
+            topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var sourceText = new TextBlock
+            {
+                Text = $"{n.AppName} · {n.PeerName}",
+                FontSize = 11,
+                Opacity = 0.72,
+                TextWrapping = TextWrapping.Wrap,
+                MaxLines = 2,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(sourceText, 0);
+            topRow.Children.Add(sourceText);
+
+            var dismissBtn = new Button
+            {
+                Content = "清除",
+                FontSize = 11,
+                Padding = new Thickness(8, 3, 8, 3),
+                CornerRadius = new CornerRadius(6)
+            };
+            dismissBtn.Click += (_, _) => _ = hub.SendNotificationActionAsync(n.PeerId, n.Key, "dismiss");
+            Grid.SetColumn(dismissBtn, 1);
+            topRow.Children.Add(dismissBtn);
+            card.Children.Add(topRow);
+
             string time = DateTimeOffset.FromUnixTimeMilliseconds(n.PostTimeMs).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
-            card.Children.Add(new TextBlock { Text = $"{n.AppName} · {n.PeerName} · {time}", FontSize = 11, Opacity = 0.68, TextTrimming = TextTrimming.CharacterEllipsis });
+            card.Children.Add(new TextBlock { Text = time, FontSize = 10, Opacity = 0.56 });
+
             if (!string.IsNullOrWhiteSpace(n.Title))
                 card.Children.Add(new TextBlock { Text = n.Title, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis });
             if (!string.IsNullOrWhiteSpace(n.Text))
-                card.Children.Add(new TextBlock { Text = n.Text, FontSize = 13, Opacity = 0.85, TextWrapping = TextWrapping.Wrap, MaxLines = 3, TextTrimming = TextTrimming.CharacterEllipsis });
-            var actionsRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+                card.Children.Add(new TextBlock { Text = n.Text, FontSize = 13, Opacity = 0.85, TextWrapping = TextWrapping.Wrap, MaxLines = 4, TextTrimming = TextTrimming.CharacterEllipsis });
+
             if (n.CanReply)
             {
-                var box = new TextBox { PlaceholderText = "回复...", Width = 140 };
+                var replyGrid = new Grid { ColumnSpacing = 6, Margin = new Thickness(0, 4, 0, 0) };
+                replyGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                replyGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var box = new TextBox { PlaceholderText = "回复...", HorizontalAlignment = HorizontalAlignment.Stretch };
                 Button sendBtn = AppLocalState.CreatePrimaryButton("回复");
+                sendBtn.Padding = new Thickness(10, 5, 10, 5);
                 sendBtn.Click += (_, _) => { string txt = box.Text.Trim(); if (txt.Length > 0) { box.Text = ""; _ = hub.SendNotificationActionAsync(n.PeerId, n.Key, "reply", txt); } };
-                actionsRow.Children.Add(box); actionsRow.Children.Add(sendBtn);
+                Grid.SetColumn(box, 0);
+                Grid.SetColumn(sendBtn, 1);
+                replyGrid.Children.Add(box);
+                replyGrid.Children.Add(sendBtn);
+                card.Children.Add(replyGrid);
             }
-            var dismissBtn = new Button { Content = "清除" };
-            dismissBtn.Click += (_, _) => _ = hub.SendNotificationActionAsync(n.PeerId, n.Key, "dismiss");
-            actionsRow.Children.Add(dismissBtn);
-            card.Children.Add(actionsRow);
-            cards.Add(new Border
+
+            int estWeight = 64 + (string.IsNullOrWhiteSpace(n.Title) ? 0 : 28) + Math.Min(90, (n.Text?.Length ?? 0) / 2) + (n.CanReply ? 48 : 0);
+            weightedCards.Add((new Border
             {
                 CornerRadius = new CornerRadius(12), Padding = new Thickness(12, 10, 12, 10),
                 BorderThickness = new Thickness(1),
@@ -110,9 +144,9 @@ internal static class ClipboardBlobHelper
                 Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(16, 128, 128, 128)),
                 BorderBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(28, 128, 128, 128)),
                 Child = card
-            });
+            }, estWeight));
         }
-        Grid cardsContainer = BuildMasonryGrid(cards, columns: Math.Min(3, Math.Max(1, cards.Count)));
+        Grid cardsContainer = BuildMasonryGrid(weightedCards, columns: Math.Min(3, Math.Max(1, weightedCards.Count)));
         cardsContainer.Visibility = _notificationsCollapsed ? Visibility.Collapsed : Visibility.Visible;
         toggleBtn.Click += (_, _) =>
         {
@@ -124,11 +158,12 @@ internal static class ClipboardBlobHelper
         return AppLocalState.WrapFluentCard(panel);
     }
 
-    internal static Grid BuildMasonryGrid(IReadOnlyList<UIElement> items, int columns, double spacing = 10)
+    internal static Grid BuildMasonryGrid(IReadOnlyList<(UIElement Element, int Weight)> items, int columns, double spacing = 10)
     {
         int colCount = Math.Max(1, columns);
         var grid = new Grid { ColumnSpacing = spacing };
         var cols = new StackPanel[colCount];
+        int[] heights = new int[colCount];
         for (int c = 0; c < colCount; c++)
         {
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -136,7 +171,16 @@ internal static class ClipboardBlobHelper
             Grid.SetColumn(cols[c], c);
             grid.Children.Add(cols[c]);
         }
-        for (int i = 0; i < items.Count; i++) cols[i % colCount].Children.Add(items[i]);
+        foreach ((UIElement element, int weight) in items)
+        {
+            int minIdx = 0;
+            for (int c = 1; c < colCount; c++)
+            {
+                if (heights[c] < heights[minIdx]) minIdx = c;
+            }
+            cols[minIdx].Children.Add(element);
+            heights[minIdx] += Math.Max(40, weight);
+        }
         return grid;
     }
 

@@ -136,17 +136,23 @@ internal static class SynergyHubViewBuilder
             return AppLocalState.WrapFluentCard(panel);
         }
 
-        var cards = items.Take(20).Select(BuildClipboardCard).Cast<UIElement>().ToList();
-        panel.Children.Add(ClipboardBlobHelper.BuildMasonryGrid(cards, columns: Math.Min(4, Math.Max(1, cards.Count)), spacing: 10));
+        var weightedCards = items.Take(20)
+            .Where(x => x.ImageBytes is { Length: > 0 } || !string.IsNullOrWhiteSpace(x.Preview))
+            .Select(x => ((UIElement)BuildClipboardCard(x), EstimateClipWeight(x)))
+            .ToList();
+        panel.Children.Add(ClipboardBlobHelper.BuildMasonryGrid(weightedCards, columns: Math.Min(4, Math.Max(1, weightedCards.Count)), spacing: 10));
         return AppLocalState.WrapFluentCard(panel);
     }
+
+    private static int EstimateClipWeight(DeviceClipboardState item) =>
+        item.ImageBytes is { Length: > 0 } ? 175 : Math.Clamp(55 + item.Preview.Length, 55, 165);
 
     private static Button BuildClipboardCard(DeviceClipboardState item)
     {
         var body = new StackPanel { Spacing = 8, HorizontalAlignment = HorizontalAlignment.Stretch };
         if (item.ImageBytes is { Length: > 0 } imgBytes)
         {
-            var img = new Image { MaxHeight = 220, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center };
+            var img = new Image { MaxHeight = 160, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center };
             _ = LoadImageBytesAsync(img, imgBytes);
             body.Children.Add(new Border { CornerRadius = new CornerRadius(8), Child = img });
         }

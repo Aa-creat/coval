@@ -154,12 +154,19 @@ private fun ClipboardItemCard(rec: DeviceClipboardState, modifier: Modifier, onC
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (bmp != null) {
                 val ratio = if (bmp.height > 0) (bmp.width.toFloat() / bmp.height.toFloat()).coerceIn(0.45f, 2.5f) else 1.5f
-                Image(
-                    bitmap = bmp,
-                    contentDescription = "剪贴板图片",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxWidth().aspectRatio(ratio).clip(RoundedCornerShape(12.dp))
-                )
+                val imgMod = if (ratio < 1f) {
+                    Modifier.height(150.dp).aspectRatio(ratio).clip(RoundedCornerShape(12.dp))
+                } else {
+                    Modifier.fillMaxWidth().heightIn(max = 150.dp).aspectRatio(ratio).clip(RoundedCornerShape(12.dp))
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                    Image(
+                        bitmap = bmp,
+                        contentDescription = "剪贴板图片",
+                        contentScale = ContentScale.Fit,
+                        modifier = imgMod
+                    )
+                }
             } else {
                 Text(rec.preview, style = MaterialTheme.typography.bodyMedium, maxLines = 5, overflow = TextOverflow.Ellipsis)
             }
