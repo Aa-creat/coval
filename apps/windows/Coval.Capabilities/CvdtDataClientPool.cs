@@ -63,6 +63,7 @@ public sealed class CvdtDataClientPool : IDisposable
         long startBlock = offset / blockSize;
         long endBlock = (offset + length - 1) / blockSize;
         string trackerKey = $"{peerId}:{posixPath}";
+        if (_seqTrackers.Count > 2048) _seqTrackers.Clear();
         SeqTracker tracker = _seqTrackers.GetOrAdd(trackerKey, _ => new SeqTracker());
         bool isSequential = tracker.ObserveAndCheckSequential(startBlock);
         if (!isSequential)
@@ -172,6 +173,11 @@ public sealed class CvdtDataClientPool : IDisposable
                 list.Clear();
             }
         }
+        string prefix = peerId + ":";
+        foreach (string k in _seqTrackers.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).ToList())
+            _seqTrackers.TryRemove(k, out _);
+        foreach (string k in _activePrefetchStreams.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).ToList())
+            _activePrefetchStreams.TryRemove(k, out _);
     }
 
     private Task<CvdtReadResult> ReadBlockSingleflightAsync(
@@ -203,6 +209,7 @@ public sealed class CvdtDataClientPool : IDisposable
     private async Task<CvdtReadResult> ExecuteRawReadWithRetryAsync(string peerId, string posixPath, long offset, int length, ushort priority, CancellationToken ct)
     {
         bool trackPrefetch = priority >= 100;
+        if (trackPrefetch && _activePrefetchStreams.Count > 2048) _activePrefetchStreams.Clear();
         var streamMap = trackPrefetch ? _activePrefetchStreams.GetOrAdd($"{peerId}:{posixPath}", _ => new ConcurrentDictionary<uint, CvdtPooledConn>()) : null;
         for (int attempt = 0; attempt < 2; attempt++)
         {

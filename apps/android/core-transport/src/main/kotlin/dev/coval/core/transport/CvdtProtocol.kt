@@ -29,6 +29,7 @@ object DataChunkFlags {
     const val RST_CANCEL: Int = 0x0002
     const val ERR: Int = 0x0004
     const val RESUME: Int = 0x0008
+    const val EOF: Int = 0x0010
 }
 
 object CovalFsError {

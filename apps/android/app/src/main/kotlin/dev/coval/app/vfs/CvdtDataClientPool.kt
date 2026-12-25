@@ -18,6 +18,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -33,6 +34,7 @@ data class PeerDataEndpoint(val peerId: String, val host: String, val port: Int,
  */
 object CvdtDataClientPool {
     private const val MAX_CACHE_BLOCKS = 64 // 64 * 256 KiB = 16 MiB
+    private const val MAX_STREAM_BUFFER_BYTES = 16 * 1024 * 1024
     private const val CONN_IDLE_TIMEOUT_MS = 60_000L
     private val ioPool = Executors.newCachedThreadPool()
     private val endpoints = ConcurrentHashMap<String, PeerDataEndpoint>()
@@ -58,6 +60,9 @@ object CvdtDataClientPool {
         peerConns.remove(peerId)?.let { list ->
             synchronized(list) { list.forEach { it.close() }; list.clear() }
         }
+        val prefix = "$peerId:"
+        seqTrackers.keys.removeIf { it.startsWith(prefix) }
+        activePrefetchStreams.keys.removeIf { it.startsWith(prefix) }
     }
 
     fun hasEndpoint(peerId: String): Boolean = endpoints.containsKey(peerId)
@@ -80,6 +85,7 @@ object CvdtDataClientPool {
         val blockSize = profile.maxChunkSize
         val startBlock = offset / blockSize
         val endBlock = (offset + length - 1) / blockSize
+        if (seqTrackers.size > 2048) seqTrackers.clear()
         val tracker = seqTrackers.computeIfAbsent("$peerId:$posixPath") { AtomicLong(-100L) }
         val prevBlock = tracker.getAndSet(startBlock)
         val isSequential = startBlock == prevBlock || startBlock == prevBlock + 1
@@ -177,6 +183,7 @@ object CvdtDataClientPool {
 
     private fun executeRawReadWithRetry(peerId: String, posixPath: String, offset: Long, length: Int, priority: Int): CvdtReadResult {
         val trackPrefetch = priority >= 100
+        if (trackPrefetch && activePrefetchStreams.size > 2048) activePrefetchStreams.clear()
         val streamMap = if (trackPrefetch) activePrefetchStreams.computeIfAbsent("$peerId:$posixPath") { ConcurrentHashMap() } else null
         repeat(2) {
             val conn = acquireConn(peerId) ?: return CvdtReadResult(false, CovalFsError.ESTALE, ByteArray(0), true)
@@ -253,6 +260,9 @@ object CvdtDataClientPool {
                     tls.rawOutputStream.flush()
                 }
                 p.future.get(8_000L, TimeUnit.MILLISECONDS)
+            } catch (_: TimeoutException) {
+                ioPool.execute { sendCancel(streamId) }
+                CvdtReadResult(false, CovalFsError.ETIMEDOUT, ByteArray(0), true)
             } catch (_: Exception) {
                 isAlive = false
                 CvdtReadResult(false, CovalFsError.ESTALE, ByteArray(0), true)
@@ -298,9 +308,13 @@ object CvdtDataClientPool {
                             p.future.complete(CvdtReadResult(false, CovalFsError.EIO, ByteArray(0), true))
                         }
                         else -> {
-                            if (len > 0) p.buf.write(payload)
+                            if (len > 0) {
+                                if (p.buf.size() + len > MAX_STREAM_BUFFER_BYTES) break
+                                p.buf.write(payload)
+                            }
                             if ((flags and DataChunkFlags.FIN) != 0) {
-                                p.future.complete(CvdtReadResult(true, CovalFsError.OK, p.buf.toByteArray(), len == 0 || len < DataChunkHeader.MAX_CHUNK_PAYLOAD_BYTES.toInt()))
+                                val isEof = (flags and DataChunkFlags.EOF) != 0 || len == 0
+                                p.future.complete(CvdtReadResult(true, CovalFsError.OK, p.buf.toByteArray(), isEof))
                             }
                         }
                     }

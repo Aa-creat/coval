@@ -29,7 +29,8 @@ public enum DataChunkFlags : ushort
     Fin = 0x0001,
     RstCancel = 0x0002,
     Err = 0x0004,
-    Resume = 0x0008
+    Resume = 0x0008,
+    Eof = 0x0010
 }
 
 public enum CovalFsError : uint

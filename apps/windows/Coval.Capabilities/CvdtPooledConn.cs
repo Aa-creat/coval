@@ -8,6 +8,7 @@ namespace Coval.Capabilities;
 
 internal sealed class CvdtPooledConn : IDisposable
 {
+    private const long MaxStreamBufferBytes = 16L * 1024L * 1024L;
     private readonly LanTlsSessionTransport _transport;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly ConcurrentDictionary<uint, PendingStream> _pending = new();
@@ -41,7 +42,13 @@ internal sealed class CvdtPooledConn : IDisposable
 
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _cts.Token);
             timeoutCts.CancelAfter(8_000);
-            await using var reg = timeoutCts.Token.Register(() => pending.Tcs.TrySetResult(new CvdtReadResult(false, CovalFsError.Etimedout, [], true)));
+            await using var reg = timeoutCts.Token.Register(() =>
+            {
+                if (pending.Tcs.TrySetResult(new CvdtReadResult(false, CovalFsError.Etimedout, [], true)))
+                {
+                    _ = SendCancelAsync(streamId);
+                }
+            });
             return await pending.Tcs.Task.ConfigureAwait(false);
         }
         catch
@@ -111,10 +118,15 @@ internal sealed class CvdtPooledConn : IDisposable
                 }
                 else
                 {
-                    if (len > 0) pending.Buffer.Write(payload, 0, len);
+                    if (len > 0)
+                    {
+                        if (pending.Buffer.Length + len > MaxStreamBufferBytes) break;
+                        pending.Buffer.Write(payload, 0, len);
+                    }
                     if ((flags & DataChunkFlags.Fin) != 0)
                     {
-                        pending.Tcs.TrySetResult(new CvdtReadResult(true, CovalFsError.Ok, pending.Buffer.ToArray(), len == 0 || len < DataChunkHeader.MaxChunkPayloadBytes));
+                        bool isEof = (flags & DataChunkFlags.Eof) != 0 || len == 0;
+                        pending.Tcs.TrySetResult(new CvdtReadResult(true, CovalFsError.Ok, pending.Buffer.ToArray(), isEof));
                     }
                 }
             }

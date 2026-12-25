@@ -80,8 +80,8 @@ mTLS 握手建立后，拨号方（Initiator）与监听方（Responder）首帧
 - **控制连接**：首 4 字节为大端 `uint32 payloadLen`（上限 `8 MiB`，最高字节恒为 `0x00`）。
 - **数据连接首帧握手（Client → Server，固定 53 字节）**：
   `[Magic "CVDT"(4B: 0x43564454)][ProtoVer(1B: 0x01)][SessionId(16B)][PoolToken(32B)]`
-  - `SessionId` = `SHA-256("coval-session-id-v1" || fp_init_32B || fp_resp_32B || bootId_init || bootId_resp || connSeq_be8)[0..16]`；
-  - `PoolToken` = `HMAC-SHA256(key = sessionKey, msg = "coval-data-pool-v1" || SessionId_16B)`，其中 `sessionKey = SHA-256("coval-session-key-v1" || fp_init_32B || fp_resp_32B || bootId_init || bootId_resp || connSeq_be8)`。
+  - `SessionId` = `SHA-256("coval-session-id-v1" || min(fpA, fpB) || max(fpA, fpB) || min(bootIdA, bootIdB) || ":" || max(bootIdA, bootIdB))[0..16]`（双端规范化字典序，角色无关，同进程内闪断重连零额外协商 RTT）；
+  - `PoolToken` = `HMAC-SHA256(key = sessionKey, msg = "coval-data-pool-v1" || SessionId_16B)`，其中 `sessionKey = SHA-256("coval-session-key-v1" || min(fpA, fpB) || max(fpA, fpB) || min(bootIdA, bootIdB) || ":" || max(bootIdA, bootIdB))`。
   - **Server → Client 握手确认（4 字节）**：`[Status(1B): 0x00=OK, 0x01=ERR_AUTH, 0x02=ERR_STALE_SESSION, 0x03=ERR_VER][Reserved(3B: 0x000000)]`。
 - **请求帧（Client → Server，全双工复用，统一前缀 `[Op(1B)][StreamId(4B BE)]`）**：
   - `0x01 READ_REQ`：`[Priority(2B BE)][Offset(8B BE)][Length(4B BE)][PathLen(2B BE)][PosixPath UTF-8]`（`Length <= 65536` 为轻量头块读，不触发预读放大）；
@@ -90,7 +90,8 @@ mTLS 握手建立后，拨号方（Initiator）与监听方（Responder）首帧
   - `0x04 TRUNCATE_REQ`：`[NewSize(8B BE)][PathLen(2B BE)][PosixPath UTF-8]`；
   - `0x05 FLUSH_CLOSE_REQ`：`[PathLen(2B BE)][PosixPath UTF-8]`（刷盘并释放服务端可写 FD）。
 - **响应帧（Server → Client，复用 20 字节 `DataChunkHeader`）**：
-  - `Flags` 位定义：`0x0001 = FIN`、`0x0002 = RST_CANCEL`、`0x0004 = ERR`（`PayloadLen=4`，携带 4B BE `CovalFsError`）、`0x0008 = RESUME`。
+  - `Flags` 位定义：`0x0001 = FIN`（本次请求结束）、`0x0002 = RST_CANCEL`、`0x0004 = ERR`（`PayloadLen=4`，携带 4B BE `CovalFsError`）、`0x0008 = RESUME`、`0x0010 = EOF`（真正触达文件尾，与 `FIN` 解耦）。
+  - **边界与并发安全**：所有请求 `1 <= PathLen <= 4096`、`WRITE_REQ` `offset >= 0 && 0 <= DataLen <= 262144`、`READ_REQ` `1 <= Length <= 16 MiB`；服务端主读循环采用非阻塞并发准入（满载回 `EBUSY` 绝不阻塞 `CANCEL_REQ`）并对只读 FD 池采用引用计数防淘汰竞态。
   - **标准 `CovalFsError`（`uint32 BE`）**：`0=OK, 1=ENOENT, 2=EACCES, 3=EIO, 4=ESTALE, 5=ENOSPC, 6=EBUSY, 7=EEXIST, 8=EISDIR, 9=ENOTDIR, 10=ENOTEMPTY, 11=EINVAL, 12=ETIMEDOUT`。
   - **帧边界与句柄安全铁律**：客户端收到已取消或未知 `streamId` 的残留块必须完整读完并静默丢弃 `payloadLen`；服务端会话断开时必须立即关闭并释放所有已打开的可写 FD。
 
