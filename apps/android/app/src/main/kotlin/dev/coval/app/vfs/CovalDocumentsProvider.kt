@@ -117,20 +117,21 @@ class CovalDocumentsProvider : DocumentsProvider() {
     }
 
     override fun queryDocument(documentId: String, projection: Array<out String>?): Cursor {
-        val result = MatrixCursor(projection ?: DEFAULT_DOCUMENT_PROJECTION)
+        val cols = if (projection.isNullOrEmpty()) DEFAULT_DOCUMENT_PROJECTION else projection
+        val result = MatrixCursor(cols)
         val (peerId, posixPath) = parseDocId(documentId)
         if (posixPath == "/") {
             val rootName = context?.let { ctx ->
                 AndroidTrustStore.loadAll(ctx).firstOrNull { it.deviceId == peerId }?.deviceName
-            } ?: "Coval"
+            }.orEmpty().ifBlank { "Coval" }
             addDocumentRow(result, documentId, rootName, true, 0L, System.currentTimeMillis())
             return result
         }
 
-        val displayName = posixPath.substringAfterLast('/')
+        val displayName = posixPath.substringAfterLast('/').ifBlank { "file" }
         val cached = AndroidSynergyHub.getCachedVfsEntry(peerId, posixPath)
         if (cached != null) {
-            addDocumentRow(result, documentId, cached.name, cached.isDirectory, cached.sizeBytes, cached.modifiedMs)
+            addDocumentRow(result, documentId, cached.name.ifBlank { displayName }, cached.isDirectory, cached.sizeBytes, cached.modifiedMs)
             return result
         }
 
@@ -146,7 +147,8 @@ class CovalDocumentsProvider : DocumentsProvider() {
     }
 
     override fun queryChildDocuments(parentDocumentId: String, projection: Array<out String>?, sortOrder: String?): Cursor {
-        val result = MatrixCursor(projection ?: DEFAULT_DOCUMENT_PROJECTION)
+        val cols = if (projection.isNullOrEmpty()) DEFAULT_DOCUMENT_PROJECTION else projection
+        val result = MatrixCursor(cols)
         val (peerId, posixPath) = parseDocId(parentDocumentId)
         if (peerId == "coval_empty") return result
         val entries: List<RemoteVfsEntry> = AndroidSynergyHub.requestRemoteVfsListBlocking(peerId, posixPath) ?: return result

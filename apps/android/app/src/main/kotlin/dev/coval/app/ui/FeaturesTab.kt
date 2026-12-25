@@ -1,5 +1,6 @@
 package dev.coval.app.ui
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.provider.DocumentsContract
@@ -204,12 +205,17 @@ private fun openRemoteFileDirectly(context: Context, peerId: String, entry: Remo
     val docUri = DocumentsContract.buildDocumentUri(AndroidSynergyHub.DOCUMENTS_AUTHORITY, "$peerId:${entry.posixPath}")
     val ext = entry.name.substringAfterLast('.', "").lowercase()
     val mime = if (ext.isNotEmpty()) MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*" else "*/*"
+    val isApk = ext == "apk" || ext == "apks" || ext == "xapk"
+    val grantFlags = if (isApk) Intent.FLAG_GRANT_READ_URI_PERMISSION else (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
     val intent = Intent(Intent.ACTION_VIEW).apply {
         setDataAndType(docUri, mime)
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        clipData = ClipData.newRawUri(entry.name, docUri)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or grantFlags)
     }
     return runCatching { context.startActivity(intent); true }.getOrElse {
-        val chooser = Intent.createChooser(intent, "打开 ${entry.name}").apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        val chooser = Intent.createChooser(intent, "打开 ${entry.name}").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or grantFlags)
+        }
         runCatching { context.startActivity(chooser); true }.getOrDefault(false)
     }
 }
