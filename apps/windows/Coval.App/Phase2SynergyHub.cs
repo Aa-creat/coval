@@ -69,6 +69,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
             Clipboard.HistoryChanged += OnLocalClipboardHistoryChanged;
         }
         if (_winFspHost.IsAvailable) WinFspDriveHost.CleanupLegacyCloudSyncEntry();
+        Phase3MediaUiHelper.AttachRuntime(this);
         _dispatcher.TryEnqueue(async () =>
         {
             await LoadWindowsClipboardHistoryAsync();
@@ -434,8 +435,12 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
 
     private void PruneExpiredClipboardsLocked() => _clipItems.RemoveAll(x => x.CreatedAtMs < DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 86_400_000L);
 
+    public ValueTask SendMediaSignalAsync(string peerId, RtcSignalPayload signal) =>
+        _activeTransports.TryGetValue(peerId, out LanTlsSessionTransport? t) && t.IsConnected ? t.SendControlAsync(MediaHub.BuildSignalEnvelope(signal, MonotonicClock.NowMs()), CancellationToken.None) : ValueTask.CompletedTask;
+
     public void Dispose()
     {
+        Phase3MediaUiHelper.DetachRuntime();
         foreach (var cts in _pendingUnmounts.Values) { try { cts.Cancel(); cts.Dispose(); } catch { } }
         _pendingUnmounts.Clear();
         if (_clipboardHooked) { Clipboard.ContentChanged -= OnLocalClipboardChanged; Clipboard.HistoryChanged -= OnLocalClipboardHistoryChanged; _clipboardHooked = false; }

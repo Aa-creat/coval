@@ -32,6 +32,7 @@ public sealed class Phase3MediaSessionHub
     public event Action<string, RtcSignalPayload>? SignalRequested;
     public event Action<string, RtcSignalPayload>? RemoteSignalReceived;
     public event Action<string, InputEventPayload>? RemoteInputReceived;
+    public event Action<string, int[], int[]>? DeadmanReleased;
 
     public RtcSignalPayload? HandleIncomingSignal(string peerId, JsonElement payload)
     {
@@ -119,9 +120,18 @@ public sealed class Phase3MediaSessionHub
     public int TickDeadmanGuards(long nowMonoMs)
     {
         int tripped = 0;
-        foreach (PeerMediaState state in _peers.Values)
+        foreach (KeyValuePair<string, PeerMediaState> kv in _peers)
         {
-            if (state.InputGuard.CheckTimeoutAndRelease(nowMonoMs)) tripped++;
+            if (kv.Value.InputGuard.IsActive)
+            {
+                int[] keysBefore = [.. kv.Value.InputGuard.PressedKeys];
+                int[] btnsBefore = [.. kv.Value.InputGuard.PressedButtons];
+                if (kv.Value.InputGuard.CheckTimeoutAndRelease(nowMonoMs))
+                {
+                    tripped++;
+                    DeadmanReleased?.Invoke(kv.Key, keysBefore, btnsBefore);
+                }
+            }
         }
         return tripped;
     }

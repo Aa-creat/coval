@@ -60,6 +60,7 @@ internal static class SynergyHubViewBuilder
             }
             root.Children.Add(UiLayoutHelpers.CreateFlowGroup(switchButtons, maxPerRow: 4));
         }
+        root.Children.Add(Phase3MediaUiHelper.BuildMediaSection(hub, activePeer));
         root.Children.Add(BuildGallerySection(hub, activePeer, activeDrive));
         if (notifications.Count > 0) root.Children.Add(ClipboardBlobHelper.BuildNotificationSection(hub, notifications));
         root.Children.Add(BuildRecentSection(activePeer, activeDrive));

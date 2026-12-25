@@ -172,7 +172,10 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
                 Unit
             }
 
-            // 2. 相册 (Gallery)
+            // 2. 屏幕共享 (Screen Cast)
+            ScreenCastCard(activePeer = activePeer, onFeedback = { feedbackBanner = it })
+
+            // 3. 相册 (Gallery)
             GalleryHubSection(peerId = activePeer?.deviceId, peerName = activePeer?.deviceName, photos = galleryPhotos, loading = loadingRemote, onOpenFile = openRemoteFile, onViewAllPhotos = { showAllPhotosGallery = true })
 
             // 3. 通知 (Notifications - collapsible, adaptive cards, below Gallery)

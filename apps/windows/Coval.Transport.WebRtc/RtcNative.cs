@@ -33,6 +33,25 @@ public struct RtcReliability
 }
 
 [StructLayout(LayoutKind.Sequential)]
+public struct RtcConfiguration
+{
+    public nint IceServers;
+    public int IceServersCount;
+    public nint ProxyServer;
+    public nint BindAddress;
+    public int CertificateType;
+    public int IceTransportPolicy;
+    public byte EnableIceTcp;
+    public byte EnableIceUdpMux;
+    public byte DisableAutoNegotiation;
+    public byte ForceMediaTransport;
+    public ushort PortRangeBegin;
+    public ushort PortRangeEnd;
+    public int Mtu;
+    public int MaxMessageSize;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 public struct RtcDataChannelInit
 {
     public RtcReliability Reliability;
@@ -59,6 +78,46 @@ public static partial class RtcNative
     [LibraryImport("datachannel", EntryPoint = "rtcSetSctpSettings")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     public static partial int RtcSetSctpSettings(in RtcSctpSettings settings);
+
+    [LibraryImport("datachannel", EntryPoint = "rtcCreatePeerConnection")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int RtcCreatePeerConnection(in RtcConfiguration config);
+
+    [LibraryImport("datachannel", EntryPoint = "rtcSetLocalDescriptionCallback")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int RtcSetLocalDescriptionCallback(int pc, nint cb);
+
+    [LibraryImport("datachannel", EntryPoint = "rtcSetLocalCandidateCallback")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int RtcSetLocalCandidateCallback(int pc, nint cb);
+
+    [LibraryImport("datachannel", EntryPoint = "rtcSetStateChangeCallback")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int RtcSetStateChangeCallback(int pc, nint cb);
+
+    [LibraryImport("datachannel", EntryPoint = "rtcSetDataChannelCallback")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int RtcSetDataChannelCallback(int pc, nint cb);
+
+    [LibraryImport("datachannel", EntryPoint = "rtcSetOpenCallback")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int RtcSetOpenCallback(int id, nint cb);
+
+    [LibraryImport("datachannel", EntryPoint = "rtcSetClosedCallback")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int RtcSetClosedCallback(int id, nint cb);
+
+    [LibraryImport("datachannel", EntryPoint = "rtcSetMessageCallback")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int RtcSetMessageCallback(int id, nint cb);
+
+    [LibraryImport("datachannel", EntryPoint = "rtcGetDataChannelLabel")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int RtcGetDataChannelLabel(int dc, nint buffer, int size);
+
+    [LibraryImport("datachannel", EntryPoint = "rtcDeleteDataChannel")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int RtcDeleteDataChannel(int dc);
 
     [LibraryImport("datachannel", EntryPoint = "rtcClosePeerConnection")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
