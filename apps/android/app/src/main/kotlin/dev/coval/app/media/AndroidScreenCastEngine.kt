@@ -28,6 +28,7 @@ class AndroidScreenCastEngine(
     private val abr: MediaAbrController = MediaAbrController(),
     private val getBufferedBytes: () -> Long = { 0L },
     private val onFragmentReady: (ByteArray) -> Unit,
+    private val onEncodedAccessUnit: ((flags: Int, width: Int, height: Int, captureMonoUs: Long, bytes: ByteArray) -> Unit)? = null,
     private val onStopped: () -> Unit = {}
 ) {
     private val running = AtomicBoolean(false)
@@ -175,6 +176,7 @@ class AndroidScreenCastEngine(
                                 val flags = (if (isKey) MediaFragmentFlags.KEYFRAME_IDR else 0) or
                                     (if (isCsd) MediaFragmentFlags.CODEC_CSD else 0)
                                 val captureUs = SystemClock.elapsedRealtimeNanos() / 1000L
+                                onEncodedAccessUnit?.invoke(flags, width, height, captureUs, bytes)
                                 val epoch = streamEpoch.get() and 0xFF
                                 val fid = frameSeq.getAndIncrement()
                                 val frags = MediaFragmenter.fragment(epoch, fid, flags, captureUs, bytes)

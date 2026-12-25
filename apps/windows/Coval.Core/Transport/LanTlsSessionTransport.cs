@@ -164,15 +164,19 @@ public sealed class LanTlsSessionTransport : ISessionTransport
     /// Peeks the first 4 bytes after mTLS handshake to route "CVDT" binary data pool connections
     /// on the same 47820 port without breaking existing control JSON framing.
     /// </summary>
-    public async Task<bool> PeekIsCvdtDataStreamAsync(CancellationToken ct = default)
+    public async Task<string> PeekStreamKindAsync(CancellationToken ct = default)
     {
         byte[] first4 = new byte[4];
         bool ok = await Coval.Core.Vfs.CvdtProtocol.ReadExactAsync(_sslStream, first4, ct).ConfigureAwait(false);
-        if (!ok) return false;
-        if (Coval.Core.Vfs.CvdtProtocol.IsCvdtMagic(first4)) return true;
+        if (!ok) return "EOF";
+        if (Coval.Core.Vfs.CvdtProtocol.IsCvdtMagic(first4)) return "CVDT";
+        if (Coval.Core.Media.CvmdStreamProtocol.IsCvmdMagic(first4)) return "CVMD";
         _readStream = new PrefixedReadStream(first4, _sslStream);
-        return false;
+        return "CTRL";
     }
+
+    public async Task<bool> PeekIsCvdtDataStreamAsync(CancellationToken ct = default) =>
+        await PeekStreamKindAsync(ct).ConfigureAwait(false) == "CVDT";
 
     public Task<ControlEnvelope?> ReceiveControlAsync(CancellationToken cancellationToken = default) =>
         ControlFrameCodec.ReadFrameAsync(_readStream, cancellationToken);

@@ -1,6 +1,8 @@
+using System.Collections.Concurrent;
 using Coval.Core.Media;
 using Coval.Core.Protocol;
 using Coval.Core.Security;
+using Coval.Core.Transport;
 using Coval.Platform.Windows;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -9,9 +11,44 @@ namespace Coval.App;
 
 internal static class Phase3MediaUiHelper
 {
+    private static readonly ConcurrentDictionary<string, WindowsScreenCastWindow> ActiveViewers = new(StringComparer.Ordinal);
     private static PeriodicTimer? _deadmanTimer;
     private static CancellationTokenSource? _deadmanCts;
     private static int _runtimeAttached;
+
+    public static async Task HandleIncomingCvmdStreamAsync(Phase2SynergyHub hub, LanTlsSessionTransport transport, CancellationToken ct)
+    {
+        string peerId = transport.PeerDeviceId;
+        var dq = hub.UiDispatcher;
+        if (dq is null) return;
+
+        var viewer = ActiveViewers.AddOrUpdate(
+            peerId,
+            _ => new WindowsScreenCastWindow(peerId[..Math.Min(8, peerId.Length)], dq),
+            (_, old) => old.IsClosed ? new WindowsScreenCastWindow(peerId[..Math.Min(8, peerId.Length)], dq) : old);
+        bool shown = false;
+        try
+        {
+            while (!ct.IsCancellationRequested && !viewer.IsClosed)
+            {
+                CvmdVideoFrame? frame = await CvmdStreamProtocol.ReadFrameAsync(transport.RawStream, ct).ConfigureAwait(false);
+                if (frame is null) break;
+                if (!shown && frame.Value.Width > 0 && frame.Value.Height > 0)
+                {
+                    shown = true;
+                    viewer.ShowAndInitialize(frame.Value.Width, frame.Value.Height);
+                }
+                viewer.EnqueueFrame(frame.Value);
+            }
+        }
+        catch
+        {
+        }
+        finally
+        {
+            if (ActiveViewers.TryRemove(peerId, out var w)) w.Close();
+        }
+    }
 
     public static void AttachRuntime(Phase2SynergyHub hub)
     {

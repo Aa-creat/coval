@@ -256,9 +256,15 @@ internal sealed class LanHubEngine : IDisposable
         {
             await using (transport)
             {
-                if (await transport.PeekIsCvdtDataStreamAsync(connCts.Token))
+                string streamKind = await transport.PeekStreamKindAsync(connCts.Token);
+                if (streamKind == "CVDT")
                 {
                     await _synergyHub.HandleIncomingCvdtStreamAsync(transport, connCts.Token);
+                    return;
+                }
+                if (streamKind == "CVMD")
+                {
+                    await Phase3MediaUiHelper.HandleIncomingCvmdStreamAsync(_synergyHub, transport, connCts.Token);
                     return;
                 }
                 ActivePeerSession session = await _sessionMgr.HandshakeAsResponderAsync(transport, MonotonicClock.NowMs(), connCts.Token);

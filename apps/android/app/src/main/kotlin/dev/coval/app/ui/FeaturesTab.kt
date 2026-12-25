@@ -5,21 +5,33 @@ import android.content.Context
 import android.content.Intent
 import android.provider.DocumentsContract
 import android.webkit.MimeTypeMap
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -32,14 +44,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.coval.app.media.AndroidMediaSessionHub
 import dev.coval.app.security.AndroidTrustStore
 import dev.coval.app.service.AndroidNotificationStore
 import dev.coval.app.service.AndroidSynergyHub
 import dev.coval.app.service.RemoteVfsEntry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+private enum class FeatureSecondaryPage { NONE, GALLERY, SCREEN_CAST, FILES }
+private enum class FeatureOverlayCard { NONE, CLIPBOARD, NOTIFICATIONS, RECENT }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -49,6 +68,7 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
 
     val deviceClipboards by AndroidSynergyHub.deviceClipboards.collectAsState()
     val remoteNotifications by AndroidNotificationStore.notifications.collectAsState()
+    val activeCast by AndroidMediaSessionHub.activeSession.collectAsState()
     val connectedIds by AndroidSynergyHub.onlinePeerIds.collectAsState()
     val trustedPeers = remember(connectedIds) { AndroidTrustStore.loadAll(context) }
     val onlinePeers = remember(trustedPeers, connectedIds) { trustedPeers.filter { connectedIds.contains(it.deviceId) } }
@@ -57,8 +77,9 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
     val activePeer = onlinePeers.firstOrNull { it.deviceId == selectedPeerId } ?: onlinePeers.firstOrNull()
     var feedbackBanner by remember { mutableStateOf<String?>(null) }
 
-    var loadingRemote by remember { mutableStateOf(false) }
-    var showAllPhotosGallery by remember(activePeer?.deviceId) { mutableStateOf(false) }
+    var activePage by remember(activePeer?.deviceId) { mutableStateOf(FeatureSecondaryPage.NONE) }
+    var activeOverlay by remember { mutableStateOf(FeatureOverlayCard.NONE) }
+
     var rootFolders by remember { mutableStateOf<List<RemoteVfsEntry>>(emptyList()) }
     var galleryPhotos by remember { mutableStateOf<List<RemoteVfsEntry>>(emptyList()) }
     var recentFiles by remember { mutableStateOf<List<RemoteVfsEntry>>(emptyList()) }
@@ -69,7 +90,6 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
             rootFolders = emptyList(); galleryPhotos = emptyList(); recentFiles = emptyList()
             return@LaunchedEffect
         }
-        loadingRemote = true
         withContext(Dispatchers.IO) {
             val root = AndroidSynergyHub.requestRemoteVfsListBlocking(peer.deviceId, "/").orEmpty()
             val dirs = root.filter { it.isDirectory && !it.name.startsWith(".") && !it.name.startsWith("$") }
@@ -87,28 +107,99 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
                     addAll(AndroidSynergyHub.requestRemoteVfsListBlocking(peer.deviceId, path).orEmpty()
                         .filter { !it.isDirectory && !it.name.startsWith(".") && it.name.substringAfterLast('.', "").lowercase() !in ignoredRecentExts })
                 }
-            }.distinctBy { it.posixPath }.sortedByDescending { it.modifiedMs }.take(16)
+            }.distinctBy { it.posixPath }.sortedByDescending { it.modifiedMs }.take(24)
             rootFolders = dirs
             galleryPhotos = photos
             recentFiles = recent
         }
-        loadingRemote = false
     }
 
-    if (showAllPhotosGallery && activePeer != null) {
-        AllPhotosGalleryPage(
-            peerId = activePeer.deviceId,
-            peerName = activePeer.deviceName,
-            photos = galleryPhotos,
+    val openPeerFiles: () -> Unit = {
+        activePeer?.let { p ->
+            if (!openSystemFilesForPeer(context, p.deviceId)) {
+                feedbackBanner = "请打开系统「文件」应用并在侧边栏选择「${p.deviceName}」"
+            }
+        }
+        Unit
+    }
+    val openRemoteFile: (RemoteVfsEntry) -> Unit = { entry ->
+        activePeer?.let { p ->
+            if (!openRemoteFileDirectly(context, p.deviceId, entry)) {
+                feedbackBanner = "未找到可打开「${entry.name}」的应用"
+            }
+        }
+        Unit
+    }
+    val openRemoteFolder: (RemoteVfsEntry) -> Unit = { folder ->
+        activePeer?.let { p ->
+            if (!openSystemFolderForPeer(context, p.deviceId, folder.posixPath)) openPeerFiles()
+        }
+        Unit
+    }
+
+    when (activePage) {
+        FeatureSecondaryPage.GALLERY -> if (activePeer != null) {
+            AllPhotosGalleryPage(
+                peerId = activePeer.deviceId,
+                peerName = activePeer.deviceName,
+                photos = galleryPhotos,
+                isExpandedScreen = isExpandedScreen,
+                onBack = { activePage = FeatureSecondaryPage.NONE },
+                onOpenFile = openRemoteFile
+            )
+            return
+        }
+        FeatureSecondaryPage.SCREEN_CAST -> {
+            ScreenCastSecondaryPage(
+                activePeer = activePeer,
+                isExpandedScreen = isExpandedScreen,
+                onBack = { activePage = FeatureSecondaryPage.NONE },
+                onFeedback = { feedbackBanner = it }
+            )
+            return
+        }
+        FeatureSecondaryPage.FILES -> {
+            FilesSecondaryPage(
+                peerName = activePeer?.deviceName,
+                folders = rootFolders,
+                isExpandedScreen = isExpandedScreen,
+                onBack = { activePage = FeatureSecondaryPage.NONE },
+                onOpenRoot = openPeerFiles,
+                onOpenFolder = openRemoteFolder
+            )
+            return
+        }
+        FeatureSecondaryPage.NONE -> Unit
+    }
+
+    when (activeOverlay) {
+        FeatureOverlayCard.CLIPBOARD -> ClipboardExpandedOverlayDialog(
+            context = context,
+            items = deviceClipboards,
             isExpandedScreen = isExpandedScreen,
-            onBack = { showAllPhotosGallery = false },
-            onOpenFile = { entry ->
-                if (!openRemoteFileDirectly(context, activePeer.deviceId, entry)) {
-                    feedbackBanner = "未找到可打开「${entry.name}」的应用"
-                }
+            onDismiss = { activeOverlay = FeatureOverlayCard.NONE },
+            onFeedback = { feedbackBanner = it }
+        )
+        FeatureOverlayCard.NOTIFICATIONS -> NotificationsOverlayDialog(
+            items = remoteNotifications,
+            onDismiss = { activeOverlay = FeatureOverlayCard.NONE },
+            onReply = { item, txt ->
+                AndroidSynergyHub.sendNotificationAction(item.peerId, item.key, "reply", txt)
+                feedbackBanner = "已发送回复至「${item.peerName}」"
+            },
+            onDismissItem = { item ->
+                AndroidSynergyHub.sendNotificationAction(item.peerId, item.key, "dismiss")
             }
         )
-        return
+        FeatureOverlayCard.RECENT -> RecentFilesOverlayDialog(
+            context = context,
+            peerId = activePeer?.deviceId,
+            peerName = activePeer?.deviceName,
+            recentFiles = recentFiles,
+            onDismiss = { activeOverlay = FeatureOverlayCard.NONE },
+            onOpenFile = openRemoteFile
+        )
+        FeatureOverlayCard.NONE -> Unit
     }
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -118,7 +209,7 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
                 .then(if (isExpandedScreen) Modifier.widthIn(max = 1040.dp) else Modifier)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = if (isExpandedScreen) 28.dp else 16.dp, vertical = if (isExpandedScreen) 16.dp else 8.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             feedbackBanner?.let { msg ->
                 Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
@@ -126,12 +217,13 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
                 }
             }
 
-            // 1. 剪贴板 (Clipboard)
-            ClipboardHubSection(
+            // 1. 剪贴板：单行横向条 + 点击展开悬浮二级卡片
+            ClipboardStripCard(
                 context = context,
                 items = deviceClipboards,
                 isExpandedScreen = isExpandedScreen,
                 onSyncLocal = { feedbackBanner = AndroidSynergyHub.sendCurrentSystemClipboard(context) },
+                onExpandOverlay = { activeOverlay = FeatureOverlayCard.CLIPBOARD },
                 onFeedback = { feedbackBanner = it }
             )
 
@@ -147,59 +239,77 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
                 }
             }
 
-            val openPeerFiles: () -> Unit = {
-                activePeer?.let { p ->
-                    if (!openSystemFilesForPeer(context, p.deviceId)) {
-                        feedbackBanner = "请打开系统「文件」应用并在侧边栏选择「${p.deviceName}」"
+            // 2. 所有非剪贴板模块：小卡片网格（平板一行 3 个，手机一行 2 个，绝不拉成长条）
+            val castSummary = when {
+                activePeer == null -> "连接设备后可用"
+                activeCast?.peerId == activePeer.deviceId -> "正在共享画面"
+                else -> "点击进入共享与查看画面"
+            }
+            val tileItems = listOf(
+                HubTileSpec("屏幕共享", castSummary, Icons.Rounded.Cast, "进入") { activePage = FeatureSecondaryPage.SCREEN_CAST },
+                HubTileSpec("相册", if (activePeer == null) "未连接设备" else "共 ${galleryPhotos.size} 张照片", Icons.Rounded.PhotoLibrary, "进入") {
+                    if (activePeer != null) activePage = FeatureSecondaryPage.GALLERY else feedbackBanner = "请先连接设备"
+                },
+                HubTileSpec("文件", if (activePeer == null) "未连接设备" else "${rootFolders.size} 个目录", Icons.Rounded.Folder, "进入") {
+                    if (activePeer != null) activePage = FeatureSecondaryPage.FILES else feedbackBanner = "请先连接设备"
+                },
+                HubTileSpec("通知", if (remoteNotifications.isEmpty()) "暂无新通知" else "${remoteNotifications.size} 条未读", Icons.Rounded.Notifications, "悬浮展开") {
+                    activeOverlay = FeatureOverlayCard.NOTIFICATIONS
+                },
+                HubTileSpec("最近", if (recentFiles.isEmpty()) "暂无最近文件" else "${recentFiles.size} 个最近文件", Icons.Rounded.History, "悬浮展开") {
+                    activeOverlay = FeatureOverlayCard.RECENT
+                }
+            )
+
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val cols = if (maxWidth >= 600.dp) 3 else 2
+                val rows = tileItems.chunked(cols)
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    rows.forEach { rowTiles ->
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            rowTiles.forEach { tile ->
+                                HubCompactTileCard(tile = tile, modifier = Modifier.weight(1f))
+                            }
+                            repeat(cols - rowTiles.size) { Spacer(modifier = Modifier.weight(1f)) }
+                        }
                     }
                 }
-                Unit
             }
-            val openRemoteFile: (RemoteVfsEntry) -> Unit = { entry ->
-                activePeer?.let { p ->
-                    if (!openRemoteFileDirectly(context, p.deviceId, entry)) {
-                        feedbackBanner = "未找到可打开「${entry.name}」的应用"
-                    }
-                }
-                Unit
-            }
-            val openRemoteFolder: (RemoteVfsEntry) -> Unit = { folder ->
-                activePeer?.let { p ->
-                    if (!openSystemFolderForPeer(context, p.deviceId, folder.posixPath)) {
-                        openPeerFiles()
-                    }
-                }
-                Unit
-            }
-
-            // 2. 屏幕共享 (Screen Cast)
-            ScreenCastCard(activePeer = activePeer, onFeedback = { feedbackBanner = it })
-
-            // 3. 相册 (Gallery)
-            GalleryHubSection(peerId = activePeer?.deviceId, peerName = activePeer?.deviceName, photos = galleryPhotos, loading = loadingRemote, onOpenFile = openRemoteFile, onViewAllPhotos = { showAllPhotosGallery = true })
-
-            // 3. 通知 (Notifications - collapsible, adaptive cards, below Gallery)
-            if (remoteNotifications.isNotEmpty()) {
-                NotificationsHubSection(
-                    items = remoteNotifications,
-                    isExpandedScreen = isExpandedScreen,
-                    onReply = { item, txt ->
-                        AndroidSynergyHub.sendNotificationAction(item.peerId, item.key, "reply", txt)
-                        feedbackBanner = "已发送回复至「${item.peerName}」"
-                    },
-                    onDismiss = { item ->
-                        AndroidSynergyHub.sendNotificationAction(item.peerId, item.key, "dismiss")
-                    }
-                )
-            }
-
-            // 4. 最近 (Recent)
-            RecentHubSection(peerName = activePeer?.deviceName, recentFiles = recentFiles, loading = loadingRemote, onOpenFile = openRemoteFile)
-
-            // 4. 文件 (Files)
-            FilesHubSection(peerName = activePeer?.deviceName, folders = rootFolders, isExpandedScreen = isExpandedScreen, onOpenRoot = openPeerFiles, onOpenFolder = openRemoteFolder)
 
             Spacer(modifier = Modifier.height(72.dp))
+        }
+    }
+}
+
+private data class HubTileSpec(
+    val title: String,
+    val subtitle: String,
+    val icon: ImageVector,
+    val actionHint: String,
+    val onClick: () -> Unit
+)
+
+@Composable
+private fun HubCompactTileCard(tile: HubTileSpec, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier.height(132.dp).clickable(onClick = tile.onClick),
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(16.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.size(36.dp)) {
+                    Icon(tile.icon, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.padding(8.dp))
+                }
+                Text(tile.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(tile.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(tile.actionHint, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            }
         }
     }
 }
@@ -216,9 +326,7 @@ private fun openRemoteFileDirectly(context: Context, peerId: String, entry: Remo
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or grantFlags)
     }
     return runCatching { context.startActivity(intent); true }.getOrElse {
-        val chooser = Intent.createChooser(intent, "打开 ${entry.name}").apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or grantFlags)
-        }
+        val chooser = Intent.createChooser(intent, "打开 ${entry.name}").apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or grantFlags) }
         runCatching { context.startActivity(chooser); true }.getOrDefault(false)
     }
 }
@@ -230,7 +338,6 @@ private fun openSystemFolderForPeer(context: Context, peerId: String, posixPath:
         putExtra(DocumentsContract.EXTRA_INITIAL_URI, docUri)
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
     }
-    // Prefer AOSP/Google DocumentsUI which honors findDocumentPath() + EXTRA_INITIAL_URI to open the exact subfolder
     for (pkg in listOf("com.google.android.documentsui", "com.android.documentsui")) {
         val targeted = Intent(baseIntent).setPackage(pkg)
         if (runCatching { context.startActivity(targeted); true }.getOrDefault(false)) return true

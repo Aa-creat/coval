@@ -79,6 +79,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
 
     public string? GetMountPoint(string peerId) => _winFspHost.GetMountPoint(peerId);
     public string GetPeerPlatform(string peerId) => _peerPlatforms.TryGetValue(peerId, out string? p) ? p : "android";
+    public DispatcherQueue? UiDispatcher => _dispatcher;
     public void TriggerUiRefresh() => _dispatcher?.TryEnqueue(() => StateChanged?.Invoke());
 
     public void RegisterCvdtSession(string peerId, LanTlsSessionTransport transport, string localBootId, string remoteBootId, int remotePort)

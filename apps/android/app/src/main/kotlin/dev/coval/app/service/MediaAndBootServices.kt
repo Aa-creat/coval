@@ -108,6 +108,7 @@ class MediaCastForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        dev.coval.app.media.CvmdMediaTransport.stopOutbound()
         castEngine?.stop()
         castEngine = null
         AndroidMediaSessionHub.stopActiveCast()
@@ -129,6 +130,7 @@ class MediaCastForegroundService : Service() {
         val projMgr = getSystemService(MediaProjectionManager::class.java) ?: return
         val projection = projMgr.getMediaProjection(resultCode, resultData) ?: return
         val dm = resources.displayMetrics
+        dev.coval.app.media.CvmdMediaTransport.startOutbound(this, peerId)
         val engine = AndroidScreenCastEngine(
             projection = projection,
             initialWidth = dm.widthPixels,
@@ -136,7 +138,13 @@ class MediaCastForegroundService : Service() {
             densityDpi = dm.densityDpi,
             getBufferedBytes = { AndroidMediaSessionHub.getVideoBufferedBytes(peerId) },
             onFragmentReady = { frag -> AndroidMediaSessionHub.sendVideoFragment(peerId, frag) },
-            onStopped = { stopSelf() }
+            onEncodedAccessUnit = { f, w, h, ts, bytes ->
+                dev.coval.app.media.CvmdMediaTransport.enqueueFrame(peerId, f, w, h, ts, bytes)
+            },
+            onStopped = {
+                dev.coval.app.media.CvmdMediaTransport.stopOutbound()
+                stopSelf()
+            }
         )
         val hasMic = intent?.getBooleanExtra(EXTRA_HAS_MIC, false) ?: false
         val audioEngine = if (hasMic) {

@@ -105,8 +105,39 @@ internal static partial class EdgeSettingsStore
     public static Border BuildEdgeSettingsCard()
     {
         EdgeRelaySettings current = Load();
-        var panel = new StackPanel { Spacing = 10 };
-        panel.Children.Add(new TextBlock { Text = "远程唤醒服务（可选自托管）", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+        var grid = new Grid { ColumnSpacing = 12 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var info = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        info.Children.Add(new TextBlock { Text = "远程唤醒服务", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        var summaryText = new TextBlock
+        {
+            Text = string.IsNullOrWhiteSpace(current.BaseUrl) ? "未配置（纯局域网与近场蓝牙模式）" : "已配置自托管远程唤醒服务",
+            FontSize = 12,
+            Opacity = 0.72,
+            TextWrapping = TextWrapping.Wrap
+        };
+        info.Children.Add(summaryText);
+        Grid.SetColumn(info, 0);
+        grid.Children.Add(info);
+
+        Button openBtn = AppLocalState.CreatePrimaryButton("配置");
+        openBtn.VerticalAlignment = VerticalAlignment.Center;
+        openBtn.Click += async (_, _) =>
+        {
+            if (openBtn.XamlRoot is null) return;
+            await ShowEdgeSettingsDialogAsync(openBtn.XamlRoot, summaryText);
+        };
+        Grid.SetColumn(openBtn, 1);
+        grid.Children.Add(openBtn);
+        return AppLocalState.WrapFluentCard(grid);
+    }
+
+    private static async Task ShowEdgeSettingsDialogAsync(XamlRoot xamlRoot, TextBlock summaryText)
+    {
+        EdgeRelaySettings current = Load();
+        var panel = new StackPanel { Spacing = 10, MinWidth = 420 };
         panel.Children.Add(new TextBlock
         {
             Text = "默认留空即纯局域网与近场蓝牙运行，不依赖任何外部服务器。如需跨网唤醒，可填写个人自建的 HTTPS 服务地址与访问令牌。",
@@ -146,6 +177,7 @@ internal static partial class EdgeSettingsStore
             }
             Save(new EdgeRelaySettings(trimmedUrl, tokenBox.Password));
             statusText.Text = string.IsNullOrEmpty(trimmedUrl) ? "已清空并切回纯局域网模式" : "已保存自托管配置";
+            summaryText.Text = string.IsNullOrEmpty(trimmedUrl) ? "未配置（纯局域网与近场蓝牙模式）" : "已配置自托管远程唤醒服务";
         };
 
         var testBtn = new Button { Content = "测试连通" };
@@ -178,12 +210,21 @@ internal static partial class EdgeSettingsStore
             tokenBox.Password = string.Empty;
             Save(new EdgeRelaySettings(string.Empty, string.Empty));
             statusText.Text = "已清空并切回纯局域网模式";
+            summaryText.Text = "未配置（纯局域网与近场蓝牙模式）";
         };
 
         panel.Children.Add(urlBox);
         panel.Children.Add(tokenBox);
         panel.Children.Add(UiLayoutHelpers.CreateFlowGroup([saveBtn, testBtn, clearBtn], maxPerRow: 3));
         panel.Children.Add(statusText);
-        return AppLocalState.WrapFluentCard(panel);
+
+        var dialog = new ContentDialog
+        {
+            Title = "远程唤醒服务（可选自托管）",
+            Content = panel,
+            CloseButtonText = "关闭",
+            XamlRoot = xamlRoot
+        };
+        await dialog.ShowAsync();
     }
 }

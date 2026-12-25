@@ -119,11 +119,18 @@ class AndroidPeerServer(
         var remotePlatform = "unknown"
         runCatching {
             live.use { conn ->
-                // Same-port "CVDT" magic demux for zero-Base64 binary data pool connections.
-                if (conn.peekIsCvdtDataStream()) {
-                    conn.setReadTimeout(0)
-                    CvdtDataServer.handleConnection(peerId, conn.rawInputStream, conn.rawOutputStream)
-                    return@use
+                // Same-port "CVDT"/"CVMD" magic demux for binary data pool & real-time video streams.
+                when (conn.peekStreamKind()) {
+                    "CVDT" -> {
+                        conn.setReadTimeout(0)
+                        CvdtDataServer.handleConnection(peerId, conn.rawInputStream, conn.rawOutputStream)
+                        return@use
+                    }
+                    "CVMD" -> {
+                        conn.setReadTimeout(0)
+                        dev.coval.app.media.CvmdMediaTransport.handleIncomingStream(peerId, conn.rawInputStream)
+                        return@use
+                    }
                 }
                 val helloRaw = conn.receiveControlJsonOrNull() ?: error("Peer closed before hello")
                 val helloEnv = JSONObject(helloRaw)
