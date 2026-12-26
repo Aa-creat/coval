@@ -20,7 +20,9 @@ add_library(Coval.VirtualCamSource SHARED
 target_link_libraries(Coval.VirtualCamSource PRIVATE ole32 advapi32 cfgmgr32 mfplat mfuuid)
 
 add_library(Coval.ScreenEnc SHARED
+    ../Coval.ScreenEnc/DxgiCapture.h
+    ../Coval.ScreenEnc/DxgiCapture.cpp
     ../Coval.ScreenEnc/ScreenEnc.cpp
     ../Coval.ScreenEnc/Coval.ScreenEnc.def
 )
-target_link_libraries(Coval.ScreenEnc PRIVATE ole32 gdi32 user32 mfplat mfuuid wmcodecdspuuid)
+target_link_libraries(Coval.ScreenEnc PRIVATE ole32 gdi32 user32 d3d11 dxgi mfplat mfuuid wmcodecdspuuid)

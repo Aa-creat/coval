@@ -41,6 +41,7 @@ public sealed partial class WindowsScreenCastSender : IDisposable
 
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
+    private readonly ReaderWriterLockSlim _handleLock = new();
     private nint _encHandle;
     private int _maxLongEdge;
     private int _bitrateBps;
@@ -87,31 +88,33 @@ public sealed partial class WindowsScreenCastSender : IDisposable
     public void UpdateBitrate(int bitrateBps)
     {
         _bitrateBps = Math.Clamp(bitrateBps, 1_500_000, 50_000_000);
-        nint h = Volatile.Read(ref _encHandle);
-        if (h != 0)
+        _handleLock.EnterReadLock();
+        try
         {
-            try { coval_enc_set_bitrate(h, _bitrateBps); } catch { }
+            if (_encHandle != 0) coval_enc_set_bitrate(_encHandle, _bitrateBps);
         }
+        catch { }
+        finally { _handleLock.ExitReadLock(); }
     }
 
     public void ReconfigureResolution(int maxLongEdge)
     {
         _maxLongEdge = Math.Max(0, maxLongEdge);
-        nint h = Volatile.Read(ref _encHandle);
-        if (h != 0)
+        string? statusMsg = null;
+        _handleLock.EnterReadLock();
+        try
         {
-            try
+            if (_encHandle != 0 && coval_enc_reconfigure(_encHandle, _maxLongEdge, _bitrateBps, out int w, out int hgt, out int codecFlag) != 0)
             {
-                if (coval_enc_reconfigure(h, _maxLongEdge, _bitrateBps, out int w, out int hgt, out int codecFlag) != 0)
-                {
-                    Width = w;
-                    Height = hgt;
-                    string codecName = codecFlag == CvmdStreamProtocol.CodecAv1 ? "AV1" : codecFlag == CvmdStreamProtocol.CodecHevc ? "HEVC" : "H.264";
-                    _onStatus?.Invoke($"正在共享电脑屏幕 · {codecName} · {w}×{hgt}");
-                }
+                Width = w;
+                Height = hgt;
+                string codecName = codecFlag == CvmdStreamProtocol.CodecAv1 ? "AV1" : codecFlag == CvmdStreamProtocol.CodecHevc ? "HEVC" : "H.264";
+                statusMsg = $"正在共享电脑屏幕 · {codecName} · {w}×{hgt}";
             }
-            catch { }
         }
+        catch { }
+        finally { _handleLock.ExitReadLock(); }
+        if (statusMsg is not null) _onStatus?.Invoke(statusMsg);
     }
 
     private async Task RunLoopAsync(CancellationToken ct)
@@ -134,7 +137,8 @@ public sealed partial class WindowsScreenCastSender : IDisposable
                 _onStatus?.Invoke("本机屏幕编码器初始化失败");
                 return;
             }
-            Volatile.Write(ref _encHandle, enc);
+            _handleLock.EnterWriteLock();
+            try { _encHandle = enc; } finally { _handleLock.ExitWriteLock(); }
             Width = w;
             Height = h;
             string codecName = codecFlag == CvmdStreamProtocol.CodecAv1 ? "AV1" : codecFlag == CvmdStreamProtocol.CodecHevc ? "HEVC" : "H.264";
@@ -177,8 +181,15 @@ public sealed partial class WindowsScreenCastSender : IDisposable
         }
         finally
         {
-            Volatile.Write(ref _encHandle, 0);
-            if (enc != 0) { try { coval_enc_destroy(enc); } catch { } }
+            nint toDestroy;
+            _handleLock.EnterWriteLock();
+            try
+            {
+                toDestroy = _encHandle != 0 ? _encHandle : enc;
+                _encHandle = 0;
+            }
+            finally { _handleLock.ExitWriteLock(); }
+            if (toDestroy != 0) { try { coval_enc_destroy(toDestroy); } catch { } }
             _running = false;
             _onStopped?.Invoke();
         }

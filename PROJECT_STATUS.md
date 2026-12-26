@@ -60,7 +60,7 @@
   ```
 
 ### 下一步待办（Phase 3 收尾与演进路线）
-1. **Windows 发送端采集/硬编终极优化**：将 `Coval.ScreenEnc.dll` 的桌面采集从 GDI `BitBlt` 升级为 **DXGI Desktop Duplication**（零拷贝纹理直通硬件 AV1/HEVC/H.264 MFT），把 4K/60fps 延迟与 CPU 占用降到最低。
+1. **Windows 发送端采集/硬编终极优化**（已完成）：`Coval.ScreenEnc.dll` 已升级为 **DXGI Desktop Duplication + D3D11 VideoProcessor GPU NV12 3-buffer 零拷贝直通硬件 AV1/HEVC/H.264 MFT**（保留 GDI `BitBlt` 兜底回退）。
 2. **无共享局域网自动直连双轨**（解决“蓝牙能看到但不在同一局域网”）：
    - **近场无网直连**：通过 BLE GATT 交换凭证后自动拉起 **Wi-Fi Direct（`WifiP2pManager`）/ 临时热点**建立高速直连；
    - **跨网 P2P / 中继**：在 Windows 接入真实 `datachannel.dll`（核对 `RtcSctpSettings` ABI），打通 `WanWebRtcSession` + 自托管 `SignalBoxDO`（ICE/STUN/TURN）跨网互联与 32 KiB 退让。
@@ -72,6 +72,10 @@
 
 ## 5. 最近会话摘要（详细归档见 [docs/PROJECT_HISTORY.md](docs/PROJECT_HISTORY.md)）
 
+- **2026-12-26（Windows 发送端 DXGI Desktop Duplication 零拷贝硬编升级 — `feat/win-dxgi-screen-capture`）**：
+  - **DXGI 零拷贝采集与 GPU 色彩转换**：新增 [DxgiCapture.h](apps/windows/Coval.ScreenEnc/DxgiCapture.h) / [DxgiCapture.cpp](apps/windows/Coval.ScreenEnc/DxgiCapture.cpp)，采用 `IDXGIOutputDuplication` 零拷贝采集桌面纹理，经 `ID3D11VideoProcessor` 在 GPU 端完成缩放与 BGRA→NV12 转换并写入 3 缓冲 NV12 环形池；通过 `IMFDXGIDeviceManager`（`MFT_MESSAGE_SET_D3D_MANAGER` + `MFCreateDXGISurfaceBuffer`）零拷贝直喂硬件 AV1/HEVC/H.264 MFT；支持 `DXGI_ERROR_ACCESS_LOST`（切分辨率/锁屏/UAC）400ms 防抖自动重建、`DXGI_ERROR_WAIT_TIMEOUT` 复用最近帧零黑屏，以及非 D3D11/软编 MFT 的 Staging NV12 回退和抽离至 [GdiFallback.h](apps/windows/Coval.ScreenEnc/GdiFallback.h) 的 GDI `BitBlt` 兜底回退；
+  - **清理 PR #4/#5 遗留 C++/C# 审查项**：[ScreenEnc.cpp](apps/windows/Coval.ScreenEnc/ScreenEnc.cpp) 改用 `ScopedComInit` RAII 保证 COM 初始化/反初始化同线程配对、补齐 `ProcessInput` 返回值校验与运行时 DXGI→CPU Staging 回退、`ProcessOutput` 驱动分配样本用 `ComPtr::Attach` 托管杜绝 COM 泄漏；[WindowsScreenCastSender.cs](apps/windows/Coval.Platform.Windows/WindowsScreenCastSender.cs) 引入 `ReaderWriterLockSlim` 保护 `_encHandle` 生命周期，消除 `UpdateBitrate`/`ReconfigureResolution` 与 `coval_enc_destroy` 的原生 UAF 竞态；
+  - **L1/L2 验证**：MSVC `/MT` 零警告编通 `Coval.ScreenEnc.dll`，本机实测 1080p AV1 硬编 14 帧（386ms、含关键帧）+ 原地热切换 1280×720 AV1 + 动态改码率 9 帧全通并无崩溃释放；全仓业务文件 `<= 450` 行（0 违规），`Coval.Core.Tests` 30/30、`PublishTrimmed` 零警告 + `--ci-smoke-test` 退出码 `0`。
 - **2026-12-26（投屏/相册/剪贴板全链路打磨与 ADB 实测闭环）**：
   - **无共享局域网自动直连双轨（优先级 1）落地与实机验证闭环**：
     - **轨道 1A（近场无网 Wi-Fi Direct 高速直连 + BLE GATT 优化）**：Android 新增 [WifiDirectLinkManager.kt](apps/android/app/src/main/kotlin/dev/coval/app/network/WifiDirectLinkManager.kt)（移除 `activeCreds` 僵尸缓存短路，每次 `P2P!` 先清缓存并实时 `requestGroupInfo` 核验/重建 GO，5s 轮询就绪）并在 [BleDoorbellController.kt](apps/android/app/src/main/kotlin/dev/coval/app/network/BleDoorbellController.kt) 新增 GATT 特征 `0xC0FC`、广播参数调优为 `ADVERTISE_MODE_BALANCED` + `TX_POWER_MEDIUM`；Windows [WindowsBleDoorbellClient.cs](apps/windows/Coval.Platform.Windows/WindowsBleDoorbellClient.cs) 改用 `Passive` 扫描、透传 `args.BluetoothAddressType`、先建 `GattSession(MaintainConnection=true)` 再发现 `0xC0FA/0xC0FB/0xC0FC` 并增加 15s 失败冷却退避；[WindowsWifiDirectConnector.cs](apps/windows/Coval.Platform.Windows/WindowsWifiDirectConnector.cs) 为 WLAN 配置补齐 `<nonBroadcast>true</nonBroadcast>` 主动探测、4s 自动补发连接、10s 动态轮询 `192.168.49.x` DHCP 租约并记录 `netsh` 输出；[WanAutoDialCoordinator.cs](apps/windows/Coval.App/WanAutoDialCoordinator.cs) 增加 8s 回退防抖、发 Offer 后二次 BLE 唤醒及 `[WAN]` 诊断日志，[LanHubEngine.cs](apps/windows/Coval.App/LanHubEngine.cs) 在异常断连重连时自动触发回退链；
