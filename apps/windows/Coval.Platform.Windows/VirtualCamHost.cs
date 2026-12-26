@@ -18,6 +18,8 @@ public sealed partial class VirtualCamHost : IDisposable
     private const uint PipeTypeByte = 0x00000000u;
     private const uint PipeRejectRemoteClients = 0x00000008u;
     private const uint FileMapWrite = 0x0002u;
+    private const uint FileMapAllAccess = 0x000F001Fu;
+    private const uint PageReadWrite = 0x04u;
     private const uint SddlRevision1 = 1u;
 
     public static readonly Guid DevPropCategoryGuid = new("7d814f10-5b6a-4e81-9f1e-32a90c7a2010");
@@ -28,6 +30,8 @@ public sealed partial class VirtualCamHost : IDisposable
     private nint _mapHandle;
     private nint _mapView;
     private int _mapSizeBytes;
+    private int _mappedWidth;
+    private int _mappedHeight;
     private long _frameSeq;
 
     public string SessionNonce { get; }
@@ -105,7 +109,63 @@ public sealed partial class VirtualCamHost : IDisposable
         _mapHandle = hMap;
         _mapView = view;
         _mapSizeBytes = totalBytes;
+        _mappedWidth = width;
+        _mappedHeight = height;
         return true;
+    }
+
+    public unsafe bool OpenOrCreateLocalRing(int width, int height)
+    {
+        if (_mapView != 0 && _mappedWidth == width && _mappedHeight == height) return true;
+        CloseMappingOnly();
+        if (OpenSharedRingForWrite(width, height)) return true;
+
+        int totalBytes = VirtualCamRingProtocol.ComputeTotalRingBytes(width, height);
+        string localName = $@"Local\CovalVCam_{SessionNonce}";
+        nint hMap = CreateFileMappingW(-1, 0, PageReadWrite, 0, (uint)totalBytes, localName);
+        if (hMap == 0) return false;
+
+        nint view = MapViewOfFile(hMap, FileMapAllAccess, 0, 0, (nuint)totalBytes);
+        if (view == 0)
+        {
+            CloseHandle(hMap);
+            return false;
+        }
+        var span = new Span<byte>((void*)view, totalBytes);
+        VirtualCamRingProtocol.InitializeHeader(span, width, height);
+        _mapHandle = hMap;
+        _mapView = view;
+        _mapSizeBytes = totalBytes;
+        _mappedWidth = width;
+        _mappedHeight = height;
+        _frameSeq = 0;
+        return true;
+    }
+
+    public unsafe bool TryReadLatestNv12Frame(Span<byte> destination, out long sequence, out long captureMonoUs)
+    {
+        sequence = 0;
+        captureMonoUs = 0;
+        if (_mapView == 0) return false;
+        var span = new ReadOnlySpan<byte>((void*)_mapView, _mapSizeBytes);
+        return VirtualCamRingProtocol.TryReadLatestNv12Frame(span, destination, out sequence, out captureMonoUs);
+    }
+
+    private void CloseMappingOnly()
+    {
+        if (_mapView != 0)
+        {
+            UnmapViewOfFile(_mapView);
+            _mapView = 0;
+        }
+        if (_mapHandle != 0)
+        {
+            CloseHandle(_mapHandle);
+            _mapHandle = 0;
+        }
+        _mapSizeBytes = 0;
+        _mappedWidth = 0;
+        _mappedHeight = 0;
     }
 
     public unsafe bool TryPublishNv12Frame(ReadOnlySpan<byte> nv12, int width, int height, long captureMonoUs)
@@ -164,6 +224,15 @@ public sealed partial class VirtualCamHost : IDisposable
 
     [LibraryImport("kernel32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     private static partial nint OpenFileMappingW(uint desiredAccess, int inheritHandle, string name);
+
+    [LibraryImport("kernel32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    private static partial nint CreateFileMappingW(
+        nint hFile,
+        nint lpFileMappingAttributes,
+        uint flProtect,
+        uint dwMaximumSizeHigh,
+        uint dwMaximumSizeLow,
+        string lpName);
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     private static partial nint MapViewOfFile(

@@ -1,7 +1,11 @@
 package dev.coval.app.ui
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +33,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -59,8 +67,36 @@ internal fun ScreenCastSecondaryPage(
     val context = LocalContext.current
     val activeSession by AndroidMediaSessionHub.activeSession.collectAsState()
     val incomingPeers by CvmdMediaTransport.activeIncomingPeers.collectAsState()
+    val isVirtualCamActive by AndroidMediaSessionHub.isVirtualCamActive.collectAsState()
+    var useFrontCamera by remember { mutableStateOf(false) }
     val isSendingOut = activeSession != null && activePeer != null && activeSession?.peerId == activePeer.deviceId
     val isReceivingFromActive = activePeer != null && activePeer.deviceId in incomingPeers
+
+    fun startVirtualCamService(peer: TrustedPeer, front: Boolean, withMic: Boolean) {
+        val intent = Intent(context, MediaCastForegroundService::class.java).apply {
+            putExtra(MediaCastForegroundService.EXTRA_HAS_CAMERA, true)
+            putExtra(MediaCastForegroundService.EXTRA_HAS_MIC, withMic)
+            putExtra(MediaCastForegroundService.EXTRA_USE_FRONT_CAMERA, front)
+            putExtra(MediaCastForegroundService.EXTRA_PEER_ID, peer.deviceId)
+        }
+        ContextCompat.startForegroundService(context, intent)
+        onFeedback("已向「${peer.deviceName}」开启手机虚拟摄像头${if (withMic) "与麦克风" else ""}")
+    }
+
+    val vcamPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val peer = activePeer ?: return@rememberLauncherForActivityResult
+        val camOk = grants[Manifest.permission.CAMERA] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val micOk = grants[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (camOk) {
+            startVirtualCamService(peer, useFrontCamera, micOk)
+        } else {
+            onFeedback("需要相机权限才能开启手机虚拟摄像头")
+        }
+    }
 
     Box(
         modifier = Modifier.fillMaxSize().padding(if (isExpandedScreen) 24.dp else 16.dp),
@@ -156,6 +192,40 @@ internal fun ScreenCastSecondaryPage(
                             },
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
                         ) { Text("停止共享本机屏幕") }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (isVirtualCamActive) {
+                            OutlinedButton(
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    context.startService(Intent(context, MediaCastForegroundService::class.java).apply {
+                                        action = MediaCastForegroundService.ACTION_STOP
+                                    })
+                                    onFeedback("已停止手机虚拟摄像头与麦克风")
+                                },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                            ) { Text("停止虚拟摄像头") }
+                        } else {
+                            FilledTonalButton(
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    val camGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                                    val micGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                                    if (camGranted) {
+                                        startVirtualCamService(activePeer, useFrontCamera, micGranted)
+                                    } else {
+                                        vcamPermLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+                                    }
+                                }
+                            ) { Text("作为电脑虚拟摄像头") }
+                        }
+                        FilledTonalButton(
+                            onClick = { useFrontCamera = !useFrontCamera }
+                        ) { Text(if (useFrontCamera) "前置" else "后置") }
                     }
                 }
 
