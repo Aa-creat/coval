@@ -2,7 +2,6 @@ import java.util.Properties
 
 plugins {
     id("com.android.library")
-    id("org.jetbrains.kotlin.android")
 }
 
 fun resolveInstalledNdkVersion(minMajor: Int = 27, minMinor: Int = 2): String? {
@@ -45,7 +44,9 @@ fun resolveInstalledNdkVersion(minMajor: Int = 27, minMinor: Int = 2): String? {
 
 android {
     namespace = "dev.coval.core.media"
-    compileSdk = 35
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
     resolveInstalledNdkVersion(minMajor = 27, minMinor = 2)?.let {
         ndkVersion = it
     }
@@ -60,6 +61,14 @@ android {
                 targets += "coval_rtc"
                 cppFlags += "-std=c++20"
                 arguments += listOf("-DANDROID_STL=c++_shared")
+                providers.gradleProperty("coval.fetchContentBaseDir").orNull?.trim()?.takeIf { it.isNotEmpty() }?.let { baseDir ->
+                    val normalized = baseDir.replace('\\', '/')
+                    arguments += listOf(
+                        "-DFETCHCONTENT_SOURCE_DIR_MBEDTLS=$normalized/mbedtls",
+                        "-DFETCHCONTENT_SOURCE_DIR_OPUS=$normalized/opus",
+                        "-DFETCHCONTENT_SOURCE_DIR_LIBDATACHANNEL=$normalized/libdatachannel",
+                    )
+                }
             }
         }
     }
@@ -74,9 +83,6 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-    }
-    kotlinOptions {
-        jvmTarget = "17"
     }
 }
 

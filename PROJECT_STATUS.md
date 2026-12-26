@@ -19,7 +19,7 @@
 - [docs/architecture.md](docs/architecture.md)：Coval v5.0 完整架构设计与技术选型冻结定稿。
 - `spec/`：线级协议（[spec/protocol.md](spec/protocol.md)）、低延迟 PR-SCTP 媒体分片（[spec/media-sctp.md](spec/media-sctp.md)）、双 RAM-only DO 边缘唤醒与信令（[spec/edge-doorbell.md](spec/edge-doorbell.md)）、正交会话与生命周期状态机（[spec/state-machine.md](spec/state-machine.md)）、Draft 2020-12 JSON Schemas 及跨端黄金测试向量（[spec/test-vectors/golden-vectors.json](spec/test-vectors/golden-vectors.json)）。
 - `apps/windows/`：`C# .NET 10 LTS`（`Coval.Core`、`Coval.Transport.WebRtc`、`Coval.Platform.Windows`、`Coval.Capabilities`、`Coval.App`、`Coval.Core.Tests`）及两个 `/MT` 零 CLR 纯 C++ COM 工程（`Coval.ShellExt`、`Coval.VirtualCamSource`）。
-- `apps/android/`：Kotlin + Jetpack Compose 多模块工程（`:core-transport`、`:core-session`、`:core-media` [CMake NDK `libcoval_rtc.so`]、`:core-capabilities`、`:tier2-agent`、`:app`）及 Gradle 8.11.1 Wrapper。
+- `apps/android/`：Kotlin + Jetpack Compose 多模块工程（`:core-transport`、`:core-session`、`:core-media` [CMake NDK `libcoval_rtc.so`]、`:core-capabilities`、`:tier2-agent`、`:app`）及 Gradle 9.9.4 Wrapper。
 
 ---
 
@@ -83,6 +83,11 @@
 ## 5. 最近会话记录
 
 - **2026-12-25**：
+  - **全仓依赖升级至最新大版本最新小版本 + 全端编译/单测/裁剪冒烟/真机安装验收**：
+    - **Windows (.NET 10 LTS)**：`Microsoft.WindowsAppSDK` `1.6.250205002` → **`2.7.2`**、`Microsoft.Windows.SDK.BuildTools` `10.0.22621.3233` → **`10.0.28000.3231`**、`Microsoft.NET.Test.Sdk` `17.12.0` → **`18.13.0`**、`xunit` `2.9.3` → **`xunit.v3 4.0.4`**、`xunit.runner.visualstudio` `3.0.1` → **`4.0.2`**；根目录新增 [global.json](global.json) 启用 .NET 10 原生 `Microsoft.Testing.Platform` runner；验证 `Coval.Core.Tests` **17/17 通过**、`PublishTrimmed` 自包含发布成功、`Coval.App.exe --ci-smoke-test` 退出码 **`0`**；
+    - **Android (Gradle / Compose / NDK C++)**：Gradle `8.11.1` → **`9.9.4`**、AGP `8.7.3` → **`9.5.3`**（迁移至 AGP 9 内置 Kotlin，移除冗余 `org.jetbrains.kotlin.android` 与旧 `kotlinOptions`）、Kotlin 插件 `2.1.0` → **`2.5.0`**、`compileSdk` `35` → **`37.1`** / `targetSdk` `35` → **`37`**、`compose-bom` `2024.12.01` → **`2026.12.00`**、`core-ktx` `1.15.0` → **`1.20.0`**、`activity-compose` `1.9.3` → **`1.13.1`**、`kotlinx-serialization-json` `1.7.3` → **`1.13.0`**；适配 Android 17（API 37）本地网络保护策略，在 [AndroidManifest.xml](apps/android/app/src/main/AndroidManifest.xml) / [MainActivity.kt](apps/android/app/src/main/kotlin/dev/coval/app/MainActivity.kt) / [PermissionsSubPage.kt](apps/android/app/src/main/kotlin/dev/coval/app/ui/PermissionsSubPage.kt) 补齐 `android.permission.ACCESS_LOCAL_NETWORK` 声明与运行时校验；NDK `libcoval_rtc.so` 同步升级至 **`MbedTLS 4.3.0`**（补齐 [coval_tf_psa_crypto_config.h](apps/android/core-media/src/main/cpp/cmake/coval_tf_psa_crypto_config.h) `MBEDTLS_THREADING_C`/`PTHREAD` 及 `FindMbedTLS.cmake` 对 `tfpsacrypto` 兼容）+ **`libopus 1.6.1`** + **`libdatachannel v0.25.0`**；全模块 `testDebugUnitTest` + `assembleDebug` 全绿，经无线 ADB 覆盖安装并启动至平板 `TB373FU`（`10.165.29.101:5555`）与 Android 17 手机 `PLF110`（`10.165.29.80:5555`），双机控制与 CVDT 通道均实测 `Established`；
+    - **Edge Worker (`infra/coval-edge/`)**：`wrangler` `^4.0.0` → **`^4.177.0`**、`typescript` `^5.8.0` → **`^7.1.2`**、`@cloudflare/workers-types` `^4.20260301.0` → **`^5.20261223.1`**，补充 `@types/node` 与 `allowImportingTsExtensions`；`tsc --noEmit` 0 错误、`npm test` **5/5 通过**；
+    - **红线复核**：全仓业务源码 `<= 450` 行 **0 违规**。
   - **全仓安全审计加固（高/中/低危闭环修复）**：
     - **VFS 根目录防误删/防重命名**：[AndroidLocalVfsHandler.kt](apps/android/app/src/main/kotlin/dev/coval/app/service/AndroidLocalVfsHandler.kt) 与 [SingleSyncRootManager.cs](apps/windows/Coval.Capabilities/SingleSyncRootManager.cs) 在 `delete`/`rename` 分支显式拦截 `"/"`、`/Android` 与 Windows 裸盘符根路径；
     - **WinFsp SDDL 收紧**：[WinFspNative.cs](apps/windows/Coval.Capabilities/WinFspNative.cs) 将 `(A;;FA;;;WD)`（Everyone）替换为当前登录用户精确 SID（回退 `IU`），保留 `(A;;FA;;;AC)` 兼顾 Win11 沙箱应用读写编辑；

@@ -132,12 +132,12 @@ class MainActivity : ComponentActivity() {
                     notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !checkBluetoothPermissions()) {
-                    bluetoothLauncher.launch(
-                        arrayOf(
-                            Manifest.permission.BLUETOOTH_ADVERTISE,
-                            Manifest.permission.BLUETOOTH_CONNECT
-                        )
-                    )
+                    val req = buildList {
+                        add(Manifest.permission.BLUETOOTH_ADVERTISE)
+                        add(Manifest.permission.BLUETOOTH_CONNECT)
+                        if (Build.VERSION.SDK_INT >= 37) add("android.permission.ACCESS_LOCAL_NETWORK")
+                    }.toTypedArray()
+                    bluetoothLauncher.launch(req)
                 }
                 LinkForegroundService.startSafely(this@MainActivity)
                 discoveredPeers = LivePeerRegistry.snapshot()
@@ -358,10 +358,14 @@ class MainActivity : ComponentActivity() {
         Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
-    private fun checkBluetoothPermissions(): Boolean =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+    private fun checkBluetoothPermissions(): Boolean {
+        val btOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
             (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED &&
                 ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED)
+        val lanOk = Build.VERSION.SDK_INT < 37 ||
+            ContextCompat.checkSelfPermission(this, "android.permission.ACCESS_LOCAL_NETWORK") == PackageManager.PERMISSION_GRANTED
+        return btOk && lanOk
+    }
 
     private fun checkBatteryOptimizationIgnored(): Boolean =
         getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(packageName) == true

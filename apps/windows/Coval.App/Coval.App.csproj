@@ -24,8 +24,8 @@
     <Content Include="Assets\drive_tablet.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\drive_laptop.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\drive_pc.ico" CopyToOutputDirectory="PreserveNewest" />
-    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.6.250205002" />
-    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.22621.3233" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.2" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.3231" />
   </ItemGroup>
 
   <ItemGroup>

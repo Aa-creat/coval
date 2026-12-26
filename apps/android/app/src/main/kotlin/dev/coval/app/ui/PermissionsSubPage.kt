@@ -107,8 +107,8 @@ fun PermissionsSubPage(
                 }
             ),
             PermissionStatusItem(
-                title = "附近设备与蓝牙权限",
-                description = "用于近场蓝牙唤醒与熄屏防冻结保活",
+                title = "附近设备与局域网权限",
+                description = "用于局域网设备互联、近场蓝牙唤醒与熄屏防冻结保活",
                 granted = isBluetoothPermissionsGranted(context),
                 actionLabel = "前往设置",
                 onAction = { onOpenAppBackgroundSettings() }
@@ -220,10 +220,14 @@ private fun isNotificationPermissionGranted(context: Context): Boolean =
     Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
-private fun isBluetoothPermissionsGranted(context: Context): Boolean =
-    Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+private fun isBluetoothPermissionsGranted(context: Context): Boolean {
+    val btOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
         (ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED)
+    val lanOk = Build.VERSION.SDK_INT < 37 ||
+        ContextCompat.checkSelfPermission(context, "android.permission.ACCESS_LOCAL_NETWORK") == PackageManager.PERMISSION_GRANTED
+    return btOk && lanOk
+}
 
 private fun isBatteryOptimizationIgnored(context: Context): Boolean =
     context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true
