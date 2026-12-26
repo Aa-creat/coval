@@ -241,9 +241,17 @@ class AndroidPeerServer(
                             for (attempt in 0 until 8) {
                                 val nextRaw = conn.receiveControlJsonOrNull() ?: break
                                 val nextEnv = JSONObject(nextRaw)
-                                if (nextEnv.optString("type") == "sas_reveal") {
-                                    revealEnv = nextEnv
-                                    break
+                                when (nextEnv.optString("type")) {
+                                    "sas_reveal" -> {
+                                        revealEnv = nextEnv
+                                        break
+                                    }
+                                    "ping" -> {
+                                        val pingId = nextEnv.optString("id").takeIf { it.isNotBlank() }
+                                        conn.sendControlJson(
+                                            envelope("pong", JSONObject().put("origin", "android"), replyTo = pingId)
+                                        )
+                                    }
                                 }
                             }
                             if (revealEnv == null) break

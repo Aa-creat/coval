@@ -96,6 +96,10 @@ public sealed class MediaFrameReassembler
         }
 
         MediaFragmentHeader hdr = MediaFragmentHeader.ReadFrom(packet);
+        if (hdr.FragTotal == 0 || hdr.FragIdx >= hdr.FragTotal)
+        {
+            return new ReassembleResult(null, false);
+        }
         ReadOnlySpan<byte> payload = packet[MediaFragmentHeader.SizeBytes..];
 
         if (!_hasEpoch)

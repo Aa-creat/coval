@@ -21,6 +21,9 @@ import dev.coval.core.media.MediaFragmenter
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 import kotlin.math.roundToInt
 
 class AndroidScreenCastEngine(
@@ -38,7 +41,7 @@ class AndroidScreenCastEngine(
     private val running = AtomicBoolean(false)
     private val streamEpoch = AtomicInteger(1)
     private val frameSeq = AtomicLong(1)
-    private val lock = Any()
+    private val codecRwLock = ReentrantReadWriteLock()
 
     @Volatile private var rawWidth: Int = alignEven(initialWidth)
     @Volatile private var rawHeight: Int = alignEven(initialHeight)
@@ -64,7 +67,7 @@ class AndroidScreenCastEngine(
         callbackThread = cbThread
         projection.registerCallback(projectionCallback, Handler(cbThread.looper))
 
-        synchronized(lock) {
+        codecRwLock.write {
             val (enc, surf) = createAndStartEncoder(width, height, abr.currentBitrateBps)
             codec = enc
             inputSurface = surf
@@ -85,12 +88,12 @@ class AndroidScreenCastEngine(
     /**
      * Rotation-safe resize: keeps the existing MediaProjection token alive without re-prompting the user.
      */
-    fun resize(newWidth: Int, newHeight: Int) {
+    fun resize(newWidth: Int, newHeight: Int): Boolean {
         rawWidth = alignEven(newWidth)
         rawHeight = alignEven(newHeight)
         val (w, h) = computeScaledSize(rawWidth, rawHeight, maxLongEdge)
-        if (!running.get() || (w == width && h == height)) return
-        synchronized(lock) {
+        if (!running.get() || (w == width && h == height)) return false
+        codecRwLock.write {
             width = w
             height = h
             streamEpoch.incrementAndGet()
@@ -105,19 +108,22 @@ class AndroidScreenCastEngine(
             runCatching { oldCodec?.release() }
             runCatching { oldSurf?.release() }
         }
+        return true
     }
 
     fun setMaxLongEdge(edge: Int) {
         maxLongEdge = edge.coerceAtLeast(0)
         val recBps = (recommendedBitrateMbps(rawWidth, rawHeight, maxLongEdge, mimeType) * 1_000_000f).toInt()
         currentBitrateBps = recBps.coerceIn(MediaAbrController.MIN_BITRATE_BPS, 50_000_000)
-        resize(rawWidth, rawHeight)
+        if (!resize(rawWidth, rawHeight)) {
+            applyBitrate(currentBitrateBps)
+        }
     }
 
     fun applyBitrate(bitrateBps: Int) {
         val clamped = bitrateBps.coerceIn(MediaAbrController.MIN_BITRATE_BPS, 50_000_000)
         currentBitrateBps = clamped
-        synchronized(lock) {
+        codecRwLock.read {
             val enc = codec ?: return
             val params = Bundle().apply {
                 putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, clamped)
@@ -129,7 +135,7 @@ class AndroidScreenCastEngine(
 
     fun requestSyncFrame() {
         streamEpoch.incrementAndGet()
-        synchronized(lock) {
+        codecRwLock.read {
             val enc = codec ?: return
             val params = Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }
             runCatching { enc.setParameters(params) }
@@ -138,7 +144,7 @@ class AndroidScreenCastEngine(
 
     fun stop() {
         if (!running.compareAndSet(true, false)) return
-        synchronized(lock) {
+        codecRwLock.write {
             runCatching { virtualDisplay?.release() }
             virtualDisplay = null
             runCatching { codec?.stop() }
@@ -178,36 +184,47 @@ class AndroidScreenCastEngine(
         drainThread = Thread({
             val info = MediaCodec.BufferInfo()
             while (running.get()) {
-                val enc = synchronized(lock) { codec } ?: break
-                val idx = runCatching { enc.dequeueOutputBuffer(info, 15_000L) }.getOrDefault(-1)
-                if (idx < 0) continue
-                try {
-                    if (info.size > 0) {
-                        val isCsd = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
-                        val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
-                        val dropP = !isCsd && !isKey && abr.shouldDropPFrame(getBufferedBytes())
-                        if (!dropP) {
-                            val buf = enc.getOutputBuffer(idx)
-                            if (buf != null) {
-                                buf.position(info.offset)
-                                buf.limit(info.offset + info.size)
-                                val bytes = ByteArray(info.size)
-                                buf.get(bytes)
-                                val codecFlag = codecFlagForMime(mimeType)
-                                val flags = (if (isKey) MediaFragmentFlags.KEYFRAME_IDR else 0) or
-                                    (if (isCsd) MediaFragmentFlags.CODEC_CSD else 0) or
-                                    codecFlag
-                                val captureUs = SystemClock.elapsedRealtimeNanos() / 1000L
-                                onEncodedAccessUnit?.invoke(flags, width, height, captureUs, bytes)
-                                val epoch = streamEpoch.get() and 0xFF
-                                val fid = frameSeq.getAndIncrement()
-                                val frags = MediaFragmenter.fragment(epoch, fid, flags, captureUs, bytes)
-                                frags.forEach(onFragmentReady)
+                var emitAu: Triple<Int, ByteArray, Long>? = null
+                var emitW = 0
+                var emitH = 0
+                val keepGoing = codecRwLock.read {
+                    val enc = codec ?: return@read false
+                    val idx = runCatching { enc.dequeueOutputBuffer(info, 5_000L) }.getOrDefault(-1)
+                    if (idx < 0) return@read true
+                    try {
+                        if (info.size > 0) {
+                            val isCsd = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                            val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                            val dropP = !isCsd && !isKey && abr.shouldDropPFrame(getBufferedBytes())
+                            if (!dropP) {
+                                val buf = enc.getOutputBuffer(idx)
+                                if (buf != null) {
+                                    buf.position(info.offset)
+                                    buf.limit(info.offset + info.size)
+                                    val bytes = ByteArray(info.size)
+                                    buf.get(bytes)
+                                    val codecFlag = codecFlagForMime(mimeType)
+                                    val flags = (if (isKey) MediaFragmentFlags.KEYFRAME_IDR else 0) or
+                                        (if (isCsd) MediaFragmentFlags.CODEC_CSD else 0) or
+                                        codecFlag
+                                    emitAu = Triple(flags, bytes, SystemClock.elapsedRealtimeNanos() / 1000L)
+                                    emitW = width
+                                    emitH = height
+                                }
                             }
                         }
+                    } finally {
+                        runCatching { enc.releaseOutputBuffer(idx, false) }
                     }
-                } finally {
-                    runCatching { enc.releaseOutputBuffer(idx, false) }
+                    true
+                }
+                if (!keepGoing) break
+                emitAu?.let { (flags, bytes, captureUs) ->
+                    onEncodedAccessUnit?.invoke(flags, emitW, emitH, captureUs, bytes)
+                    val epoch = streamEpoch.get() and 0xFF
+                    val fid = frameSeq.getAndIncrement()
+                    val frags = MediaFragmenter.fragment(epoch, fid, flags, captureUs, bytes)
+                    frags.forEach(onFragmentReady)
                 }
             }
         }, "CovalEncDrain").apply { isDaemon = true; start() }
