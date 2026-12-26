@@ -1,3 +1,5 @@
+#include "DxgiCapture.h"
+#include "GdiFallback.h"
 #include <windows.h>
 #include <mfapi.h>
 #include <mfidl.h>
@@ -16,6 +18,13 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 
+// Ensures COM initialization and teardown always pair on the exact same OS thread.
+struct ScopedComInit {
+    bool init = false;
+    ScopedComInit() { init = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)); }
+    ~ScopedComInit() { if (init) CoUninitialize(); }
+};
+
 struct ScreenEncoderCtx {
     std::mutex mtx;
     int srcW = 0;
@@ -28,13 +37,11 @@ struct ScreenEncoderCtx {
     bool isAv1 = false;
     int64_t frameIndex = 0;
     bool mfStarted = false;
-    bool comInit = false;
 
-    HDC screenDc = nullptr;
-    HDC memDc = nullptr;
-    HBITMAP bitmap = nullptr;
-    HGDIOBJ oldObj = nullptr;
-    std::vector<uint8_t> bgra;
+    DxgiDesktopCapture dxgi;
+    GdiDesktopFallback gdi;
+    bool useDxgi = false;
+    bool mftUsesD3d = false;
     std::vector<uint8_t> nv12;
 
     ComPtr<IMFTransform> encoder;
@@ -57,8 +64,8 @@ static bool HasAnnexBKeyOrCsd(const uint8_t* data, size_t len, bool isHevc, bool
             if (nalStart > 0 && nalStart < len) {
                 if (isHevc) {
                     uint8_t nalType = (data[nalStart] >> 1) & 0x3F;
-                    if (nalType >= 19 && nalType <= 21) isKey = true; // IDR / CRA
-                    if (nalType >= 32 && nalType <= 34) isCsd = true; // VPS/SPS/PPS
+                    if (nalType >= 19 && nalType <= 21) isKey = true;
+                    if (nalType >= 32 && nalType <= 34) isCsd = true;
                 } else {
                     uint8_t nalType = data[nalStart] & 0x1F;
                     if (nalType == 5) isKey = true;
@@ -70,42 +77,6 @@ static bool HasAnnexBKeyOrCsd(const uint8_t* data, size_t len, bool isHevc, bool
     }
     if (outIsCsd) *outIsCsd = isCsd && !isKey;
     return isKey || isCsd;
-}
-
-static void BgraToNv12Scaled(
-    const uint8_t* bgra, int srcW, int srcH,
-    uint8_t* nv12, int dstW, int dstH)
-{
-    uint8_t* yPlane = nv12;
-    uint8_t* uvPlane = nv12 + static_cast<size_t>(dstW) * dstH;
-    const uint32_t stepX = (static_cast<uint32_t>(srcW) << 16) / static_cast<uint32_t>(dstW);
-    const uint32_t stepY = (static_cast<uint32_t>(srcH) << 16) / static_cast<uint32_t>(dstH);
-    std::vector<int> sxLut(dstW);
-    uint32_t fx = 0;
-    for (int x = 0; x < dstW; ++x, fx += stepX) sxLut[x] = static_cast<int>(fx >> 16) * 4;
-
-    uint32_t fy = 0;
-    for (int y = 0; y < dstH; ++y, fy += stepY) {
-        const uint8_t* srcRow = bgra + static_cast<size_t>(fy >> 16) * srcW * 4;
-        uint8_t* yRow = yPlane + static_cast<size_t>(y) * dstW;
-        if ((y & 1) == 0) {
-            uint8_t* uvRow = uvPlane + static_cast<size_t>(y >> 1) * dstW;
-            for (int x = 0; x < dstW; x += 2) {
-                const uint8_t* p0 = srcRow + sxLut[x];
-                int b0 = p0[0], g0 = p0[1], r0 = p0[2];
-                yRow[x] = static_cast<uint8_t>(((66 * r0 + 129 * g0 + 25 * b0 + 128) >> 8) + 16);
-                uvRow[x] = static_cast<uint8_t>(((-38 * r0 - 74 * g0 + 112 * b0 + 128) >> 8) + 128);
-                uvRow[x + 1] = static_cast<uint8_t>(((112 * r0 - 94 * g0 - 18 * b0 + 128) >> 8) + 128);
-                const uint8_t* p1 = srcRow + sxLut[x + 1];
-                yRow[x + 1] = static_cast<uint8_t>(((66 * p1[2] + 129 * p1[1] + 25 * p1[0] + 128) >> 8) + 16);
-            }
-        } else {
-            for (int x = 0; x < dstW; ++x) {
-                const uint8_t* px = srcRow + sxLut[x];
-                yRow[x] = static_cast<uint8_t>(((66 * px[2] + 129 * px[1] + 25 * px[0] + 128) >> 8) + 16);
-            }
-        }
-    }
 }
 
 static bool TryConfigureMft(
@@ -173,12 +144,27 @@ static bool TryCreateHardwareMft(ScreenEncoderCtx* ctx, const GUID& subtype) {
                 if (SUCCEEDED(cand->GetAttributes(&attrs)) && attrs) {
                     attrs->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE);
                 }
-                if (TryConfigureMft(cand, api, subtype, ctx->outW, ctx->outH, ctx->fps, ctx->bitrateBps)) {
+                bool usesD3d = false;
+                if (ctx->useDxgi && ctx->dxgi.DeviceManager()) {
+                    usesD3d = SUCCEEDED(cand->ProcessMessage(
+                        MFT_MESSAGE_SET_D3D_MANAGER,
+                        reinterpret_cast<ULONG_PTR>(ctx->dxgi.DeviceManager())));
+                }
+                bool cfgOk = TryConfigureMft(cand, api, subtype, ctx->outW, ctx->outH, ctx->fps, ctx->bitrateBps);
+                if (!cfgOk && usesD3d) {
+                    // Retry without D3D manager if the vendor MFT rejects D3D11 NV12 negotiation.
+                    cand->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
+                    usesD3d = false;
+                    api.Reset();
+                    cfgOk = TryConfigureMft(cand, api, subtype, ctx->outW, ctx->outH, ctx->fps, ctx->bitrateBps);
+                }
+                ok = cfgOk;
+                if (ok) {
                     ctx->encoder = cand;
                     ctx->codecApi = api;
                     ctx->isAv1 = (subtype == MFVideoFormat_AV1);
                     ctx->isHevc = (subtype == MFVideoFormat_HEVC);
-                    ok = true;
+                    ctx->mftUsesD3d = usesD3d;
                 }
             }
         }
@@ -195,6 +181,7 @@ static bool InitEncoderLocked(ScreenEncoderCtx* ctx, int maxLongEdge, int bitrat
     }
     ctx->codecApi.Reset();
     ctx->encoder.Reset();
+    ctx->mftUsesD3d = false;
 
     int targetW = ctx->srcW;
     int targetH = ctx->srcH;
@@ -209,7 +196,10 @@ static bool InitEncoderLocked(ScreenEncoderCtx* ctx, int maxLongEdge, int bitrat
     ctx->bitrateBps = std::clamp(bitrateBps, 1500000, 50000000);
     ctx->nv12.resize(static_cast<size_t>(ctx->outW) * ctx->outH * 3 / 2);
 
-    // Default to GPU Hardware AV1 MFT -> Hardware HEVC MFT -> Hardware H.264 MFT -> Inbox CMSH264EncoderMFT
+    if (ctx->useDxgi && !ctx->dxgi.ConfigureOutput(ctx->outW, ctx->outH)) {
+        ctx->useDxgi = false;
+    }
+
     if (TryCreateHardwareMft(ctx, MFVideoFormat_AV1)) return true;
     if (TryCreateHardwareMft(ctx, MFVideoFormat_HEVC)) return true;
     if (TryCreateHardwareMft(ctx, MFVideoFormat_H264)) return true;
@@ -220,10 +210,44 @@ static bool InitEncoderLocked(ScreenEncoderCtx* ctx, int maxLongEdge, int bitrat
         TryConfigureMft(sw, api, MFVideoFormat_H264, ctx->outW, ctx->outH, ctx->fps, ctx->bitrateBps)) {
         ctx->encoder = sw;
         ctx->codecApi = api;
+        ctx->isAv1 = false;
         ctx->isHevc = false;
+        ctx->mftUsesD3d = false;
         return true;
     }
     return false;
+}
+
+static bool CreateCpuNv12Sample(const std::vector<uint8_t>& nv12, int64_t sampleTime, int64_t dur, ComPtr<IMFSample>& outSample) {
+    ComPtr<IMFMediaBuffer> buf;
+    DWORD nv12Bytes = static_cast<DWORD>(nv12.size());
+    if (FAILED(MFCreateSample(&outSample)) || FAILED(MFCreateMemoryBuffer(nv12Bytes, &buf))) return false;
+    BYTE* dst = nullptr;
+    if (FAILED(buf->Lock(&dst, nullptr, nullptr)) || !dst) return false;
+    std::memcpy(dst, nv12.data(), nv12Bytes);
+    buf->Unlock();
+    buf->SetCurrentLength(nv12Bytes);
+    outSample->AddBuffer(buf.Get());
+    outSample->SetSampleTime(sampleTime);
+    outSample->SetSampleDuration(dur);
+    return true;
+}
+
+static bool CreateDxgiSurfaceSample(ID3D11Texture2D* tex, int64_t sampleTime, int64_t dur, ComPtr<IMFSample>& outSample) {
+    ComPtr<IMFMediaBuffer> buf;
+    if (FAILED(MFCreateSample(&outSample)) ||
+        FAILED(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), tex, 0, FALSE, &buf))) {
+        return false;
+    }
+    ComPtr<IMF2DBuffer> buf2d;
+    DWORD len = 0;
+    if (SUCCEEDED(buf.As(&buf2d)) && SUCCEEDED(buf2d->GetContiguousLength(&len))) {
+        buf->SetCurrentLength(len);
+    }
+    outSample->AddBuffer(buf.Get());
+    outSample->SetSampleTime(sampleTime);
+    outSample->SetSampleDuration(dur);
+    return true;
 }
 
 static void DestroyContext(ScreenEncoderCtx* ctx) {
@@ -234,14 +258,9 @@ static void DestroyContext(ScreenEncoderCtx* ctx) {
     }
     ctx->codecApi.Reset();
     ctx->encoder.Reset();
-    if (ctx->memDc) {
-        if (ctx->oldObj) SelectObject(ctx->memDc, ctx->oldObj);
-        DeleteDC(ctx->memDc);
-    }
-    if (ctx->bitmap) DeleteObject(ctx->bitmap);
-    if (ctx->screenDc) ReleaseDC(nullptr, ctx->screenDc);
+    ctx->dxgi.Reset();
+    ctx->gdi.Reset();
     if (ctx->mfStarted) MFShutdown();
-    if (ctx->comInit) CoUninitialize();
     delete ctx;
 }
 
@@ -252,29 +271,29 @@ extern "C" {
 __declspec(dllexport) void* __cdecl coval_enc_create(
     int maxLongEdge, int fps, int bitrateBps, int* outWidth, int* outHeight, int* outCodecFlag)
 {
+    ScopedComInit com;
     auto* ctx = new ScreenEncoderCtx();
-    HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    ctx->comInit = SUCCEEDED(hr);
     if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET))) { DestroyContext(ctx); return nullptr; }
     ctx->mfStarted = true;
 
-    ctx->screenDc = GetDC(nullptr);
-    if (!ctx->screenDc) { DestroyContext(ctx); return nullptr; }
-    int physW = GetDeviceCaps(ctx->screenDc, DESKTOPHORZRES);
-    int physH = GetDeviceCaps(ctx->screenDc, DESKTOPVERTRES);
-    if (physW <= 0 || physH <= 0) {
-        physW = GetSystemMetrics(SM_CXSCREEN);
-        physH = GetSystemMetrics(SM_CYSCREEN);
+    int srcW = 0, srcH = 0;
+    if (ctx->dxgi.Init(&srcW, &srcH)) {
+        ctx->useDxgi = true;
+    } else {
+        HDC dc = GetDC(nullptr);
+        if (dc) {
+            srcW = GetDeviceCaps(dc, DESKTOPHORZRES);
+            srcH = GetDeviceCaps(dc, DESKTOPVERTRES);
+            ReleaseDC(nullptr, dc);
+        }
+        if (srcW <= 0 || srcH <= 0) {
+            srcW = GetSystemMetrics(SM_CXSCREEN);
+            srcH = GetSystemMetrics(SM_CYSCREEN);
+        }
     }
-    ctx->srcW = std::max(320, physW);
-    ctx->srcH = std::max(320, physH);
+    ctx->srcW = std::max(320, srcW);
+    ctx->srcH = std::max(320, srcH);
     ctx->fps = std::clamp(fps, 15, 60);
-
-    ctx->memDc = CreateCompatibleDC(ctx->screenDc);
-    ctx->bitmap = CreateCompatibleBitmap(ctx->screenDc, ctx->srcW, ctx->srcH);
-    if (!ctx->memDc || !ctx->bitmap) { DestroyContext(ctx); return nullptr; }
-    ctx->oldObj = SelectObject(ctx->memDc, ctx->bitmap);
-    ctx->bgra.resize(static_cast<size_t>(ctx->srcW) * ctx->srcH * 4);
 
     if (!InitEncoderLocked(ctx, maxLongEdge, bitrateBps)) { DestroyContext(ctx); return nullptr; }
     if (outWidth) *outWidth = ctx->outW;
@@ -286,6 +305,7 @@ __declspec(dllexport) void* __cdecl coval_enc_create(
 __declspec(dllexport) int __cdecl coval_enc_reconfigure(
     void* handle, int maxLongEdge, int bitrateBps, int* outWidth, int* outHeight, int* outCodecFlag)
 {
+    ScopedComInit com;
     auto* ctx = static_cast<ScreenEncoderCtx*>(handle);
     if (!ctx) return 0;
     std::lock_guard<std::mutex> lock(ctx->mtx);
@@ -300,40 +320,41 @@ __declspec(dllexport) int __cdecl coval_enc_reconfigure(
 __declspec(dllexport) int __cdecl coval_enc_capture_frame(
     void* handle, uint8_t* outBuf, int outBufCap, int* outFlags, int* outWidth, int* outHeight)
 {
+    ScopedComInit com;
     auto* ctx = static_cast<ScreenEncoderCtx*>(handle);
     if (!ctx || !outBuf || outBufCap <= 0) return -1;
     std::lock_guard<std::mutex> lock(ctx->mtx);
     if (!ctx->encoder) return -1;
 
-    if (!BitBlt(ctx->memDc, 0, 0, ctx->srcW, ctx->srcH, ctx->screenDc, 0, 0, SRCCOPY | CAPTUREBLT)) return 0;
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = ctx->srcW;
-    bmi.bmiHeader.biHeight = -ctx->srcH;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    if (GetDIBits(ctx->memDc, ctx->bitmap, 0, ctx->srcH, ctx->bgra.data(), &bmi, DIB_RGB_COLORS) == 0) return 0;
-
-    BgraToNv12Scaled(ctx->bgra.data(), ctx->srcW, ctx->srcH, ctx->nv12.data(), ctx->outW, ctx->outH);
-
-    ComPtr<IMFSample> inSample;
-    ComPtr<IMFMediaBuffer> inBuf;
-    DWORD nv12Bytes = static_cast<DWORD>(ctx->nv12.size());
-    if (FAILED(MFCreateSample(&inSample)) || FAILED(MFCreateMemoryBuffer(nv12Bytes, &inBuf))) return -1;
-    BYTE* dst = nullptr;
-    if (SUCCEEDED(inBuf->Lock(&dst, nullptr, nullptr))) {
-        std::memcpy(dst, ctx->nv12.data(), nv12Bytes);
-        inBuf->Unlock();
-        inBuf->SetCurrentLength(nv12Bytes);
-    }
-    inSample->AddBuffer(inBuf.Get());
     int64_t dur = 10000000LL / ctx->fps;
-    inSample->SetSampleTime(ctx->frameIndex * dur);
-    inSample->SetSampleDuration(dur);
-    ctx->frameIndex++;
+    int64_t sampleTime = ctx->frameIndex * dur;
+    ComPtr<ID3D11Texture2D> nv12Tex;
+    ComPtr<IMFSample> inSample;
+    bool dxgiOk = ctx->useDxgi && ctx->dxgi.CaptureToNv12(nv12Tex) && nv12Tex;
 
-    ctx->encoder->ProcessInput(0, inSample.Get(), 0);
+    if (dxgiOk && ctx->mftUsesD3d) {
+        if (!CreateDxgiSurfaceSample(nv12Tex.Get(), sampleTime, dur, inSample)) return 0;
+    } else if (dxgiOk) {
+        if (!ctx->dxgi.CopyNv12ToCpu(nv12Tex.Get(), ctx->nv12)) return 0;
+        if (!CreateCpuNv12Sample(ctx->nv12, sampleTime, dur, inSample)) return -1;
+    } else {
+        if (!ctx->gdi.CaptureToNv12(ctx->srcW, ctx->srcH, ctx->outW, ctx->outH, ctx->nv12)) return 0;
+        if (!CreateCpuNv12Sample(ctx->nv12, sampleTime, dur, inSample)) return -1;
+    }
+
+    HRESULT inHr = ctx->encoder->ProcessInput(0, inSample.Get(), 0);
+    if (FAILED(inHr) && inHr != MF_E_NOTACCEPTING) {
+        // Fallback to CPU staging NV12 if a vendor MFT rejects DXGI surface input at runtime.
+        if (dxgiOk && ctx->mftUsesD3d && ctx->dxgi.CopyNv12ToCpu(nv12Tex.Get(), ctx->nv12)) {
+            ctx->mftUsesD3d = false;
+            ComPtr<IMFSample> cpuSample;
+            if (CreateCpuNv12Sample(ctx->nv12, sampleTime, dur, cpuSample)) {
+                inHr = ctx->encoder->ProcessInput(0, cpuSample.Get(), 0);
+            }
+        }
+        if (FAILED(inHr) && inHr != MF_E_NOTACCEPTING) return 0;
+    }
+    if (SUCCEEDED(inHr)) ctx->frameIndex++;
 
     MFT_OUTPUT_STREAM_INFO osi{};
     ctx->encoder->GetOutputStreamInfo(0, &osi);
@@ -349,6 +370,8 @@ __declspec(dllexport) int __cdecl coval_enc_capture_frame(
 
     DWORD status = 0;
     HRESULT hr = ctx->encoder->ProcessOutput(0, 1, &odb, &status);
+    ComPtr<IMFSample> ownedOutSample;
+    if (!outSample && odb.pSample) ownedOutSample.Attach(odb.pSample);
     if (odb.pEvents) odb.pEvents->Release();
     if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT || FAILED(hr) || !odb.pSample) return 0;
 
@@ -357,7 +380,6 @@ __declspec(dllexport) int __cdecl coval_enc_capture_frame(
 
     ComPtr<IMFMediaBuffer> contiguous;
     hr = odb.pSample->ConvertToContiguousBuffer(&contiguous);
-    if (!outSample && odb.pSample) odb.pSample->Release();
     if (FAILED(hr) || !contiguous) return 0;
 
     BYTE* encPtr = nullptr;
@@ -379,6 +401,7 @@ __declspec(dllexport) int __cdecl coval_enc_capture_frame(
 }
 
 __declspec(dllexport) void __cdecl coval_enc_set_bitrate(void* handle, int bitrateBps) {
+    ScopedComInit com;
     auto* ctx = static_cast<ScreenEncoderCtx*>(handle);
     if (!ctx) return;
     std::lock_guard<std::mutex> lock(ctx->mtx);
@@ -392,6 +415,7 @@ __declspec(dllexport) void __cdecl coval_enc_set_bitrate(void* handle, int bitra
 }
 
 __declspec(dllexport) void __cdecl coval_enc_destroy(void* handle) {
+    ScopedComInit com;
     DestroyContext(static_cast<ScreenEncoderCtx*>(handle));
 }
 
