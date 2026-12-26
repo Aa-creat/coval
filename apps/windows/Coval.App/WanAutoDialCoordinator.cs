@@ -39,6 +39,7 @@ internal static class WanAutoDialCoordinator
     }
 
     private static readonly ConcurrentDictionary<string, long> LastFallbackMs = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> PeerDialLocks = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<string, ActiveWanRelay> ActiveRelays = new(StringComparer.Ordinal);
     private static readonly string DiagPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Coval", "ble-diag.log");
@@ -85,6 +86,11 @@ internal static class WanAutoDialCoordinator
         if (ActiveRelays.TryRemove(peerId, out ActiveWanRelay? old)) old.Dispose();
     }
 
+    public static void CloseAllWanSessions()
+    {
+        foreach (string peerId in ActiveRelays.Keys.ToList()) CloseWanSession(peerId);
+    }
+
     public static byte[] DerivePairKey32(string localDeviceId, string remoteDeviceId)
     {
         string a = string.CompareOrdinal(localDeviceId, remoteDeviceId) <= 0 ? localDeviceId : remoteDeviceId;
@@ -103,6 +109,7 @@ internal static class WanAutoDialCoordinator
 
     public static async Task<bool> TryConnectFallbackAsync(
         WindowsBleDoorbellClient bleClient,
+        Phase2SynergyHub synergyHub,
         string localDeviceId,
         string peerId,
         string peerDisplayName,
@@ -114,25 +121,31 @@ internal static class WanAutoDialCoordinator
         CancellationToken ct)
     {
         _ = dialAsync;
-        long now = Environment.TickCount64;
-        if (LastFallbackMs.TryGetValue(peerId, out long prev) && now - prev < 5_000)
+        if (IsWanPeerConnected(peerId)) return true;
+        SemaphoreSlim peerLock = PeerDialLocks.GetOrAdd(peerId, _ => new SemaphoreSlim(1, 1));
+        if (!await peerLock.WaitAsync(0, ct).ConfigureAwait(false)) return isConnected(peerId);
+        try
         {
-            return isConnected(peerId);
-        }
-        LastFallbackMs[peerId] = now;
+            if (IsWanPeerConnected(peerId) || isConnected(peerId)) return true;
+            long now = Environment.TickCount64;
+            if (LastFallbackMs.TryGetValue(peerId, out long prev) && now - prev < 5_000) return isConnected(peerId);
+            LastFallbackMs[peerId] = now;
 
-        EdgeRelaySettings cfg = EdgeSettingsStore.Load();
-        if (string.IsNullOrWhiteSpace(cfg.BaseUrl) || !Uri.TryCreate(cfg.BaseUrl, UriKind.Absolute, out Uri? baseUri))
-        {
-            LogWan($"Skipped {peerDisplayName}: Edge relay not configured");
-            return false;
-        }
+            EdgeRelaySettings cfg = EdgeSettingsStore.Load();
+            if (string.IsNullOrWhiteSpace(cfg.BaseUrl) || !Uri.TryCreate(cfg.BaseUrl, UriKind.Absolute, out Uri? baseUri))
+            {
+                LogWan($"Skipped {peerDisplayName}: Edge relay not configured");
+                return false;
+            }
 
-        // Strict rule: NEVER switch or disconnect the PC's Wi-Fi adapter.
-        return await ConnectWssRelayAsync(localDeviceId, peerId, peerDisplayName, baseUri, cfg.IssueToken, bleClient, onWanConnected, onWanDisconnected, onStatus, ct).ConfigureAwait(false);
+            // Strict rule: NEVER switch or disconnect the PC's Wi-Fi adapter.
+            return await ConnectWssRelayAsync(synergyHub, localDeviceId, peerId, peerDisplayName, baseUri, cfg.IssueToken, bleClient, onWanConnected, onWanDisconnected, onStatus, ct).ConfigureAwait(false);
+        }
+        finally { peerLock.Release(); }
     }
 
     private static async Task<bool> ConnectWssRelayAsync(
+        Phase2SynergyHub synergyHub,
         string localDeviceId,
         string peerId,
         string peerDisplayName,
@@ -177,26 +190,35 @@ internal static class WanAutoDialCoordinator
             ActiveRelays[peerId] = relay;
             var peerReadyTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            // Wake peer over BLE too if in range so it joins the relay immediately
             _ = bleClient.SendWakePulseAsync(peerId);
 
-            // Start background receive + active encrypted heartbeat loop
-            _ = Task.Run(() => RunRelayReceiveLoopAsync(peerId, peerDisplayName, relay, peerReadyTcs, onWanConnected, onWanDisconnected, onStatus), CancellationToken.None);
+            _ = Task.Run(() => RunRelayReceiveLoopAsync(synergyHub, peerId, peerDisplayName, relay, peerReadyTcs, onWanConnected, onWanDisconnected, onStatus), CancellationToken.None);
             _ = Task.Run(() => RunRelayHeartbeatLoopAsync(peerId, relay), CancellationToken.None);
 
-            // Send encrypted ping probes up to 8 times (every 1.5s) waiting for peer pong
             for (int i = 0; i < 8 && !relayCts.IsCancellationRequested; i++)
             {
+                if (peerReadyTcs.Task.IsCompleted)
+                {
+                    if (peerReadyTcs.Task.Result) return true;
+                    LogWan($"WSS relay closed early during probe peer={peerId[..8]} attempt={i + 1}");
+                    break;
+                }
                 await SendEncryptedPingAsync(relay, relayCts.Token).ConfigureAwait(false);
                 Task completed = await Task.WhenAny(peerReadyTcs.Task, Task.Delay(1_500, relayCts.Token)).ConfigureAwait(false);
-                if (completed == peerReadyTcs.Task && peerReadyTcs.Task.Result)
+                if (completed == peerReadyTcs.Task)
                 {
-                    LogWan($"WSS E2EE peer CONFIRMED ONLINE peer={peerId[..8]} attempt={i + 1}");
-                    return true;
+                    if (peerReadyTcs.Task.Result)
+                    {
+                        LogWan($"WSS E2EE peer CONFIRMED ONLINE peer={peerId[..8]} attempt={i + 1}");
+                        return true;
+                    }
+                    LogWan($"WSS relay terminated during probe peer={peerId[..8]} attempt={i + 1}");
+                    break;
                 }
             }
 
-            LogWan($"WSS relay connected to edge, but peer={peerId[..8]} did not reply within 12s");
+            if (!peerReadyTcs.Task.IsCompleted)
+                LogWan($"WSS relay connected to edge, but peer={peerId[..8]} did not reply within 12s");
             CloseWanSession(peerId);
             return false;
         }
@@ -214,6 +236,7 @@ internal static class WanAutoDialCoordinator
     }
 
     private static async Task RunRelayReceiveLoopAsync(
+        Phase2SynergyHub synergyHub,
         string peerId,
         string peerDisplayName,
         ActiveWanRelay relay,
@@ -223,6 +246,9 @@ internal static class WanAutoDialCoordinator
         Action<string> onStatus)
     {
         byte[] buf = new byte[64 * 1024];
+        Func<ControlEnvelope, CancellationToken, Task> wanSender = (env, token) =>
+            SendEncryptedPlaintextAsync(relay, JsonSerializer.Serialize(env, CovalJsonContext.Default.ControlEnvelope), token);
+        bool senderRegistered = false;
         try
         {
             while (!relay.Cts.IsCancellationRequested && relay.Socket.State == WebSocketState.Open)
@@ -232,7 +258,11 @@ internal static class WanAutoDialCoordinator
                 do
                 {
                     res = await relay.Socket.ReceiveAsync(buf, relay.Cts.Token).ConfigureAwait(false);
-                    if (res.MessageType == WebSocketMessageType.Close) return;
+                    if (res.MessageType == WebSocketMessageType.Close)
+                    {
+                        LogWan($"WSS relay received Close peer={peerId[..8]} status={res.CloseStatus} desc={res.CloseStatusDescription}");
+                        return;
+                    }
                     if (res.Count > 0) ms.Write(buf, 0, res.Count);
                 } while (!res.EndOfMessage);
 
@@ -246,6 +276,8 @@ internal static class WanAutoDialCoordinator
                 if (!relay.PeerConfirmedOnline)
                 {
                     relay.PeerConfirmedOnline = true;
+                    senderRegistered = true;
+                    synergyHub.RegisterWanSender(peerId, wanSender);
                     peerReadyTcs.TrySetResult(true);
                     onWanConnected(peerId, peerDisplayName);
                     onStatus($"已跨网连接「{peerDisplayName}」");
@@ -257,12 +289,21 @@ internal static class WanAutoDialCoordinator
                     string pongJson = JsonSerializer.Serialize(new ControlEnvelope(5, $"wan-pong-{nowMs}", env.Id, nowMs, "pong", pongDoc.RootElement.Clone()), CovalJsonContext.Default.ControlEnvelope);
                     await SendEncryptedPlaintextAsync(relay, pongJson, relay.Cts.Token).ConfigureAwait(false);
                 }
+                else if (env.Type != "pong")
+                {
+                    await synergyHub.HandleIncomingControlAsync(peerId, peerDisplayName, wanSender, env, relay.Cts.Token).ConfigureAwait(false);
+                }
             }
         }
-        catch { }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            LogWan($"WSS receive loop exception peer={peerId[..8]}: {ex.GetType().Name}: {ex.InnerException?.Message ?? ex.Message}");
+        }
         finally
         {
             peerReadyTcs.TrySetResult(false);
+            if (senderRegistered) synergyHub.UnregisterWanSender(peerId, wanSender);
             if (ActiveRelays.TryGetValue(peerId, out ActiveWanRelay? cur) && ReferenceEquals(cur, relay))
             {
                 ActiveRelays.TryRemove(peerId, out _);

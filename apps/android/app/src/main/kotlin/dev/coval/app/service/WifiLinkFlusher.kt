@@ -51,10 +51,9 @@ object WifiLinkFlusher {
     private fun flush(reason: String, blackBox: BlackBoxLogger, onFlushed: (String) -> Unit) {
         UsbHandshakeRunner.closeAllLanLinks()
         AndroidPeerServer.closeAllInbound()
-        LivePeerRegistry.connectedSnapshot()
-            .filterNot { WanAutoDialCoordinator.isWanConnected(it) }
-            .forEach { LivePeerRegistry.markDisconnected(it) }
-        blackBox.log(SystemClock.elapsedRealtime(), "warn", "transport", "lan_links_flushed", details = mapOf("reason" to reason))
+        WanAutoDialCoordinator.closeAllRelays()
+        LivePeerRegistry.connectedSnapshot().forEach { LivePeerRegistry.markDisconnected(it) }
+        blackBox.log(SystemClock.elapsedRealtime(), "warn", "transport", "links_flushed_on_net_change", details = mapOf("reason" to reason))
         onFlushed(reason)
     }
 }

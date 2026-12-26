@@ -72,6 +72,18 @@
 
 ## 5. 最近会话摘要（详细归档见 [docs/PROJECT_HISTORY.md](docs/PROJECT_HISTORY.md)）
 
+- **2026-12-26（WAN 跨网与 BLE 发现连接稳定性集中修复 — `fix/wan-and-ble-stability`）**：
+  - **跨网中继 6 项根因修复**：
+    1. **Windows 跨网消息全链路接通**：[Phase2SynergyHub.cs](apps/windows/Coval.App/Phase2SynergyHub.cs) 新增 `_wanSenders`（`RegisterWanSender` / `UnregisterWanSender` / `TrySendPeerControlAsync`）并将 `HandleIncomingControlAsync` 抽象为统一发送委托，[WanAutoDialCoordinator.cs](apps/windows/Coval.App/WanAutoDialCoordinator.cs) 建连注册、断连反注册并将非心跳控制帧路由至 `Phase2SynergyHub`，剪贴板/通知/VFS/媒体信令在无 LAN 时自动走 WSS 中继；
+    2. **修复 Windows WSS 0ms 空转假超时**：`ConnectWssRelayAsync` 中当接收循环提前关闭导致 `peerReadyTcs` 以 `false` 完成时立即跳出重探循环，避免 8 次无间隔空转误报 `did not reply within 12s`，同时新增按 peer 粒度的 `PeerDialLocks` 防并发互踩，并消除接收循环空 `catch` 补齐关闭状态与异常日志；
+    3. **修复 LAN 自动回切死锁与后台保底重连**：[LanHubEngine.cs](apps/windows/Coval.App/LanHubEngine.cs) 新增 `HasActiveLanLink` 替代 `IsPeerConnected` 供 `TryAutoDialTrustedPeer` 判断（跨网在线时回到同 Wi-Fi 可自动切回 LAN），新增 20s `StartWanGuardLoop` 后台重连未在线受信任设备，且 `OnNetworkAddressChanged` 立即调用 `WanAutoDialCoordinator.CloseAllWanSessions()` 清理死网卡上的旧 WSS；
+    4. **修复 Android WSS 60s 自杀循环与切网僵尸连接**：[WanAutoDialCoordinator.kt](apps/android/app/src/main/kotlin/dev/coval/app/network/WanAutoDialCoordinator.kt) 每 16s 随应用层 ping 同步发送 RFC 6455 WS Ping（Cloudflare DO 立即回复 Pong 刷新读超时）并记录错误日志；[WifiLinkFlusher.kt](apps/android/app/src/main/kotlin/dev/coval/app/service/WifiLinkFlusher.kt) 在 `wifi_ip_changed` / `wifi_lost` 时立即 `closeAllRelays()`；
+    5. **修复 Android WSS 分片帧与控制帧处理**：[EdgeRelayWebSocketClient.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/EdgeRelayWebSocketClient.kt) 补齐 RFC 6455 分片二进制帧重组（`fin == 0` / `opcode == 0x00`，4 MiB 上限）、Pong 帧透传与 `onError` 回调。
+  - **BLE 发现与连接 4 项根因修复**：
+    1. **RPA 地址轮换去重**：[WindowsBleDoorbellClient.cs](apps/windows/Coval.Platform.Windows/WindowsBleDoorbellClient.cs) 匹配到可信设备前缀时统一以 `peer:<prefix>` 为链接键，防止 Android BLE 随机地址轮换导致重复连接；
+    2. **失败指数退避与 GATT 缓存优先**：为 `Unreachable`、`FromIdAsync == null` 与 GATT 特征不全引入按设备 `_failStreak` 指数退避（`15s → 30s → 60s → 120s → 300s`），`AttachDeviceAsync` 优先 `BluetoothCacheMode.Cached` 失败后延迟 300ms 再 `Uncached`，且全量受信任设备均已连上时跳过 `FindAllAsync(0xC0FA)`；
+    3. **过滤门铃探针防唤醒风暴**：[BleDoorbellController.kt](apps/android/app/src/main/kotlin/dev/coval/app/network/BleDoorbellController.kt) 识别 4 字节 `"CV5\x01"` hello 探针直接返回不再全量触发 WAN 轮询，真唤醒时跳过已有 LAN 链路的设备。
+  - **L1 验证状态**：全仓 166 个业务源码文件 `<= 450` 行（0 违规）；Windows `Coval.Core.Tests` 30/30 通过、`PublishTrimmed` 零裁剪警告 + `--ci-smoke-test` 退出码 `0`；Android `testDebugUnitTest assembleDebug` 构建全绿（当前无线 ADB 无在线设备，待实机部署复测）。
 - **2026-12-26（投屏/相册/剪贴板全链路打磨与 ADB 实测闭环）**：
   - **无共享局域网自动直连双轨（优先级 1）落地与实机验证闭环**：
     - **轨道 1A（近场无网 Wi-Fi Direct 高速直连 + BLE GATT 优化）**：Android 新增 [WifiDirectLinkManager.kt](apps/android/app/src/main/kotlin/dev/coval/app/network/WifiDirectLinkManager.kt)（移除 `activeCreds` 僵尸缓存短路，每次 `P2P!` 先清缓存并实时 `requestGroupInfo` 核验/重建 GO，5s 轮询就绪）并在 [BleDoorbellController.kt](apps/android/app/src/main/kotlin/dev/coval/app/network/BleDoorbellController.kt) 新增 GATT 特征 `0xC0FC`、广播参数调优为 `ADVERTISE_MODE_BALANCED` + `TX_POWER_MEDIUM`；Windows [WindowsBleDoorbellClient.cs](apps/windows/Coval.Platform.Windows/WindowsBleDoorbellClient.cs) 改用 `Passive` 扫描、透传 `args.BluetoothAddressType`、先建 `GattSession(MaintainConnection=true)` 再发现 `0xC0FA/0xC0FB/0xC0FC` 并增加 15s 失败冷却退避；[WindowsWifiDirectConnector.cs](apps/windows/Coval.Platform.Windows/WindowsWifiDirectConnector.cs) 为 WLAN 配置补齐 `<nonBroadcast>true</nonBroadcast>` 主动探测、4s 自动补发连接、10s 动态轮询 `192.168.49.x` DHCP 租约并记录 `netsh` 输出；[WanAutoDialCoordinator.cs](apps/windows/Coval.App/WanAutoDialCoordinator.cs) 增加 8s 回退防抖、发 Offer 后二次 BLE 唤醒及 `[WAN]` 诊断日志，[LanHubEngine.cs](apps/windows/Coval.App/LanHubEngine.cs) 在异常断连重连时自动触发回退链；
