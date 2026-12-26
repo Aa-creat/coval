@@ -10,7 +10,11 @@ namespace Coval.Capabilities;
 /// </summary>
 public sealed class WinFspDriveHost : IDisposable
 {
+    private static readonly ConcurrentDictionary<char, byte> MountedLetters = new();
     private readonly IRemoteFsClient _fsClient;
+
+    public static bool IsCovalMountedDrive(char letter) =>
+        MountedLetters.ContainsKey(char.ToUpperInvariant(letter));
     private readonly ConcurrentDictionary<string, WinFspDeviceVolume> _volumes = new(StringComparer.Ordinal);
     private readonly object _mountGate = new();
     public bool IsAvailable { get; }
@@ -48,6 +52,7 @@ public sealed class WinFspDriveHost : IDisposable
                     return null;
                 }
                 _volumes[peerId] = vol;
+                MountedLetters[char.ToUpperInvariant(driveLetter[0])] = 1;
                 CldApiNative.SHChangeNotify(CldApiNative.SHCNE_ASSOCCHANGED, CldApiNative.SHCNF_IDLIST, IntPtr.Zero, IntPtr.Zero);
                 Log($"MountDevice SUCCESS drive={driveLetter}");
                 return driveLetter;
@@ -82,6 +87,7 @@ public sealed class WinFspDriveHost : IDisposable
             if (_volumes.TryRemove(peerId, out var vol))
             {
                 char letter = vol.DriveLetter[0];
+                MountedLetters.TryRemove(char.ToUpperInvariant(letter), out _);
                 Log($"UnmountDevice peer={peerId[..Math.Min(8, peerId.Length)]} drive={vol.DriveLetter}");
                 vol.Dispose();
                 ClearExplorerDriveIcon(letter);

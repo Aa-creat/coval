@@ -34,6 +34,10 @@ class LanTlsClient internal constructor(
         get() = socket.inetAddress?.hostAddress ?: ""
 
     companion object {
+        /** Optional platform hook to bind private LAN sockets directly to physical Wi-Fi (bypassing VPN). */
+        @Volatile
+        var lanSocketBinder: ((host: String, socket: java.net.Socket) -> Unit)? = null
+
         fun computeSpkiFingerprint(cert: X509Certificate): ByteArray =
             MessageDigest.getInstance("SHA-256").digest(cert.publicKey.encoded)
 
@@ -82,6 +86,7 @@ class LanTlsClient internal constructor(
                 if (preferred.isNotEmpty()) {
                     socket.enabledProtocols = preferred.toTypedArray()
                 }
+                runCatching { lanSocketBinder?.invoke(host, socket) }
                 socket.connect(InetSocketAddress(host, port), timeoutMs)
                 socket.startHandshake()
 
@@ -132,13 +137,18 @@ class LanTlsClient internal constructor(
             true
         }.getOrDefault(false)
 
-    fun peekIsCvdtDataStream(): Boolean {
+    fun peekStreamKind(): String {
         val first4 = ByteArray(4)
-        if (!CvdtProtocol.readExact(pushbackInput, first4)) return false
-        if (CvdtProtocol.isCvdtMagic(first4)) return true
+        if (!CvdtProtocol.readExact(pushbackInput, first4)) return "EOF"
+        if (CvdtProtocol.isCvdtMagic(first4)) return "CVDT"
+        if (first4[0] == 'C'.code.toByte() && first4[1] == 'V'.code.toByte() && first4[2] == 'M'.code.toByte() && first4[3] == 'D'.code.toByte()) {
+            return "CVMD"
+        }
         pushbackInput.unread(first4)
-        return false
+        return "CTRL"
     }
+
+    fun peekIsCvdtDataStream(): Boolean = peekStreamKind() == "CVDT"
 
     fun sendControlJson(json: String) {
         synchronized(writeLock) {

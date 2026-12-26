@@ -1,14 +1,25 @@
 package dev.coval.app.ui
 
 import android.content.Context
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -20,10 +31,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import dev.coval.core.transport.EdgeDoorbellClient
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -69,105 +84,111 @@ fun EdgeRelaySettingsCard() {
     val initial = remember { EdgeRelayConfigStore.load(context) }
     var baseUrl by remember { mutableStateOf(initial.baseUrl) }
     var issueToken by remember { mutableStateOf(initial.issueToken) }
+    var showOverlay by remember { mutableStateOf(false) }
     var statusText by remember {
         mutableStateOf(
-            if (initial.baseUrl.isBlank()) "当前状态：未配置（纯局域网与近场蓝牙模式）"
-            else "当前状态：已配置自托管服务"
+            if (initial.baseUrl.isBlank()) "未配置（纯局域网与近场蓝牙模式）"
+            else "已配置自托管远程唤醒服务"
         )
     }
 
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().clickable { showOverlay = true },
         shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(text = "远程唤醒服务（可选自托管）", style = MaterialTheme.typography.titleLarge)
-            Text(
-                text = "默认留空即纯局域网与近场蓝牙运行，不依赖外部服务器。如需跨网唤醒，可填写个人自建的 HTTPS 服务地址与访问令牌。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Icon(Icons.Rounded.CloudQueue, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("远程唤醒服务", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "展开设置", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
 
-            OutlinedTextField(
-                value = baseUrl,
-                onValueChange = { baseUrl = it },
-                label = { Text("自托管服务地址（HTTPS）") },
-                placeholder = { Text("https://your-service.example.com") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            OutlinedTextField(
-                value = issueToken,
-                onValueChange = { issueToken = it },
-                label = { Text("访问令牌（可选）") },
-                visualTransformation = PasswordVisualTransformation(),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Text(
-                text = statusText,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+    if (showOverlay) {
+        Dialog(onDismissRequest = { showOverlay = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(0.92f).widthIn(max = 560.dp),
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                tonalElevation = 6.dp
             ) {
-                Button(
-                    onClick = {
-                        val trimmed = baseUrl.trim()
-                        if (trimmed.isNotEmpty() && !trimmed.startsWith("https://", ignoreCase = true)) {
-                            statusText = "服务地址必须以 https:// 开头"
-                            return@Button
-                        }
-                        EdgeRelayConfigStore.save(context, EdgeRelayConfig(trimmed, issueToken))
-                        statusText = if (trimmed.isEmpty()) "已清空并切回纯局域网模式" else "已保存自托管配置"
-                    },
-                    shape = RoundedCornerShape(20.dp)
-                ) {
-                    Text("保存")
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        val trimmed = baseUrl.trim()
-                        if (!trimmed.startsWith("https://", ignoreCase = true)) {
-                            statusText = "请先填写有效的 https:// 地址"
-                            return@OutlinedButton
-                        }
-                        statusText = "正在检测服务连通性..."
-                        scope.launch {
-                            val ok = withContext(Dispatchers.IO) {
-                                val pfxFile = File(context.filesDir, "edge-client.pfx")
-                                runCatching { EdgeDoorbellClient.checkHealth(trimmed, issueToken, pfxFile) }.getOrDefault(false)
+                Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.CloudQueue, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(8.dp))
+                        Text("远程唤醒服务（可选自托管）", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { showOverlay = false }) { Icon(Icons.Rounded.Close, contentDescription = "关闭") }
+                    }
+                    Text(
+                        text = "默认留空即纯局域网与近场蓝牙运行。如需跨网唤醒，可填写个人自建 HTTPS 服务地址与访问令牌。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = baseUrl,
+                        onValueChange = { baseUrl = it },
+                        label = { Text("自托管服务地址（HTTPS）") },
+                        placeholder = { Text("https://coval.example.com") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = issueToken,
+                        onValueChange = { issueToken = it },
+                        label = { Text("访问令牌（Bearer Token）") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(text = statusText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = {
+                            EdgeRelayConfigStore.save(context, EdgeRelayConfig(baseUrl, issueToken))
+                            statusText = if (baseUrl.isBlank()) "已恢复纯局域网模式" else "配置已保存"
+                        }) { Text("保存配置") }
+                        OutlinedButton(onClick = {
+                            baseUrl = ""; issueToken = ""
+                            EdgeRelayConfigStore.save(context, EdgeRelayConfig("", ""))
+                            statusText = "未配置（纯局域网与近场蓝牙模式）"
+                        }) { Text("清空") }
+                        OutlinedButton(onClick = {
+                            val target = baseUrl.trim()
+                            if (!target.startsWith("https://", ignoreCase = true)) {
+                                statusText = "请先填写有效的 https:// 服务地址"
+                                return@OutlinedButton
                             }
-                            statusText = if (ok) "连通测试成功，双向认证已通过" else "服务拒绝访问，请检查令牌或客户端证书"
-                        }
-                    },
-                    shape = RoundedCornerShape(20.dp)
-                ) {
-                    Text("测试")
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        baseUrl = ""
-                        issueToken = ""
-                        EdgeRelayConfigStore.save(context, EdgeRelayConfig("", ""))
-                        statusText = "已清空并切回纯局域网模式"
-                    },
-                    shape = RoundedCornerShape(20.dp)
-                ) {
-                    Text("清空")
+                            statusText = "正在测试连接…"
+                            scope.launch {
+                                val (res, hasCert) = withContext(Dispatchers.IO) {
+                                    val pfx = EdgeDoorbellClient.resolveClientCertFile(context.filesDir)
+                                    val outcome = runCatching {
+                                        EdgeDoorbellClient.checkHealthDetailed(target, issueToken.trim(), pfx)
+                                    }.getOrElse { e ->
+                                        dev.coval.core.transport.EdgeHealthOutcome(false, 0, e.message ?: e.javaClass.simpleName)
+                                    }
+                                    outcome to (pfx != null)
+                                }
+                                statusText = when {
+                                    res.ok -> "连接测试成功（HTTP ${res.statusCode}），双向认证已通过"
+                                    res.statusCode > 0 -> "服务拒绝访问（HTTP ${res.statusCode}），请检查令牌或客户端证书（证书=${if (hasCert) "存在" else "缺失"}）"
+                                    else -> "连接失败：${res.errorMessage ?: "请检查网络或证书"}"
+                                }
+                            }
+                        }) { Text("测试连接") }
+                    }
                 }
             }
         }

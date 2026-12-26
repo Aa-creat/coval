@@ -27,6 +27,7 @@ import dev.coval.app.network.BleDoorbellController
 import dev.coval.app.network.DiscoveredPeer
 import dev.coval.app.network.LanBeaconScanner
 import dev.coval.app.network.LivePeerRegistry
+import dev.coval.app.security.AndroidIdentityStore
 import dev.coval.app.security.AndroidTrustStore
 import dev.coval.core.session.BlackBoxLogger
 import dev.coval.core.session.ReconnectStateMachine
@@ -90,6 +91,8 @@ class LinkForegroundService : Service() {
     private var alarmManager: AlarmManager? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private val lastBgDialMono = HashMap<String, Long>()
+    private val disconnectedSinceMono = HashMap<String, Long>()
+    private val dialFailStreak = HashMap<String, Int>()
     private var lastNotificationText: String = ""
 
     private val peerListener: (List<DiscoveredPeer>) -> Unit = { peers ->
@@ -152,18 +155,21 @@ class LinkForegroundService : Service() {
         connectivityManager = getSystemService(ConnectivityManager::class.java)
 
         ensureChannel()
-        val initialText = "正在等待附近设备连接"
-        lastNotificationText = initialText
+        val initialText = "等待附近设备连接"
+        lastNotificationText = "Coval|$initialText"
         ServiceCompat.startForeground(
             this,
             NOTIFICATION_ID,
-            buildNotification(initialText),
+            buildNotification("Coval", initialText),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
         )
 
         UsbHandshakeRunner.configureServiceHooks(
             onDisconnected = { peerId, _, _, reason ->
                 val now = SystemClock.elapsedRealtime()
+                if (reason.contains("Timeout") || reason.contains("Connect") || reason.contains("NoRoute") || reason.contains("UnknownHost")) {
+                    synchronized(dialFailStreak) { dialFailStreak[peerId] = (dialFailStreak[peerId] ?: 0) + 1 }
+                }
                 val delayMs = synchronized(reconnectSm) { reconnectSm.scheduleBackoff(now) }
                 blackBox.log(
                     now,
@@ -199,10 +205,12 @@ class LinkForegroundService : Service() {
         }
         ContextCompat.registerReceiver(this, systemNudgeReceiver, nudgeFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
         runCatching { connectivityManager?.registerDefaultNetworkCallback(networkCallback) }
+        WifiLinkFlusher.register(this, blackBox) { reason -> triggerReconnectNudge(reason) }
         acquireWifiLock()
 
         updateNotificationForConnectionState()
         attemptBackgroundReconnect(LivePeerRegistry.snapshot(), force = true)
+        dev.coval.app.network.WanAutoDialCoordinator.startPassiveOfferPolling(this)
         blackBox.log(SystemClock.elapsedRealtime(), "info", "system", "link_fgs_started")
     }
 
@@ -261,6 +269,7 @@ class LinkForegroundService : Service() {
         UsbWakeBus.unregister(usbWakeListener)
         runCatching { unregisterReceiver(systemNudgeReceiver) }
         runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
+        WifiLinkFlusher.unregister(this)
         runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
         wifiLock = null
         blackBox.log(SystemClock.elapsedRealtime(), "info", "system", "link_fgs_stopped")
@@ -314,20 +323,32 @@ class LinkForegroundService : Service() {
         val trusted = AndroidTrustStore.loadAll(this)
         val discoveredById = peers.associateBy { it.deviceId }
         var hasPendingReconnect = false
+        val localId = runCatching { AndroidIdentityStore.loadOrCreate().deviceId }.getOrDefault("")
 
         for (tp in trusted) {
             val live = discoveredById[tp.deviceId]
             if (live != null && (live.hostAddress != tp.lastHostAddress || live.controlPort != tp.controlPort)) {
                 AndroidTrustStore.saveOrUpdate(this, tp.copy(lastHostAddress = live.hostAddress, controlPort = live.controlPort))
             }
-            if (connected.contains(tp.deviceId)) continue
+            if (connected.contains(tp.deviceId)) {
+                synchronized(disconnectedSinceMono) { disconnectedSinceMono.remove(tp.deviceId) }
+                synchronized(dialFailStreak) { dialFailStreak.remove(tp.deviceId) }
+                continue
+            }
             if (UsbHandshakeRunner.isUserDisconnected(tp.deviceId)) continue
             val host = live?.hostAddress ?: tp.lastHostAddress
             val port = live?.controlPort ?: tp.controlPort
             if (host.isBlank()) continue
             hasPendingReconnect = true
+            val downSince = synchronized(disconnectedSinceMono) { disconnectedSinceMono.getOrPut(tp.deviceId) { now } }
+            val mobilePeer = tp.platform == "android" || tp.platform == "tablet"
+            // Android<->Android: only the higher deviceId dials immediately (its outbound is the one kept by the
+            // tie-break in AndroidPeerServer); the lower id waits so simultaneous-open races cannot kill both links.
+            if (mobilePeer && localId.isNotEmpty() && localId < tp.deviceId && now - downSince < 6_000L) continue
             val prev = synchronized(lastBgDialMono) { lastBgDialMono[tp.deviceId] ?: 0L }
-            if (!force && now - prev < 15_000L) continue
+            val fails = synchronized(dialFailStreak) { dialFailStreak[tp.deviceId] ?: 0 }
+            val minGapMs = minOf(15_000L shl minOf(fails, 5), 300_000L)
+            if (!force && now - prev < minGapMs) continue
             synchronized(lastBgDialMono) { lastBgDialMono[tp.deviceId] = now }
             UsbHandshakeRunner.dialLanAsync(
                 host = host,
@@ -367,17 +388,21 @@ class LinkForegroundService : Service() {
     }
 
     private fun updateNotificationForConnectionState() {
-        val connectedCount = LivePeerRegistry.connectedSnapshot().size
-        val trustedCount = AndroidTrustStore.loadAll(this).size
+        val connectedIds = LivePeerRegistry.connectedSnapshot()
+        val trusted = AndroidTrustStore.loadAll(this)
+        val onlineNames = trusted.filter { it.deviceId in connectedIds }.map { it.deviceName }
+        val connectedCount = connectedIds.size
+        val title = if (connectedCount > 0) "已连接 $connectedCount 台设备" else "Coval"
         val text = when {
-            connectedCount > 0 -> "已连接 $connectedCount 台设备 · 后台保持在线"
-            trustedCount > 0 -> "正在后台保持连接与自动重连"
-            else -> "正在等待附近设备连接"
+            onlineNames.isNotEmpty() -> "${onlineNames.joinToString("、")} 设备在线"
+            connectedCount > 0 -> "$connectedCount 台设备在线"
+            else -> "等待附近设备连接"
         }
-        if (text == lastNotificationText) return
-        lastNotificationText = text
+        val key = "$title|$text"
+        if (key == lastNotificationText) return
+        lastNotificationText = key
         runCatching {
-            getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, buildNotification(text))
+            getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, buildNotification(title, text))
         }
     }
 
@@ -391,11 +416,11 @@ class LinkForegroundService : Service() {
         mgr.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(content: String): Notification =
+    private fun buildNotification(title: String, content: String): Notification =
         NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Coval 协同服务")
+            .setContentTitle(title)
             .setContentText(content)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setSmallIcon(dev.coval.app.R.mipmap.ic_launcher)
             .setOngoing(true)
             .build()
 }

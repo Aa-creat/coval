@@ -13,12 +13,15 @@ data class RemoteNotificationItem(
     val title: String,
     val text: String,
     val postTimeMs: Long,
-    val canReply: Boolean
+    val canReply: Boolean,
+    val priorityRank: Int = 1,
+    val isPinned: Boolean = false,
+    val isSilent: Boolean = false
 )
 
 /**
- * Stores live notifications mirrored from paired peers so phones and tablets
- * can view, reply inline, and dismiss notifications from other devices.
+ * Stores live notifications mirrored from paired peers, sorted like native OS notifications
+ * (Priority -> Pinned -> Normal -> Silent, newest first within each tier).
  */
 object AndroidNotificationStore {
     private const val MAX_ITEMS = 30
@@ -38,7 +41,11 @@ object AndroidNotificationStore {
                 val text = payload.optString("text", "")
                 val postTimeMs = payload.optLong("postTimeMs", System.currentTimeMillis())
                 val canReply = payload.optBoolean("canReply", false)
-                items.add(0, RemoteNotificationItem(peerId, peerName, key, appName, title, text, postTimeMs, canReply))
+                val priorityRank = payload.optInt("priorityRank", 1)
+                val isPinned = payload.optBoolean("isPinned", false)
+                val isSilent = payload.optBoolean("isSilent", false)
+                items.add(RemoteNotificationItem(peerId, peerName, key, appName, title, text, postTimeMs, canReply, priorityRank, isPinned, isSilent))
+                items.sortWith(compareByDescending<RemoteNotificationItem> { it.priorityRank }.thenByDescending { it.postTimeMs })
                 if (items.size > MAX_ITEMS) items.subList(MAX_ITEMS, items.size).clear()
             }
             _notifications.value = items.toList()

@@ -1,0 +1,310 @@
+using System.Collections.Concurrent;
+using Coval.Core.Media;
+using Coval.Core.Protocol;
+using Coval.Core.Security;
+using Coval.Core.Transport;
+using Coval.Platform.Windows;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+
+namespace Coval.App;
+
+internal static class Phase3MediaUiHelper
+{
+    private static readonly ConcurrentDictionary<string, WindowsScreenCastWindow> ActiveViewers = new(StringComparer.Ordinal);
+    private static readonly object SenderLock = new();
+    private static WindowsScreenCastSender? _activeSender;
+    private static string? _senderStatus;
+    private static int _selectedMaxEdge = 0; // 0=原生, 1920=1080p, 1280=720p
+    private static PeriodicTimer? _deadmanTimer;
+    private static CancellationTokenSource? _deadmanCts;
+    private static int _runtimeAttached;
+
+    public static void LogDiag(string msg)
+    {
+        try
+        {
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "coval");
+            Directory.CreateDirectory(dir);
+            File.AppendAllText(Path.Combine(dir, "cvmd-diag.log"), $"[{DateTime.Now:HH:mm:ss.fff}] {msg}{Environment.NewLine}");
+        }
+        catch { }
+    }
+
+    public static bool HasActiveViewer(string peerId) =>
+        ActiveViewers.ContainsKey(peerId);
+
+    public static (string PeerId, string PeerName)? GetActiveSenderTarget(Phase2SynergyHub hub)
+    {
+        WindowsScreenCastSender? s;
+        lock (SenderLock) { s = _activeSender; }
+        if (s is null || !s.IsRunning) return null;
+        string name = hub.TrustStore.ListTrusted().FirstOrDefault(p => p.DeviceId == s.PeerId)?.DisplayName ?? s.PeerId[..Math.Min(8, s.PeerId.Length)];
+        return (s.PeerId, name);
+    }
+
+    public static void StopActiveSender(Phase2SynergyHub hub)
+    {
+        StopLocalScreenCast();
+        hub.TriggerUiRefresh();
+    }
+
+    public static void FocusViewer(string peerId)
+    {
+        if (ActiveViewers.TryGetValue(peerId, out var v))
+        {
+            if (v.IsClosed) v.ReopenWindow();
+            else v.FocusWindow();
+        }
+    }
+
+    public static async Task HandleIncomingCvmdStreamAsync(
+        Phase2SynergyHub hub,
+        LanTlsSessionTransport transport,
+        string? peerDisplayName,
+        CancellationToken ct)
+    {
+        string peerId = transport.PeerDeviceId;
+        string titleName = string.IsNullOrWhiteSpace(peerDisplayName) ? peerId[..Math.Min(8, peerId.Length)] : peerDisplayName;
+        LogDiag($"Incoming CVMD stream from {titleName} ({peerId[..Math.Min(8, peerId.Length)]})");
+        var dq = hub.UiDispatcher;
+        if (dq is null) { LogDiag("Incoming CVMD aborted: UiDispatcher is null"); return; }
+
+        var viewer = ActiveViewers.AddOrUpdate(
+            peerId,
+            _ => new WindowsScreenCastWindow(hub, peerId, titleName, dq),
+            (_, old) => old.IsClosed ? new WindowsScreenCastWindow(hub, peerId, titleName, dq) : old);
+        viewer.OpenPlaceholderWindow();
+        hub.TriggerUiRefresh();
+
+        int lastW = 0, lastH = 0;
+        byte lastCodec = 0xFF;
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                CvmdVideoFrame? frame = await CvmdStreamProtocol.ReadFrameAsync(transport.RawStream, ct).ConfigureAwait(false);
+                if (frame is null) break;
+                if (frame.Value.Width > 0 && frame.Value.Height > 0)
+                {
+                    byte codecFlag = CvmdStreamProtocol.GetCodecFlag(frame.Value.Flags);
+                    if (frame.Value.Width != lastW || frame.Value.Height != lastH || codecFlag != lastCodec)
+                    {
+                        lastW = frame.Value.Width;
+                        lastH = frame.Value.Height;
+                        lastCodec = codecFlag;
+                        LogDiag($"CVMD stream format ({titleName}): {lastW}x{lastH} flags=0x{frame.Value.Flags:X2} len={frame.Value.Payload.Length}");
+                        viewer.StartDecodePipeline(lastW, lastH, codecFlag);
+                    }
+                }
+                if (!viewer.IsClosed) viewer.EnqueueFrame(frame.Value);
+                else if ((frame.Value.Flags & MediaFragmentFlags.CodecCsd) != 0) viewer.CacheCsd(frame.Value.Payload);
+            }
+        }
+        catch (Exception ex)
+        {
+            LogDiag($"Incoming CVMD stream ended ({titleName}): {ex.GetType().Name}: {ex.Message}");
+        }
+        finally
+        {
+            if (ActiveViewers.TryRemove(peerId, out var w)) w.Close();
+            hub.TriggerUiRefresh();
+        }
+    }
+
+    public static void AttachRuntime(Phase2SynergyHub hub)
+    {
+        if (Interlocked.Exchange(ref _runtimeAttached, 1) != 0) return;
+
+        hub.MediaHub.RemoteInputReceived += (_, evt) =>
+        {
+            if (evt.Kind is "mouse_move" or "mouse_abs" or "mouse_btn" or "mouse_wheel" or "key_down" or "key_up")
+                WindowsInputInjector.ApplyEvent(evt);
+        };
+        hub.MediaHub.DeadmanReleased += (_, keys, buttons) => WindowsInputInjector.ReleaseAll(keys, buttons);
+        hub.MediaHub.RemoteSignalReceived += (peerId, sig) =>
+        {
+            if (sig.Kind == "cast_request")
+            {
+                string pName = peerId[..Math.Min(8, peerId.Length)];
+                var peer = hub.TrustStore.ListTrusted().FirstOrDefault(p => p.DeviceId == peerId)
+                    ?? new TrustedPeerRecord(peerId, pName, 0);
+                StartLocalScreenCast(hub, peer);
+                return;
+            }
+            if (sig.Kind == "stop")
+            {
+                StopLocalScreenCast();
+                hub.TriggerUiRefresh();
+                return;
+            }
+            if (sig.Kind == "telemetry")
+            {
+                if (sig.WindowId is { } wid && wid.StartsWith("res:", StringComparison.Ordinal) && int.TryParse(wid[4..], out int edge))
+                {
+                    _selectedMaxEdge = edge;
+                    lock (SenderLock) { _activeSender?.ReconfigureResolution(edge); }
+                    return;
+                }
+                if (sig.BitrateBps is > 0)
+                {
+                    lock (SenderLock) { _activeSender?.UpdateBitrate(sig.BitrateBps.Value); }
+                }
+            }
+            hub.TriggerUiRefresh();
+        };
+
+        _deadmanCts = new CancellationTokenSource();
+        _deadmanTimer = new PeriodicTimer(TimeSpan.FromMilliseconds(250));
+        _ = RunDeadmanLoopAsync(hub, _deadmanTimer, _deadmanCts.Token);
+    }
+
+    public static void DetachRuntime()
+    {
+        StopLocalScreenCast();
+        _deadmanCts?.Cancel();
+        _deadmanCts?.Dispose();
+        _deadmanCts = null;
+        _deadmanTimer?.Dispose();
+        _deadmanTimer = null;
+        Interlocked.Exchange(ref _runtimeAttached, 0);
+    }
+
+    private static void StartLocalScreenCast(Phase2SynergyHub hub, TrustedPeerRecord peer)
+    {
+        var ep = hub.GetPeerEndpoint(peer.DeviceId);
+        if (ep is null)
+        {
+            _senderStatus = $"未找到「{peer.DisplayName}」的局域网地址，请确认设备在线";
+            hub.TriggerUiRefresh();
+            return;
+        }
+        StopLocalScreenCast();
+        int maxEdge = _selectedMaxEdge;
+        int initBitrate = maxEdge switch { 1280 => 3_500_000, 1920 => 7_500_000, _ => 11_000_000 };
+        var sender = new WindowsScreenCastSender(
+            peer.DeviceId,
+            ep.Value.Host,
+            ep.Value.Port,
+            hub.Identity,
+            hub.TrustStore,
+            maxLongEdge: maxEdge,
+            fps: 60,
+            initialBitrateBps: initBitrate,
+            onStatus: st => { _senderStatus = st; LogDiag($"WinSender({peer.DisplayName}): {st}"); hub.TriggerUiRefresh(); },
+            onStopped: () =>
+            {
+                lock (SenderLock) { if (_activeSender?.PeerId == peer.DeviceId) _activeSender = null; }
+                hub.TriggerUiRefresh();
+            });
+        lock (SenderLock) { _activeSender = sender; }
+        sender.Start();
+        hub.TriggerUiRefresh();
+    }
+
+    private static void StopLocalScreenCast()
+    {
+        WindowsScreenCastSender? prev;
+        lock (SenderLock) { prev = _activeSender; _activeSender = null; }
+        if (prev is not null)
+        {
+            prev.Dispose();
+            _senderStatus = "已停止共享电脑屏幕";
+        }
+    }
+
+    public static Border BuildMediaSection(Phase2SynergyHub hub, TrustedPeerRecord? activePeer)
+    {
+        var panel = new StackPanel { Spacing = 10 };
+        var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        header.Children.Add(new FontIcon { Glyph = "\uE7F4", FontSize = 18 });
+        header.Children.Add(new TextBlock
+        {
+            Text = "屏幕共享",
+            FontSize = 16,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        panel.Children.Add(header);
+
+        if (activePeer is null)
+        {
+            panel.Children.Add(new TextBlock
+            {
+                Text = "连接已配对设备后，可将电脑屏幕共享到手机/平板，或接收对端屏幕画面。",
+                Opacity = 0.68,
+                TextWrapping = TextWrapping.Wrap
+            });
+            return AppLocalState.WrapFluentCard(panel);
+        }
+
+        WindowsScreenCastSender? sender;
+        lock (SenderLock) { sender = _activeSender; }
+        bool isSendingToPeer = sender is not null && sender.IsRunning && sender.PeerId == activePeer.DeviceId;
+
+        string statusText = isSendingToPeer
+            ? (_senderStatus ?? $"正在向「{activePeer.DisplayName}」共享电脑屏幕")
+            : (!string.IsNullOrWhiteSpace(_senderStatus) ? _senderStatus : $"已就绪：点击下方按钮可将电脑屏幕实时共享到「{activePeer.DisplayName}」。");
+
+        panel.Children.Add(new TextBlock { Text = statusText, Opacity = 0.82, TextWrapping = TextWrapping.Wrap });
+
+        // Resolution selector for outgoing Windows screen cast
+        var resRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        foreach (var (edge, label) in new[] { (0, "原生 1:1"), (1920, "1080p"), (1280, "720p") })
+        {
+            bool sel = _selectedMaxEdge == edge;
+            Button rb = sel ? AppLocalState.CreatePrimaryButton(label) : new Button { Content = label, CornerRadius = new CornerRadius(8) };
+            int capEdge = edge;
+            rb.Click += (_, _) => { _selectedMaxEdge = capEdge; hub.TriggerUiRefresh(); };
+            resRow.Children.Add(rb);
+        }
+        panel.Children.Add(resRow);
+
+        var actions = new List<UIElement>();
+        TrustedPeerRecord targetPeer = activePeer;
+        if (HasActiveViewer(activePeer.DeviceId))
+        {
+            Button reopenBtn = AppLocalState.CreatePrimaryButton($"打开「{activePeer.DisplayName}」投屏窗口");
+            reopenBtn.Click += (_, _) => FocusViewer(targetPeer.DeviceId);
+            actions.Add(reopenBtn);
+            var stopRemoteBtn = new Button { Content = "停止查看", CornerRadius = new CornerRadius(8) };
+            stopRemoteBtn.Click += async (_, _) =>
+            {
+                await hub.SendMediaSignalAsync(targetPeer.DeviceId, new RtcSignalPayload("win-pull", "stop"));
+                if (ActiveViewers.TryRemove(targetPeer.DeviceId, out var w)) w.Close();
+                hub.TriggerUiRefresh();
+            };
+            actions.Add(stopRemoteBtn);
+        }
+        else
+        {
+            Button pullBtn = AppLocalState.CreatePrimaryButton($"查看「{activePeer.DisplayName}」屏幕");
+            pullBtn.Click += async (_, _) =>
+            {
+                _senderStatus = $"已向「{targetPeer.DisplayName}」发送查看屏幕请求，等待对端画面…";
+                hub.TriggerUiRefresh();
+                await hub.SendMediaSignalAsync(targetPeer.DeviceId, new RtcSignalPayload($"pull-{Environment.TickCount64:x}", "cast_request"));
+            };
+            actions.Add(pullBtn);
+        }
+        if (isSendingToPeer)
+        {
+            var stopBtn = new Button { Content = "停止共享本机屏幕", CornerRadius = new CornerRadius(8) };
+            stopBtn.Click += (_, _) => { StopLocalScreenCast(); hub.TriggerUiRefresh(); };
+            actions.Add(stopBtn);
+        }
+
+        panel.Children.Add(UiLayoutHelpers.CreateFlowGroup(actions, maxPerRow: 2));
+        return AppLocalState.WrapFluentCard(panel);
+    }
+
+    private static async Task RunDeadmanLoopAsync(Phase2SynergyHub hub, PeriodicTimer timer, CancellationToken ct)
+    {
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+                hub.MediaHub.TickDeadmanGuards(Environment.TickCount64);
+        }
+        catch (OperationCanceledException) { }
+    }
+}

@@ -1,0 +1,7 @@
+LIBRARY Coval.ScreenEnc
+EXPORTS
+    coval_enc_create
+    coval_enc_reconfigure
+    coval_enc_capture_frame
+    coval_enc_set_bitrate
+    coval_enc_destroy

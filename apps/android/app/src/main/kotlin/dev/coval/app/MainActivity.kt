@@ -51,6 +51,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -94,6 +95,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        dev.coval.app.network.WifiLanSocketBinder.install(this)
         enableEdgeToEdge()
         val logger = BlackBoxLogger(File(filesDir, "blackbox"))
 
@@ -106,6 +108,7 @@ class MainActivity : ComponentActivity() {
             var trustedPeers by remember { mutableStateOf(AndroidTrustStore.loadAll(this@MainActivity)) }
             var discoveredPeers by remember { mutableStateOf(LivePeerRegistry.snapshot()) }
             var connectedIds by remember { mutableStateOf(LivePeerRegistry.connectedSnapshot()) }
+            var peerLinkKinds by remember { mutableStateOf(LivePeerRegistry.linkKindSnapshot()) }
             var pendingSas by remember { mutableStateOf(LivePeerRegistry.pendingSas) }
             var diagnosticSummary by remember { mutableStateOf<String?>(null) }
             var showManualPairDialog by remember { mutableStateOf(false) }
@@ -127,6 +130,38 @@ class MainActivity : ComponentActivity() {
                 LinkForegroundService.startSafely(this@MainActivity)
             }
 
+            val incomingCastReqPeerId by dev.coval.app.media.AndroidMediaSessionHub.pendingCastRequestPeerId.collectAsState()
+            var pendingCastTargetPeerId by remember { mutableStateOf<String?>(null) }
+            val pullCastProjectionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.StartActivityForResult()
+            ) { res ->
+                val targetId = pendingCastTargetPeerId ?: return@rememberLauncherForActivityResult
+                pendingCastTargetPeerId = null
+                if (res.resultCode != RESULT_OK || res.data == null) return@rememberLauncherForActivityResult
+                val (rw, rh) = dev.coval.app.media.AndroidScreenCastEngine.getRealDisplaySize(this@MainActivity)
+                val mime = dev.coval.app.media.AndroidScreenCastEngine.pickDefaultHardwareMime()
+                val recBps = (dev.coval.app.media.AndroidScreenCastEngine.recommendedBitrateMbps(rw, rh, 0, mime) * 1_000_000f).toInt()
+                val sid = "cast-${System.nanoTime()}"
+                val svcIntent = Intent(this@MainActivity, dev.coval.app.service.MediaCastForegroundService::class.java).apply {
+                    putExtra(dev.coval.app.service.MediaCastForegroundService.EXTRA_HAS_PROJECTION, true)
+                    putExtra(dev.coval.app.service.MediaCastForegroundService.EXTRA_RESULT_CODE, res.resultCode)
+                    putExtra(dev.coval.app.service.MediaCastForegroundService.EXTRA_RESULT_DATA, res.data)
+                    putExtra(dev.coval.app.service.MediaCastForegroundService.EXTRA_PEER_ID, targetId)
+                    putExtra(dev.coval.app.service.MediaCastForegroundService.EXTRA_SESSION_ID, sid)
+                    putExtra(dev.coval.app.service.MediaCastForegroundService.EXTRA_CODEC_MIME, mime)
+                    putExtra(dev.coval.app.service.MediaCastForegroundService.EXTRA_BITRATE_BPS, recBps)
+                    putExtra(dev.coval.app.service.MediaCastForegroundService.EXTRA_MAX_EDGE, 0)
+                }
+                ContextCompat.startForegroundService(this@MainActivity, svcIntent)
+            }
+            LaunchedEffect(incomingCastReqPeerId) {
+                val reqPeer = incomingCastReqPeerId ?: return@LaunchedEffect
+                dev.coval.app.media.AndroidMediaSessionHub.consumePendingCastRequest()
+                val mgr = getSystemService(android.media.projection.MediaProjectionManager::class.java) ?: return@LaunchedEffect
+                pendingCastTargetPeerId = reqPeer
+                pullCastProjectionLauncher.launch(mgr.createScreenCaptureIntent())
+            }
+
             LaunchedEffect(Unit) {
                 if (!hasNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -135,6 +170,7 @@ class MainActivity : ComponentActivity() {
                     val req = buildList {
                         add(Manifest.permission.BLUETOOTH_ADVERTISE)
                         add(Manifest.permission.BLUETOOTH_CONNECT)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.NEARBY_WIFI_DEVICES)
                         if (Build.VERSION.SDK_INT >= 37) add("android.permission.ACCESS_LOCAL_NETWORK")
                     }.toTypedArray()
                     bluetoothLauncher.launch(req)
@@ -142,6 +178,7 @@ class MainActivity : ComponentActivity() {
                 LinkForegroundService.startSafely(this@MainActivity)
                 discoveredPeers = LivePeerRegistry.snapshot()
                 connectedIds = LivePeerRegistry.connectedSnapshot()
+                peerLinkKinds = LivePeerRegistry.linkKindSnapshot()
             }
 
             DisposableEffect(Unit) {
@@ -149,6 +186,7 @@ class MainActivity : ComponentActivity() {
                     runOnUiThread {
                         discoveredPeers = list
                         connectedIds = LivePeerRegistry.connectedSnapshot()
+                        peerLinkKinds = LivePeerRegistry.linkKindSnapshot()
                         pendingSas = LivePeerRegistry.pendingSas
                     }
                 }
@@ -231,7 +269,9 @@ class MainActivity : ComponentActivity() {
                             0 -> DevicesTab(
                                 trustedPeers = trustedPeers,
                                 connectedIds = connectedIds,
+                                peerLinkKinds = peerLinkKinds,
                                 onConnectTrustedPeer = { peer ->
+                                    UsbHandshakeRunner.clearUserDisconnected(peer.deviceId)
                                     val live = discoveredPeers.firstOrNull { it.deviceId == peer.deviceId }
                                     val host = live?.hostAddress ?: peer.lastHostAddress
                                     val port = live?.controlPort ?: peer.controlPort
@@ -244,10 +284,9 @@ class MainActivity : ComponentActivity() {
                                             expectedPeerId = peer.deviceId,
                                             userInitiated = true
                                         )
-                                        scope.launch { snackbarHostState.showSnackbar("正在连接「${peer.deviceName}」") }
-                                    } else {
-                                        scope.launch { snackbarHostState.showSnackbar("未在当前网络找到「${peer.deviceName}」") }
                                     }
+                                    dev.coval.app.network.WanAutoDialCoordinator.tryStartWanOfferAsync(this@MainActivity, peer.deviceId)
+                                    scope.launch { snackbarHostState.showSnackbar("正在连接「${peer.deviceName}」") }
                                 },
                                 onDisconnectTrustedPeer = { peer ->
                                     UsbHandshakeRunner.disconnectPeer(peer.deviceId)
@@ -362,9 +401,11 @@ class MainActivity : ComponentActivity() {
         val btOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
             (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED &&
                 ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED)
+        val p2pOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.NEARBY_WIFI_DEVICES) == PackageManager.PERMISSION_GRANTED
         val lanOk = Build.VERSION.SDK_INT < 37 ||
             ContextCompat.checkSelfPermission(this, "android.permission.ACCESS_LOCAL_NETWORK") == PackageManager.PERMISSION_GRANTED
-        return btOk && lanOk
+        return btOk && p2pOk && lanOk
     }
 
     private fun checkBatteryOptimizationIgnored(): Boolean =

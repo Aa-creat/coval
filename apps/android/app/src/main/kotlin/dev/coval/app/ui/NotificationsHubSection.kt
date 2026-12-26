@@ -1,20 +1,24 @@
 package dev.coval.app.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -26,70 +30,72 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import dev.coval.app.service.RemoteNotificationItem
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/**
+ * Floating secondary notification overlay (strictly 1 column, full untruncated content,
+ * styled like native Android notification cards).
+ */
 @Composable
-internal fun NotificationsHubSection(
+internal fun NotificationsOverlayDialog(
     items: List<RemoteNotificationItem>,
-    isExpandedScreen: Boolean,
+    onDismiss: () -> Unit,
     onReply: (RemoteNotificationItem, String) -> Unit,
-    onDismiss: (RemoteNotificationItem) -> Unit
+    onDismissItem: (RemoteNotificationItem) -> Unit
 ) {
-    var collapsed by rememberSaveable { mutableStateOf(false) }
-
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(28.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth().clickable { collapsed = !collapsed },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Icon(Icons.Rounded.Notifications, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Text("通知", style = MaterialTheme.typography.titleLarge)
-                Text(
-                    text = "共 ${items.size} 条",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f)
-                )
-                FilledTonalButton(
-                    onClick = { collapsed = !collapsed },
-                    shape = RoundedCornerShape(20.dp)
-                ) {
-                    Text(if (collapsed) "展开" else "收起", maxLines = 1, softWrap = false)
-                    Icon(
-                        imageVector = if (collapsed) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
-                        contentDescription = if (collapsed) "展开通知" else "收起通知",
-                        modifier = Modifier.size(18.dp)
-                    )
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .widthIn(max = 1040.dp)
+                .heightIn(max = 700.dp),
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            tonalElevation = 6.dp
+        ) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Notifications, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text("通知（${items.size} 条）", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, contentDescription = "关闭") }
                 }
-            }
 
-            if (!collapsed) {
-                StaggeredMasonryGrid(
-                    items = items,
-                    columns = if (isExpandedScreen) 3 else 2,
-                    estimateWeight = { n -> 70 + n.title.length + n.text.length + if (n.canReply) 55 else 0 }
-                ) { item ->
-                    NotificationItemCard(
-                        item = item,
-                        modifier = Modifier.fillMaxWidth(),
-                        onReply = { txt -> onReply(item, txt) },
-                        onDismiss = { onDismiss(item) }
-                    )
+                if (items.isEmpty()) {
+                    Text("暂无来自其他设备的通知", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                        val cols = (maxWidth.value / 310f).toInt().coerceAtLeast(1)
+                        val rows = items.chunked(cols)
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            rows.forEach { rowItems ->
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    rowItems.forEach { item ->
+                                        AndroidStyleNotificationCard(
+                                            item = item,
+                                            modifier = Modifier.weight(1f),
+                                            onReply = { txt -> onReply(item, txt) },
+                                            onDismiss = { onDismissItem(item) }
+                                        )
+                                    }
+                                    repeat(cols - rowItems.size) { Spacer(Modifier.weight(1f)) }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -97,9 +103,9 @@ internal fun NotificationsHubSection(
 }
 
 @Composable
-private fun NotificationItemCard(
+private fun AndroidStyleNotificationCard(
     item: RemoteNotificationItem,
-    modifier: Modifier,
+    modifier: Modifier = Modifier,
     onReply: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -107,64 +113,84 @@ private fun NotificationItemCard(
     val timeText = remember(item.postTimeMs) {
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(item.postTimeMs))
     }
+    val tierBadge = when {
+        item.priorityRank >= 3 -> "优先 · "
+        item.isPinned -> "置顶 · "
+        item.isSilent -> "静音 · "
+        else -> ""
+    }
 
     Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(18.dp),
+        modifier = modifier.fillMaxWidth().heightIn(min = 136.dp),
+        shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "${item.appName} · ${item.peerName}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                IconButton(onClick = onDismiss, modifier = Modifier.size(26.dp)) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.Notifications,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(6.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "$tierBadge${item.appName} · ${item.peerName}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = timeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
                     Icon(Icons.Rounded.Close, contentDescription = "清除", modifier = Modifier.size(16.dp))
                 }
             }
-            Text(
-                text = timeText,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.68f)
-            )
+
             if (item.title.isNotBlank()) {
-                Text(item.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-            if (item.text.isNotBlank()) {
                 Text(
-                    item.text,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
+                    text = item.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
                 )
             }
+            if (item.text.isNotBlank()) {
+                // Show complete notification text without truncation
+                Text(
+                    text = item.text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+
             if (item.canReply) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedTextField(
                         value = replyDraft,
                         onValueChange = { replyDraft = it },
-                        placeholder = { Text("回复...", style = MaterialTheme.typography.bodySmall) },
+                        placeholder = { Text("回复消息…") },
                         singleLine = true,
-                        textStyle = MaterialTheme.typography.bodySmall,
-                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f)
                     )
                     FilledTonalIconButton(
                         onClick = {
-                            val trimmed = replyDraft.trim()
-                            if (trimmed.isNotEmpty()) {
+                            val t = replyDraft.trim()
+                            if (t.isNotEmpty()) {
+                                onReply(t)
                                 replyDraft = ""
-                                onReply(trimmed)
                             }
                         }
                     ) {

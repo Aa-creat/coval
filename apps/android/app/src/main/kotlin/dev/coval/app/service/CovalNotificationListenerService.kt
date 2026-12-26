@@ -76,6 +76,18 @@ class CovalNotificationListenerService : NotificationListenerService() {
             packageManager.getApplicationLabel(ai).toString()
         }.getOrDefault(item.packageName)
 
+        val isPinned = item.isOngoing || (n.flags and Notification.FLAG_NO_CLEAR) != 0
+        val importance = runCatching {
+            val rank = Ranking()
+            if (currentRanking?.getRanking(item.key, rank) == true) rank.importance else 3
+        }.getOrDefault(3)
+        val isSilent = importance <= 2
+        val priorityRank = when {
+            importance >= 4 -> 3
+            isPinned -> 2
+            isSilent -> 0
+            else -> 1
+        }
         val payload = JSONObject().apply {
             put("key", item.key)
             put("action", "posted")
@@ -85,6 +97,9 @@ class CovalNotificationListenerService : NotificationListenerService() {
             put("text", text.take(400))
             put("postTimeMs", item.postTime)
             put("canReply", replyAction != null)
+            put("priorityRank", priorityRank)
+            put("isPinned", isPinned)
+            put("isSilent", isSilent)
         }
         AndroidSynergyHub.broadcastNotificationEvent(payload)
     }

@@ -1,5 +1,6 @@
 package dev.coval.app.service
 
+import android.app.Activity
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
@@ -7,9 +8,14 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import dev.coval.app.media.AndroidMediaSessionHub
+import dev.coval.app.media.AndroidScreenCastEngine
 import dev.coval.app.security.AndroidTrustStore
 
 object MediaFgsTypePolicy {
@@ -46,12 +52,28 @@ class MediaCastForegroundService : Service() {
     companion object {
         private const val CHANNEL_ID = "coval_media_channel"
         private const val NOTIFICATION_ID = 1002
+        const val ACTION_STOP = "dev.coval.app.action.STOP_MEDIA_CAST"
         const val EXTRA_HAS_PROJECTION = "has_projection"
         const val EXTRA_HAS_CAMERA = "has_camera"
         const val EXTRA_HAS_MIC = "has_mic"
+        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_RESULT_DATA = "result_data"
+        const val EXTRA_PEER_ID = "peer_id"
+        const val EXTRA_SESSION_ID = "session_id"
+        const val EXTRA_CODEC_MIME = "codec_mime"
+        const val EXTRA_BITRATE_BPS = "bitrate_bps"
+        const val EXTRA_MAX_EDGE = "max_edge"
     }
 
+    private var castEngine: AndroidScreenCastEngine? = null
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            AndroidMediaSessionHub.stopActiveCast()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
         val hasProjection = intent?.getBooleanExtra(EXTRA_HAS_PROJECTION, false) ?: false
         val hasCamera = intent?.getBooleanExtra(EXTRA_HAS_CAMERA, false) ?: false
         val hasMic = intent?.getBooleanExtra(EXTRA_HAS_MIC, false) ?: false
@@ -75,7 +97,86 @@ class MediaCastForegroundService : Service() {
             .build()
 
         ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, mask)
+
+        if (hasProjection) {
+            startScreenProjectionIfProvided(intent)
+        }
         return START_NOT_STICKY
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val (rw, rh) = AndroidScreenCastEngine.getRealDisplaySize(this)
+        castEngine?.resize(rw, rh)
+    }
+
+    override fun onDestroy() {
+        dev.coval.app.media.CvmdMediaTransport.stopOutbound()
+        castEngine?.stop()
+        castEngine = null
+        AndroidMediaSessionHub.stopActiveCast()
+        super.onDestroy()
+    }
+
+    private fun startScreenProjectionIfProvided(intent: Intent?) {
+        val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED) ?: Activity.RESULT_CANCELED
+        val resultData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent?.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent?.getParcelableExtra(EXTRA_RESULT_DATA)
+        }
+        if (resultCode != Activity.RESULT_OK || resultData == null) return
+
+        val peerId = intent?.getStringExtra(EXTRA_PEER_ID).orEmpty()
+        val sessionId = intent?.getStringExtra(EXTRA_SESSION_ID).orEmpty().ifBlank { "cast-${System.nanoTime()}" }
+        val projMgr = getSystemService(MediaProjectionManager::class.java) ?: return
+        val projection = projMgr.getMediaProjection(resultCode, resultData) ?: return
+        val dm = resources.displayMetrics
+        val (realW, realH) = AndroidScreenCastEngine.getRealDisplaySize(this)
+        val codecMime = intent?.getStringExtra(EXTRA_CODEC_MIME)?.takeIf { it.isNotBlank() }
+            ?: AndroidScreenCastEngine.pickDefaultHardwareMime()
+        val maxEdge = intent?.getIntExtra(EXTRA_MAX_EDGE, 0) ?: 0
+        val defaultBps = (AndroidScreenCastEngine.recommendedBitrateMbps(realW, realH, maxEdge, codecMime) * 1_000_000f).toInt()
+        val initBitrate = intent?.getIntExtra(EXTRA_BITRATE_BPS, defaultBps) ?: defaultBps
+        val (scaledW, scaledH) = AndroidScreenCastEngine.computeScaledSize(realW, realH, maxEdge)
+        // Stop any previous cast cleanly BEFORE opening the new outbound CVMD transport!
+        castEngine = null
+        AndroidMediaSessionHub.stopActiveCast()
+        dev.coval.app.media.CvmdMediaTransport.startOutbound(this, peerId)
+        lateinit var engine: AndroidScreenCastEngine
+        engine = AndroidScreenCastEngine(
+            projection = projection,
+            initialWidth = scaledW,
+            initialHeight = scaledH,
+            densityDpi = dm.densityDpi,
+            mimeType = codecMime,
+            abr = dev.coval.core.media.MediaAbrController(initBitrate),
+            getBufferedBytes = { AndroidMediaSessionHub.getVideoBufferedBytes(peerId) },
+            onFragmentReady = { frag -> AndroidMediaSessionHub.sendVideoFragment(peerId, frag) },
+            onEncodedAccessUnit = { f, w, h, ts, bytes ->
+                dev.coval.app.media.CvmdMediaTransport.enqueueFrame(peerId, f, w, h, ts, bytes)
+            },
+            onStopped = {
+                if (castEngine === engine) {
+                    castEngine = null
+                    dev.coval.app.media.CvmdMediaTransport.stopOutbound()
+                    stopSelf()
+                }
+            }
+        )
+        val hasMic = intent?.getBooleanExtra(EXTRA_HAS_MIC, false) ?: false
+        val audioEngine = if (hasMic) {
+            dev.coval.app.media.AndroidAudioCaptureEngine(
+                onPacketReady = { pkt -> AndroidMediaSessionHub.sendAudioFragment(peerId, pkt) }
+            )
+        } else {
+            null
+        }
+        castEngine = engine
+        AndroidMediaSessionHub.attachCastEngine(peerId, sessionId, engine, audioEngine)
+        engine.start()
+        audioEngine?.start()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

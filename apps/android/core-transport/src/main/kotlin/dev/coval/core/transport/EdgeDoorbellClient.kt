@@ -17,11 +17,21 @@ data class EdgeWakeOutcome(
     val retryAfterSec: Int?
 )
 
+data class EdgeHealthOutcome(
+    val ok: Boolean,
+    val statusCode: Int,
+    val errorMessage: String? = null
+)
+
 /**
  * Optional self-hosted Cloudflare Edge doorbell client (HTTPS-only, zero hardcoded endpoints).
  */
 object EdgeDoorbellClient {
     private val secureRandom = SecureRandom()
+
+    fun resolveClientCertFile(filesDir: File): File? =
+        File(filesDir, "edge-client.pfx").takeIf { it.exists() }
+            ?: File(filesDir, "edge-client.p12").takeIf { it.exists() }
 
     fun computeCallerProofHex(
         callerAuthPubHashHex: String,
@@ -36,19 +46,48 @@ object EdgeDoorbellClient {
         return bytesToHex(mac.doFinal(payload.toByteArray(Charsets.UTF_8)))
     }
 
-    fun checkHealth(baseUrl: String, bearerToken: String? = null, clientPfxFile: File? = null): Boolean {
+    fun checkHealth(baseUrl: String, bearerToken: String? = null, clientPfxFile: File? = null): Boolean =
+        checkHealthDetailed(baseUrl, bearerToken, clientPfxFile).ok
+
+    fun checkHealthDetailed(baseUrl: String, bearerToken: String? = null, clientPfxFile: File? = null): EdgeHealthOutcome {
         val normalized = requireHttpsBaseUrl(baseUrl)
         val conn = (URL("${normalized}health").openConnection() as HttpsURLConnection).apply {
             requestMethod = "GET"
-            connectTimeout = 6_000
-            readTimeout = 6_000
+            connectTimeout = 12_000
+            readTimeout = 12_000
             if (!bearerToken.isNullOrBlank()) {
                 setRequestProperty("Authorization", "Bearer ${bearerToken.trim()}")
             }
             applyOptionalClientCert(this, clientPfxFile)
         }
         return try {
-            conn.responseCode in 200..299
+            val code = conn.responseCode
+            EdgeHealthOutcome(code in 200..299, code, null)
+        } catch (t: Throwable) {
+            EdgeHealthOutcome(false, 0, t.message ?: t.javaClass.simpleName)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun fetchTurnIceUrls(baseUrl: String, bearerToken: String? = null, clientPfxFile: File? = null): Array<String> {
+        val normalized = requireHttpsBaseUrl(baseUrl)
+        val conn = (URL("${normalized}v1/turn-credentials").openConnection() as HttpsURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 10_000
+            readTimeout = 10_000
+            if (!bearerToken.isNullOrBlank()) {
+                setRequestProperty("Authorization", "Bearer ${bearerToken.trim()}")
+            }
+            applyOptionalClientCert(this, clientPfxFile)
+        }
+        return try {
+            if (conn.responseCode !in 200..299) return emptyArray()
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val arrMatch = Regex("\"iceUrls\"\\s*:\\s*\\[([^\\]]*)\\]").find(body) ?: return emptyArray()
+            Regex("\"([^\"]+)\"").findAll(arrMatch.groupValues[1]).map { it.groupValues[1] }.toList().toTypedArray()
+        } catch (_: Throwable) {
+            emptyArray()
         } finally {
             conn.disconnect()
         }

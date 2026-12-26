@@ -1,9 +1,12 @@
 package dev.coval.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,10 +15,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -29,6 +30,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.coval.app.service.RemoteVfsEntry
@@ -43,6 +46,7 @@ private data class TimelineDayGroup(
     val photos: List<RemoteVfsEntry>
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AllPhotosGalleryPage(
     peerId: String,
@@ -52,6 +56,9 @@ internal fun AllPhotosGalleryPage(
     onBack: () -> Unit,
     onOpenFile: (RemoteVfsEntry) -> Unit
 ) {
+    BackHandler { onBack() }
+    val context = LocalContext.current
+    val view = LocalView.current
     val groups = remember(photos) { groupPhotosByDay(photos) }
 
     Column(
@@ -72,17 +79,15 @@ internal fun AllPhotosGalleryPage(
         if (photos.isEmpty()) {
             Text("暂无照片", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = if (isExpandedScreen) 180.dp else 156.dp),
+            LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 84.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                groups.forEach { group ->
-                    item(span = { GridItemSpan(maxLineSpan) }, key = "day-${group.dateKey}") {
+                items(groups, key = { it.dateKey }) { group ->
+                    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp),
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -99,9 +104,44 @@ internal fun AllPhotosGalleryPage(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                    }
-                    items(group.photos, key = { it.posixPath }) { entry ->
-                        RemotePhotoThumbCard(peerId = peerId, entry = entry, onClick = { onOpenFile(entry) }, fillWidth = true)
+                        if (isExpandedScreen) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                group.photos.forEach { entry ->
+                                    RemotePhotoThumbCard(
+                                        peerId = peerId,
+                                        entry = entry,
+                                        onClick = { onOpenFile(entry) },
+                                        fillWidth = false,
+                                        onLongClick = { startCovalFileDragOut(view, context, peerId, entry) }
+                                    )
+                                }
+                            }
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                group.photos.chunked(2).forEach { rowPhotos ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        rowPhotos.forEach { entry ->
+                                            RemotePhotoThumbCard(
+                                                peerId = peerId,
+                                                entry = entry,
+                                                onClick = { onOpenFile(entry) },
+                                                modifier = Modifier.weight(1f),
+                                                fillWidth = true,
+                                                onLongClick = { startCovalFileDragOut(view, context, peerId, entry) }
+                                            )
+                                        }
+                                        if (rowPhotos.size == 1) Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -34,6 +34,15 @@ class AndroidPeerServer(
     companion object {
         private val activeInboundClients = ConcurrentHashMap<String, LanTlsClient>()
 
+        fun hasActiveInbound(peerDeviceId: String): Boolean = activeInboundClients.containsKey(peerDeviceId)
+
+        /** Drops every inbound LAN link silently (used when this device's Wi-Fi changed). */
+        fun closeAllInbound() {
+            val all = activeInboundClients.values.toList()
+            activeInboundClients.clear()
+            all.forEach { runCatching { it.close() } }
+        }
+
         fun disconnectInbound(peerDeviceId: String, sendDisconnectFrame: Boolean = true) {
             val client = activeInboundClients.remove(peerDeviceId) ?: return
             if (sendDisconnectFrame) {
@@ -119,11 +128,18 @@ class AndroidPeerServer(
         var remotePlatform = "unknown"
         runCatching {
             live.use { conn ->
-                // Same-port "CVDT" magic demux for zero-Base64 binary data pool connections.
-                if (conn.peekIsCvdtDataStream()) {
-                    conn.setReadTimeout(0)
-                    CvdtDataServer.handleConnection(peerId, conn.rawInputStream, conn.rawOutputStream)
-                    return@use
+                // Same-port "CVDT"/"CVMD" magic demux for binary data pool & real-time video streams.
+                when (conn.peekStreamKind()) {
+                    "CVDT" -> {
+                        conn.setReadTimeout(0)
+                        CvdtDataServer.handleConnection(peerId, conn.rawInputStream, conn.rawOutputStream)
+                        return@use
+                    }
+                    "CVMD" -> {
+                        conn.setReadTimeout(0)
+                        dev.coval.app.media.CvmdMediaTransport.handleIncomingStream(context, peerId, conn.rawInputStream)
+                        return@use
+                    }
                 }
                 val helloRaw = conn.receiveControlJsonOrNull() ?: error("Peer closed before hello")
                 val helloEnv = JSONObject(helloRaw)
@@ -166,6 +182,7 @@ class AndroidPeerServer(
                 val isTrusted = AndroidTrustStore.loadAll(context).any { it.deviceId == peerId }
                 val isMobilePeer = remotePlatform == "android" || remotePlatform == "tablet"
                 if (isTrusted) {
+                    dev.coval.app.network.WanAutoDialCoordinator.closeRelay(peerId)
                     UsbHandshakeRunner.clearUserDisconnected(peerId)
                     AndroidTrustStore.saveOrUpdate(context, dev.coval.app.security.TrustedPeer(peerId, peerName, remotePlatform, remoteHost, 47820))
                     if (isMobilePeer && UsbHandshakeRunner.hasActiveClient(peerId)) {
@@ -178,24 +195,32 @@ class AndroidPeerServer(
                         }
                     }
                     activeInboundClients.put(peerId, conn)?.let { old -> runCatching { old.close() } }
-                    LivePeerRegistry.markConnected(peerId, "已连接「$peerName」")
+                    LivePeerRegistry.markConnected(peerId, "已连接「$peerName」", linkKind = "Wi-Fi")
                 }
 
                 // For Android-to-Android, enable kernel TCP KeepAlive (285s / 20s / 3)
                 // and long read timeout so sleeping mobile peers stay linked with minimal battery cost.
                 if (isMobilePeer) {
                     conn.applyKernelTcpKeepAlive(idleSec = 285, intervalSec = 20, count = 3)
-                    conn.setReadTimeout(360_000)
+                    conn.setReadTimeout(LinkHeartbeat.MOBILE_READ_TIMEOUT_MS)
                 } else {
-                    conn.setReadTimeout(70_000)
+                    conn.setReadTimeout(40_000)
                 }
+                val hbStop = if (isMobilePeer) LinkHeartbeat.start(conn) else null
 
                 val synergySender: (String) -> Unit = { json -> conn.sendControlJson(json) }
                 AndroidSynergyHub.init(context)
-                AndroidSynergyHub.registerSender(peerId, synergySender)
                 val salt = if (bootId <= remoteBootId) "$bootId:$remoteBootId" else "$remoteBootId:$bootId"
                 val cvdtCreds = CvdtProtocol.deriveSessionCredentials(localSpkiFp, live.peer.remoteSpkiFingerprint, salt)
-                CvdtDataClientPool.registerEndpoint(peerId, remoteHost, 47820, cvdtCreds)
+                var synergyRegistered = false
+                fun ensureTrustedSynergyRegistered() {
+                    if (!synergyRegistered && AndroidTrustStore.loadAll(context).any { it.deviceId == peerId }) {
+                        synergyRegistered = true
+                        AndroidSynergyHub.registerSender(peerId, synergySender)
+                        CvdtDataClientPool.registerEndpoint(peerId, remoteHost, 47820, cvdtCreds)
+                    }
+                }
+                if (isTrusted) ensureTrustedSynergyRegistered()
                 try {
                 while (running.get()) {
                     val raw = conn.receiveControlJsonOrNull() ?: break
@@ -212,9 +237,16 @@ class AndroidPeerServer(
                                     replyTo = env.optString("id")
                                 )
                             )
-                            val revealRaw = conn.receiveControlJsonOrNull() ?: break
-                            val revealEnv = JSONObject(revealRaw)
-                            if (revealEnv.optString("type") != "sas_reveal") break
+                            var revealEnv: JSONObject? = null
+                            for (attempt in 0 until 8) {
+                                val nextRaw = conn.receiveControlJsonOrNull() ?: break
+                                val nextEnv = JSONObject(nextRaw)
+                                if (nextEnv.optString("type") == "sas_reveal") {
+                                    revealEnv = nextEnv
+                                    break
+                                }
+                            }
+                            if (revealEnv == null) break
                             val nonceInitHex = revealEnv.getJSONObject("payload").getString("nonceInitiatorHex")
                             val sasCode = responder.verifyRevealAndDerive(nonceInitHex).getOrThrow()
                             conn.sendControlJson(
@@ -245,6 +277,7 @@ class AndroidPeerServer(
                             }
                             if (AndroidTrustStore.loadAll(context).any { it.deviceId == peerId }) {
                                 activeInboundClients[peerId] = conn
+                                ensureTrustedSynergyRegistered()
                                 LivePeerRegistry.markConnected(peerId, "已连接「$peerName」")
                             }
                         }
@@ -256,6 +289,7 @@ class AndroidPeerServer(
                     }
                 }
                 } finally {
+                    hbStop?.set(true)
                     activeInboundClients.remove(peerId, conn)
                     AndroidSynergyHub.unregisterSender(peerId, synergySender)
                 }
@@ -270,7 +304,7 @@ class AndroidPeerServer(
                 errorCode = err.javaClass.simpleName
             )
         }
-        if (!UsbHandshakeRunner.hasActiveClient(peerId)) {
+        if (!UsbHandshakeRunner.hasActiveClient(peerId) && !dev.coval.app.network.WanAutoDialCoordinator.isWanConnected(peerId)) {
             LivePeerRegistry.markDisconnected(peerId)
         }
     }

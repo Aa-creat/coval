@@ -38,6 +38,7 @@ data class PendingSasPrompt(
 object LivePeerRegistry {
     private val peers = ConcurrentHashMap<String, DiscoveredPeer>()
     private val connectedIds = ConcurrentHashMap.newKeySet<String>()
+    private val peerLinkKinds = ConcurrentHashMap<String, String>()
     private val listeners = CopyOnWriteArrayList<(List<DiscoveredPeer>) -> Unit>()
 
     @Volatile
@@ -70,8 +71,9 @@ object LivePeerRegistry {
         notifyChanged()
     }
 
-    fun markConnected(deviceId: String, status: String) {
+    fun markConnected(deviceId: String, status: String, linkKind: String = "Wi-Fi") {
         connectedIds.add(deviceId)
+        peerLinkKinds[deviceId] = linkKind
         lastPairingStatus = status
         pendingSas = null
         notifyChanged()
@@ -79,10 +81,12 @@ object LivePeerRegistry {
 
     fun markDisconnected(deviceId: String) {
         connectedIds.remove(deviceId)
+        peerLinkKinds.remove(deviceId)
         notifyChanged()
     }
 
     fun connectedSnapshot(): Set<String> = connectedIds.toSet()
+    fun linkKindSnapshot(): Map<String, String> = peerLinkKinds.toMap()
 
     fun showSasPrompt(prompt: PendingSasPrompt) {
         pendingSas = prompt

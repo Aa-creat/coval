@@ -14,6 +14,8 @@ export { SignalBoxDO, WakeGateDO };
 export interface Env {
   K_GW_HEX?: string;
   EDGE_ISSUE_TOKEN?: string;
+  CF_TURN_KEY_ID?: string;
+  CF_TURN_API_TOKEN?: string;
   FCM_PROJECT_ID?: string;
   FCM_ACCESS_TOKEN?: string;
   WAKE_GATE_DO: DurableObjectNamespace;
@@ -76,6 +78,44 @@ export default {
 
     if (request.method === "GET" && url.pathname === "/health") {
       return secureJson({ ok: true }, 200);
+    }
+
+    if ((request.method === "GET" || request.method === "POST") && url.pathname === "/v1/turn-credentials") {
+      if (!env.CF_TURN_KEY_ID || !env.CF_TURN_API_TOKEN) {
+        return secureJson({ error: "turn_not_configured" }, 503);
+      }
+      const cfResp = await fetch(
+        `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(env.CF_TURN_KEY_ID)}/credentials/generate-ice-servers`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${env.CF_TURN_API_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ ttl: 3600 }),
+        },
+      );
+      if (!cfResp.ok) {
+        return secureJson({ error: "turn_upstream_failed", status: cfResp.status }, 502);
+      }
+      const data = (await cfResp.json()) as {
+        iceServers?: Array<{ urls?: string | string[]; username?: string; credential?: string }>;
+      };
+      const iceUrls: string[] = [];
+      for (const entry of data.iceServers ?? []) {
+        const rawUrls = Array.isArray(entry.urls) ? entry.urls : entry.urls ? [entry.urls] : [];
+        for (const u of rawUrls) {
+          if (u.startsWith("stun:")) {
+            iceUrls.push(u);
+          } else if ((u.startsWith("turn:") || u.startsWith("turns:")) && entry.username && entry.credential) {
+            const schemeIdx = u.indexOf(":");
+            const scheme = u.slice(0, schemeIdx);
+            const rest = u.slice(schemeIdx + 1);
+            iceUrls.push(`${scheme}:${encodeURIComponent(entry.username)}:${encodeURIComponent(entry.credential)}@${rest}`);
+          }
+        }
+      }
+      return secureJson({ iceUrls, ttlSec: 3600 }, 200);
     }
 
     if (request.method === "POST" && url.pathname === "/v1/ticket/issue") {
@@ -198,6 +238,19 @@ export default {
           }),
         }),
       );
+    }
+
+    if (url.pathname.startsWith("/v1/relay/")) {
+      const roomId = url.pathname.slice("/v1/relay/".length).toLowerCase();
+      if (!isHexString(roomId, 64)) {
+        return secureJson({ error: "invalid_room_id" }, 400);
+      }
+      if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
+        return secureJson({ error: "websocket_required" }, 426);
+      }
+      const id = env.SIGNAL_BOX_DO.idFromName(`relay:${roomId}`);
+      const stub = env.SIGNAL_BOX_DO.get(id);
+      return stub.fetch(request);
     }
 
     if (url.pathname.startsWith("/v1/signal/")) {

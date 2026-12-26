@@ -27,10 +27,15 @@ public sealed record EdgeWakeRequest(
 
 public sealed record EdgeWakeResult(int StatusCode, bool Accepted, int? RetryAfterSec);
 
+public sealed record EdgeTurnCredentialsResponse(
+    [property: JsonPropertyName("iceUrls")] string[] IceUrls,
+    [property: JsonPropertyName("ttlSec")] int TtlSec);
+
 [JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(EdgeTicketIssueRequest))]
 [JsonSerializable(typeof(EdgeTicketIssueResponse))]
 [JsonSerializable(typeof(EdgeWakeRequest))]
+[JsonSerializable(typeof(EdgeTurnCredentialsResponse))]
 internal sealed partial class EdgeJsonContext : JsonSerializerContext;
 
 /// <summary>
@@ -51,7 +56,28 @@ public sealed class EdgeDoorbellClient : IDisposable
 
     public static EdgeDoorbellClient CreateWithOptionalPfx(string? pfxPath, string password = "")
     {
-        var handler = new HttpClientHandler();
+        (HttpClient http, X509Certificate2? cert) = CreateHttpClientAndCert(pfxPath, password);
+        return new EdgeDoorbellClient(http, ownsHttp: true, ownedCert: cert);
+    }
+
+    public static HttpClient CreateHttpClientWithOptionalPfx(string? pfxPath, string password = "")
+    {
+        (HttpClient http, _) = CreateHttpClientAndCert(pfxPath, password);
+        return http;
+    }
+
+    public static string? ResolveClientCertPath(string dataDir)
+    {
+        string pfx = Path.Combine(dataDir, "edge-client.pfx");
+        if (File.Exists(pfx)) return pfx;
+        string p12 = Path.Combine(dataDir, "edge-client.p12");
+        if (File.Exists(p12)) return p12;
+        return null;
+    }
+
+    private static (HttpClient Http, X509Certificate2? Cert) CreateHttpClientAndCert(string? pfxPath, string password)
+    {
+        var handler = new HttpClientHandler { ClientCertificateOptions = ClientCertificateOption.Manual };
         X509Certificate2? cert = null;
         if (!string.IsNullOrWhiteSpace(pfxPath) && File.Exists(pfxPath))
         {
@@ -61,22 +87,8 @@ public sealed class EdgeDoorbellClient : IDisposable
                 X509KeyStorageFlags.UserKeySet);
             handler.ClientCertificates.Add(cert);
         }
-        var http = new HttpClient(handler, disposeHandler: true) { Timeout = TimeSpan.FromSeconds(8) };
-        return new EdgeDoorbellClient(http, ownsHttp: true, ownedCert: cert);
-    }
-
-    public static HttpClient CreateHttpClientWithOptionalPfx(string? pfxPath, string password = "")
-    {
-        var handler = new HttpClientHandler();
-        if (!string.IsNullOrWhiteSpace(pfxPath) && File.Exists(pfxPath))
-        {
-            X509Certificate2 cert = X509CertificateLoader.LoadPkcs12FromFile(
-                pfxPath,
-                password,
-                X509KeyStorageFlags.UserKeySet);
-            handler.ClientCertificates.Add(cert);
-        }
-        return new HttpClient(handler, disposeHandler: true) { Timeout = TimeSpan.FromSeconds(8) };
+        var http = new HttpClient(handler, disposeHandler: true) { Timeout = TimeSpan.FromSeconds(15) };
+        return (http, cert);
     }
 
     public void Dispose()
@@ -99,6 +111,12 @@ public sealed class EdgeDoorbellClient : IDisposable
 
     public async Task<bool> CheckHealthAsync(Uri baseUri, string? bearerToken = null, CancellationToken cancellationToken = default)
     {
+        (bool ok, _) = await CheckHealthDetailedAsync(baseUri, bearerToken, cancellationToken).ConfigureAwait(false);
+        return ok;
+    }
+
+    public async Task<(bool Ok, int StatusCode)> CheckHealthDetailedAsync(Uri baseUri, string? bearerToken = null, CancellationToken cancellationToken = default)
+    {
         EnsureHttps(baseUri);
         Uri target = new(EnsureTrailingSlash(baseUri), "health");
         using var req = new HttpRequestMessage(HttpMethod.Get, target);
@@ -107,7 +125,23 @@ public sealed class EdgeDoorbellClient : IDisposable
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken.Trim());
         }
         using HttpResponseMessage res = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
-        return res.IsSuccessStatusCode;
+        return (res.IsSuccessStatusCode, (int)res.StatusCode);
+    }
+
+    public async Task<string[]> FetchTurnIceUrlsAsync(Uri baseUri, string? bearerToken = null, CancellationToken cancellationToken = default)
+    {
+        EnsureHttps(baseUri);
+        Uri target = new(EnsureTrailingSlash(baseUri), "v1/turn-credentials");
+        using var req = new HttpRequestMessage(HttpMethod.Get, target);
+        if (!string.IsNullOrWhiteSpace(bearerToken))
+        {
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken.Trim());
+        }
+        using HttpResponseMessage res = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
+        if (!res.IsSuccessStatusCode) return [];
+        string body = await res.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        EdgeTurnCredentialsResponse? parsed = JsonSerializer.Deserialize(body, EdgeJsonContext.Default.EdgeTurnCredentialsResponse);
+        return parsed?.IceUrls ?? [];
     }
 
     public async Task<EdgeTicketIssueResponse?> IssueWakeTicketAsync(

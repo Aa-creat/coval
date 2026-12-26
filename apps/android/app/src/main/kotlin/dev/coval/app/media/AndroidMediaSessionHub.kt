@@ -1,0 +1,273 @@
+package dev.coval.app.media
+
+import android.os.SystemClock
+import dev.coval.core.media.InputDeadmanGuard
+import dev.coval.core.media.MediaAbrController
+import dev.coval.core.media.MediaFrameReassembler
+import dev.coval.core.media.MinRttClockSync
+import dev.coval.core.media.RtcSignalPayload
+import dev.coval.core.transport.WanBackoffScheduler
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+
+data class ActiveMediaSessionState(
+    val peerId: String,
+    val sessionId: String,
+    val isCastingOut: Boolean,
+    val currentBitrateBps: Int,
+    val lastSrttMs: Double
+)
+
+object AndroidMediaSessionHub {
+    private val sessions = ConcurrentHashMap<String, PeerMediaRuntime>()
+    private val _activeSession = MutableStateFlow<ActiveMediaSessionState?>(null)
+    val activeSession: StateFlow<ActiveMediaSessionState?> = _activeSession.asStateFlow()
+    private val _pendingCastRequestPeerId = MutableStateFlow<String?>(null)
+    val pendingCastRequestPeerId: StateFlow<String?> = _pendingCastRequestPeerId.asStateFlow()
+    val wanBackoff = WanBackoffScheduler()
+
+    fun consumePendingCastRequest() {
+        _pendingCastRequestPeerId.value = null
+    }
+
+    @Volatile private var activeCastEngine: AndroidScreenCastEngine? = null
+    @Volatile private var activeAudioEngine: AndroidAudioCaptureEngine? = null
+    @Volatile private var activeCastPeerId: String? = null
+    @Volatile private var activeCastSessionId: String? = null
+
+    private class PeerMediaRuntime(
+        val reassembler: MediaFrameReassembler = MediaFrameReassembler(),
+        val abr: MediaAbrController = MediaAbrController(),
+        val clockSync: MinRttClockSync = MinRttClockSync(),
+        val inputGuard: InputDeadmanGuard = InputDeadmanGuard(),
+        @Volatile var rtcSession: AndroidRtcPeerSession? = null
+    )
+
+    fun attachCastEngine(
+        peerId: String,
+        sessionId: String,
+        engine: AndroidScreenCastEngine,
+        audioEngine: AndroidAudioCaptureEngine? = null
+    ) {
+        stopActiveCast()
+        activeCastPeerId = peerId
+        activeCastSessionId = sessionId
+        activeCastEngine = engine
+        activeAudioEngine = audioEngine
+        wanBackoff.setMediaActive(true)
+        val rt = sessions.getOrPut(peerId) { PeerMediaRuntime() }
+        _activeSession.value = ActiveMediaSessionState(peerId, sessionId, true, rt.abr.currentBitrateBps, 0.0)
+    }
+
+    fun sendVideoFragment(peerId: String, packet: ByteArray): Boolean {
+        val rtc = sessions[peerId]?.rtcSession ?: return false
+        return rtc.sendVideoFragment(packet)
+    }
+
+    fun sendAudioFragment(peerId: String, packet: ByteArray): Boolean {
+        val rtc = sessions[peerId]?.rtcSession ?: return false
+        return rtc.sendAudioFragment(packet)
+    }
+
+    fun getVideoBufferedBytes(peerId: String): Long =
+        sessions[peerId]?.rtcSession?.getVideoBufferedBytes() ?: 0L
+
+    fun updateActiveCastBitrate(bitrateBps: Int) {
+        activeCastEngine?.applyBitrate(bitrateBps)
+        val cur = _activeSession.value ?: return
+        _activeSession.value = cur.copy(currentBitrateBps = bitrateBps)
+    }
+
+    fun updateActiveCastMaxEdge(maxLongEdge: Int) {
+        activeCastEngine?.setMaxLongEdge(maxLongEdge)
+    }
+
+    fun startRtcOffer(
+        peerId: String,
+        sessionId: String,
+        bindAddress: String?,
+        iceServers: Array<String>,
+        signalSender: (String) -> Unit
+    ) {
+        val rt = sessions.getOrPut(peerId) { PeerMediaRuntime() }
+        rt.rtcSession?.close()
+        val session = AndroidRtcPeerSession(
+            peerId = peerId,
+            sessionId = sessionId,
+            bindAddress = bindAddress,
+            iceServers = iceServers,
+            onLocalSignal = { sig -> runCatching { signalSender(buildSignalEnvelope(sig)) } }
+        )
+        rt.rtcSession = session
+        session.openAsOfferer()
+    }
+
+    fun stopActiveCast() {
+        val engine = activeCastEngine
+        val audio = activeAudioEngine
+        val peer = activeCastPeerId
+        activeCastEngine = null
+        activeAudioEngine = null
+        activeCastPeerId = null
+        activeCastSessionId = null
+        wanBackoff.setMediaActive(false)
+        engine?.stop()
+        audio?.stop()
+        if (peer != null) {
+            sessions[peer]?.rtcSession?.close()
+            sessions[peer]?.rtcSession = null
+        }
+        _activeSession.value = null
+    }
+
+    fun handleIncomingRtcSignal(
+        peerId: String,
+        payload: JSONObject,
+        replySender: (String) -> Unit,
+        iceServers: Array<String> = arrayOf("stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"),
+        onControlOpen: ((AndroidRtcPeerSession) -> Unit)? = null,
+        onControlClosed: (() -> Unit)? = null,
+        onControlMessage: ((ByteArray, AndroidRtcPeerSession) -> Unit)? = null
+    ) {
+        val kind = payload.optString("kind")
+        val sessionId = payload.optString("sessionId")
+        val rt = sessions.getOrPut(peerId) { PeerMediaRuntime() }
+
+        when (kind) {
+            "cast_request" -> {
+                _pendingCastRequestPeerId.value = peerId
+            }
+            "offer" -> {
+                val sdp = payload.optString("sdp")
+                if (sdp.isNotBlank()) {
+                    rt.rtcSession?.close()
+                    lateinit var session: AndroidRtcPeerSession
+                    session = AndroidRtcPeerSession(
+                        peerId = peerId,
+                        sessionId = sessionId,
+                        bindAddress = null,
+                        iceServers = iceServers,
+                        onLocalSignal = { sig -> runCatching { replySender(buildSignalEnvelope(sig)) } },
+                        onMediaPacket = { ch, data -> if (ch == "media-ctrl") onControlMessage?.invoke(data, session) },
+                        onControlOpen = { onControlOpen?.invoke(session) },
+                        onControlClosed = { onControlClosed?.invoke() }
+                    )
+                    rt.rtcSession = session
+                    session.acceptRemoteOffer(sdp)
+                } else {
+                    val ack = buildSignalEnvelope(
+                        RtcSignalPayload(
+                            sessionId = sessionId,
+                            kind = "telemetry",
+                            windowId = payload.optString("windowId").takeIf { it.isNotBlank() },
+                            bitrateBps = rt.abr.currentBitrateBps
+                        )
+                    )
+                    runCatching { replySender(ack) }
+                }
+            }
+            "answer" -> {
+                val sdp = payload.optString("sdp")
+                if (sdp.isNotBlank()) rt.rtcSession?.acceptRemoteAnswer(sdp)
+            }
+            "ice" -> {
+                val cand = payload.optString("candidate")
+                val mid = payload.optString("mid")
+                if (cand.isNotBlank()) rt.rtcSession?.addRemoteCandidate(cand, mid)
+            }
+            "pli" -> {
+                if (peerId == activeCastPeerId) {
+                    activeCastEngine?.requestSyncFrame()
+                    val srtt = payload.optDouble("srttMs", 0.0)
+                    val nextBps = rt.abr.updateBitrate(getVideoBufferedBytes(peerId), srtt, 0.0, pliTriggered = true)
+                    activeCastEngine?.applyBitrate(nextBps)
+                    updateState(peerId, sessionId, nextBps, srtt)
+                }
+            }
+            "telemetry" -> {
+                val winId = payload.optString("windowId", "")
+                if (winId.startsWith("res:") && peerId == activeCastPeerId) {
+                    val edge = winId.removePrefix("res:").toIntOrNull() ?: 0
+                    activeCastEngine?.setMaxLongEdge(edge)
+                }
+                val requestedBps = payload.optInt("bitrateBps", 0)
+                if (requestedBps > 0 && peerId == activeCastPeerId) {
+                    val clamped = requestedBps.coerceIn(MediaAbrController.MIN_BITRATE_BPS, 50_000_000)
+                    activeCastEngine?.applyBitrate(clamped)
+                    updateState(peerId, sessionId, clamped, 0.0)
+                    return
+                }
+                if (winId.startsWith("res:")) return
+                val srtt = payload.optDouble("srttMs", 0.0)
+                val minRtt = if (rt.clockSync.minRttUs.isFinite()) rt.clockSync.minRttUs / 1000.0 else 0.0
+                wanBackoff.updateRtt(srtt, minRtt)
+                val nextBps = rt.abr.updateBitrate(getVideoBufferedBytes(peerId), srtt, minRtt, pliTriggered = false)
+                if (peerId == activeCastPeerId) {
+                    activeCastEngine?.applyBitrate(nextBps)
+                    updateState(peerId, sessionId, nextBps, srtt)
+                }
+            }
+            "stop" -> {
+                if (peerId == activeCastPeerId) {
+                    stopActiveCast()
+                } else {
+                    rt.rtcSession?.close()
+                    rt.rtcSession = null
+                }
+            }
+        }
+    }
+
+    fun handleIncomingInputEvent(peerId: String, payload: JSONObject) {
+        val rt = sessions.getOrPut(peerId) { PeerMediaRuntime() }
+        val nowMs = SystemClock.elapsedRealtime()
+        when (payload.optString("kind")) {
+            "heartbeat" -> rt.inputGuard.onHeartbeat(nowMs)
+            "key_down" -> rt.inputGuard.onKeyState(payload.optInt("code"), true, nowMs)
+            "key_up" -> rt.inputGuard.onKeyState(payload.optInt("code"), false, nowMs)
+            "mouse_btn" -> rt.inputGuard.onMouseButton(payload.optInt("code"), payload.optBoolean("down"), nowMs)
+            "release_all" -> rt.inputGuard.releaseAll()
+        }
+    }
+
+    fun tickDeadmanGuards() {
+        val nowMs = SystemClock.elapsedRealtime()
+        sessions.values.forEach { it.inputGuard.checkTimeoutAndRelease(nowMs) }
+    }
+
+    fun buildSignalEnvelope(signal: RtcSignalPayload): String {
+        val payload = JSONObject().apply {
+            put("sessionId", signal.sessionId)
+            put("kind", signal.kind)
+            signal.sdp?.let { put("sdp", it) }
+            signal.candidate?.let { put("candidate", it) }
+            signal.mid?.let { put("mid", it) }
+            signal.windowId?.let { put("windowId", it) }
+            signal.streamEpoch?.let { put("streamEpoch", it) }
+            signal.srttMs?.let { put("srttMs", it) }
+            signal.bitrateBps?.let { put("bitrateBps", it) }
+        }
+        return JSONObject().apply {
+            put("v", 5)
+            put("id", "rtc-${SystemClock.elapsedRealtimeNanos()}")
+            put("monoMs", SystemClock.elapsedRealtime())
+            put("type", "rtc_signal")
+            put("payload", payload)
+        }.toString()
+    }
+
+    private fun updateState(peerId: String, sessionId: String, bitrateBps: Int, srttMs: Double) {
+        if (peerId == activeCastPeerId) {
+            _activeSession.value = ActiveMediaSessionState(
+                peerId = peerId,
+                sessionId = sessionId.ifBlank { activeCastSessionId.orEmpty() },
+                isCastingOut = true,
+                currentBitrateBps = bitrateBps,
+                lastSrttMs = srttMs
+            )
+        }
+    }
+}

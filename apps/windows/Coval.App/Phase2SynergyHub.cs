@@ -29,6 +29,7 @@ internal sealed record DeviceClipboardState(
 internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
 {
     private readonly DeviceIdentity _identity;
+    private readonly TrustStore _trustStore;
     private readonly ConcurrentDictionary<string, LanTlsSessionTransport> _activeTransports = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<VfsListResultPayload>> _pendingVfsList = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<VfsStatResultPayload>> _pendingVfsStat = new(StringComparer.Ordinal);
@@ -43,40 +44,41 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
     private readonly WinFspDriveHost _winFspHost;
     private readonly ConcurrentDictionary<string, string> _peerPlatforms = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _pendingUnmounts = new(StringComparer.Ordinal);
+    public Coval.Core.Media.Phase3MediaSessionHub MediaHub { get; } = new();
     private readonly HashSet<string> _syncedClipHashes = new(StringComparer.Ordinal);
     private DispatcherQueue? _dispatcher;
     private string _lastAppliedClipHash = string.Empty;
+    private long _suppressLocalClipEchoUntilMonoMs;
     private bool _clipboardHooked;
 
     public event Action? StateChanged;
 
     public Phase2SynergyHub(DeviceIdentity identity, TrustStore trustStore)
     {
-        _identity = identity;
+        _identity = identity; _trustStore = trustStore;
         _cvdtServer = new CvdtDataServer(_cvdtRegistry);
         _cvdtPool = new CvdtDataClientPool(identity, trustStore, _cvdtRegistry);
         _winFspHost = new WinFspDriveHost(this);
     }
 
+    public DeviceIdentity Identity => _identity;
+    public TrustStore TrustStore => _trustStore;
+    public (string Host, int Port)? GetPeerEndpoint(string peerId) =>
+        _cvdtRegistry.TryGet(peerId, out var ep) && ep is not null && !string.IsNullOrWhiteSpace(ep.RemoteHost) ? (ep.RemoteHost, ep.RemotePort > 0 ? ep.RemotePort : LanHubEngine.DefaultControlPort) :
+        _activeTransports.TryGetValue(peerId, out var tr) && !string.IsNullOrWhiteSpace(tr.RemoteHostAddress) ? (tr.RemoteHostAddress, LanHubEngine.DefaultControlPort) : null;
+
     public void AttachUiDispatcher(DispatcherQueue dispatcher)
     {
         _dispatcher = dispatcher;
-        if (!_clipboardHooked)
-        {
-            _clipboardHooked = true;
-            Clipboard.ContentChanged += OnLocalClipboardChanged;
-            Clipboard.HistoryChanged += OnLocalClipboardHistoryChanged;
-        }
+        if (!_clipboardHooked) { _clipboardHooked = true; Clipboard.ContentChanged += OnLocalClipboardChanged; Clipboard.HistoryChanged += OnLocalClipboardHistoryChanged; }
         if (_winFspHost.IsAvailable) WinFspDriveHost.CleanupLegacyCloudSyncEntry();
-        _dispatcher.TryEnqueue(async () =>
-        {
-            await LoadWindowsClipboardHistoryAsync();
-            await CaptureLocalClipboardAsync(targetTransport: null, broadcastAll: false);
-        });
+        Phase3MediaUiHelper.AttachRuntime(this);
+        _dispatcher.TryEnqueue(async () => { try { await LoadWindowsClipboardHistoryAsync(); await CaptureLocalClipboardAsync(targetTransport: null, broadcastAll: false); } catch { } });
     }
 
     public string? GetMountPoint(string peerId) => _winFspHost.GetMountPoint(peerId);
     public string GetPeerPlatform(string peerId) => _peerPlatforms.TryGetValue(peerId, out string? p) ? p : "android";
+    public DispatcherQueue? UiDispatcher => _dispatcher;
     public void TriggerUiRefresh() => _dispatcher?.TryEnqueue(() => StateChanged?.Invoke());
 
     public void RegisterCvdtSession(string peerId, LanTlsSessionTransport transport, string localBootId, string remoteBootId, int remotePort)
@@ -101,20 +103,22 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
         }
         _dispatcher?.TryEnqueue(async () =>
         {
-            await LoadWindowsClipboardHistoryAsync();
-            await CaptureLocalClipboardAsync(targetTransport: null, broadcastAll: false);
-            List<DeviceClipboardState> snap;
-            lock (_clipLock) { PruneExpiredClipboardsLocked(); snap = _clipItems.Take(15).Reverse().ToList(); }
-            await ClipboardBlobHelper.SyncHistoryToPeerAsync(transport, snap, SendClipPayloadAsync);
+            try
+            {
+                await LoadWindowsClipboardHistoryAsync();
+                await CaptureLocalClipboardAsync(targetTransport: null, broadcastAll: false);
+                List<DeviceClipboardState> snap;
+                lock (_clipLock) { PruneExpiredClipboardsLocked(); snap = _clipItems.Take(15).Reverse().ToList(); }
+                await ClipboardBlobHelper.SyncHistoryToPeerAsync(transport, snap, SendClipPayloadAsync);
+            }
+            catch { }
         });
     }
 
     public void ForceUnmountPeer(string peerId)
     {
         if (_pendingUnmounts.TryRemove(peerId, out var prev)) { try { prev.Cancel(); prev.Dispose(); } catch { } }
-        _cvdtRegistry.Unregister(peerId);
-        _cvdtPool.ClosePeer(peerId);
-        _winFspHost.UnmountDevice(peerId);
+        _cvdtRegistry.Unregister(peerId); _cvdtPool.ClosePeer(peerId); _winFspHost.UnmountDevice(peerId);
         _dispatcher?.TryEnqueue(() => StateChanged?.Invoke());
     }
 
@@ -152,6 +156,8 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
         {
             case "clipboard_push": HandleIncomingClipboard(peerId, peerName, env.Payload); break;
             case "notification_event": HandleIncomingNotification(peerId, peerName, env.Payload); break;
+            case "rtc_signal": MediaHub.HandleIncomingSignal(peerId, env.Payload); break;
+            case "input_event": MediaHub.HandleIncomingInput(peerId, env.Payload, MonotonicClock.NowMs()); break;
             case "vfs_list": await HandleIncomingVfsListAsync(transport, env, ct).ConfigureAwait(false); break;
             case "vfs_list_result":
                 if (env.ReplyTo is not null && _pendingVfsList.TryRemove(env.ReplyTo, out var listTcs) && env.Payload.Deserialize(Phase2JsonContext.Default.VfsListResultPayload) is { } listRes) listTcs.TrySetResult(listRes);
@@ -209,7 +215,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
                 byte[]? imgBytes = await ClipboardBlobHelper.ReadRemoteBlobAsync(this, peerId, msg.BlobPath, msg.BlobSize).ConfigureAwait(false);
                 if (imgBytes is not { Length: > 0 }) return;
                 bool isNew = RecordClipAndCheckNew(Convert.ToHexStringLower(SHA256.HashData(imgBytes)), srcName, "[图片]", imgBytes);
-                _dispatcher?.TryEnqueue(async () => { if (isNew && !msg.HistorySync) await ClipboardBlobHelper.SetWindowsClipboardImageAsync(imgBytes); StateChanged?.Invoke(); });
+                _dispatcher?.TryEnqueue(async () => { try { if (isNew && !msg.HistorySync) { _suppressLocalClipEchoUntilMonoMs = Environment.TickCount64 + 1500; await ClipboardBlobHelper.SetWindowsClipboardImageAsync(imgBytes); } StateChanged?.Invoke(); } catch { } });
             });
             return;
         }
@@ -220,7 +226,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
                 byte[] imgBytes = Convert.FromBase64String(msg.ImageB64);
                 if (imgBytes.Length == 0 || imgBytes.Length > ClipboardBlobHelper.MaxOffloadImageBytes) return;
                 bool isNew = RecordClipAndCheckNew(Convert.ToHexStringLower(SHA256.HashData(imgBytes)), srcName, "[图片]", imgBytes);
-                _dispatcher?.TryEnqueue(async () => { if (isNew && !msg.HistorySync) await ClipboardBlobHelper.SetWindowsClipboardImageAsync(imgBytes); StateChanged?.Invoke(); });
+                _dispatcher?.TryEnqueue(async () => { try { if (isNew && !msg.HistorySync) { _suppressLocalClipEchoUntilMonoMs = Environment.TickCount64 + 1500; await ClipboardBlobHelper.SetWindowsClipboardImageAsync(imgBytes); } StateChanged?.Invoke(); } catch { } });
             }
             catch { }
             return;
@@ -234,8 +240,8 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
         });
     }
 
-    private async void OnLocalClipboardChanged(object? sender, object e) => await CaptureLocalClipboardAsync(targetTransport: null, broadcastAll: true);
-    private async void OnLocalClipboardHistoryChanged(object? sender, ClipboardHistoryChangedEventArgs e) => await LoadWindowsClipboardHistoryAsync();
+    private async void OnLocalClipboardChanged(object? sender, object e) { if (Environment.TickCount64 < _suppressLocalClipEchoUntilMonoMs) return; try { await CaptureLocalClipboardAsync(null, true); } catch { } }
+    private async void OnLocalClipboardHistoryChanged(object? sender, ClipboardHistoryChangedEventArgs e) { try { await LoadWindowsClipboardHistoryAsync(); } catch { } }
     private async Task LoadWindowsClipboardHistoryAsync()
     {
         try
@@ -431,11 +437,8 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
 
     private void PruneExpiredClipboardsLocked() => _clipItems.RemoveAll(x => x.CreatedAtMs < DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 86_400_000L);
 
-    public void Dispose()
-    {
-        foreach (var cts in _pendingUnmounts.Values) { try { cts.Cancel(); cts.Dispose(); } catch { } }
-        _pendingUnmounts.Clear();
-        if (_clipboardHooked) { Clipboard.ContentChanged -= OnLocalClipboardChanged; Clipboard.HistoryChanged -= OnLocalClipboardHistoryChanged; _clipboardHooked = false; }
-        _winFspHost.Dispose(); _cvdtPool.Dispose();
-    }
+    public ValueTask SendMediaSignalAsync(string peerId, RtcSignalPayload signal) =>
+        _activeTransports.TryGetValue(peerId, out LanTlsSessionTransport? t) && t.IsConnected ? t.SendControlAsync(MediaHub.BuildSignalEnvelope(signal, MonotonicClock.NowMs()), CancellationToken.None) : ValueTask.CompletedTask;
+
+    public void Dispose() { Phase3MediaUiHelper.DetachRuntime(); foreach (var cts in _pendingUnmounts.Values) { try { cts.Cancel(); cts.Dispose(); } catch { } } _pendingUnmounts.Clear(); if (_clipboardHooked) { Clipboard.ContentChanged -= OnLocalClipboardChanged; Clipboard.HistoryChanged -= OnLocalClipboardHistoryChanged; _clipboardHooked = false; } _winFspHost.Dispose(); _cvdtPool.Dispose(); }
 }

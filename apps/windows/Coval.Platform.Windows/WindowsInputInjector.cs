@@ -1,0 +1,183 @@
+using System.Runtime.InteropServices;
+using Coval.Core.Protocol;
+
+namespace Coval.Platform.Windows;
+
+/// <summary>
+/// Zero-reflection Win32 SendInput injector for cross-screen keyboard/mouse control
+/// with emergency deadman key/button release (Ctrl+Alt+Esc and 800ms heartbeat timeout).
+/// </summary>
+public static partial class WindowsInputInjector
+{
+    private const uint InputMouse = 0;
+    private const uint InputKeyboard = 1;
+
+    private const uint MouseEventfMove = 0x0001;
+    private const uint MouseEventfLeftDown = 0x0002;
+    private const uint MouseEventfLeftUp = 0x0004;
+    private const uint MouseEventfRightDown = 0x0008;
+    private const uint MouseEventfRightUp = 0x0010;
+    private const uint MouseEventfMiddleDown = 0x0020;
+    private const uint MouseEventfMiddleUp = 0x0040;
+    private const uint MouseEventfWheel = 0x0800;
+    private const uint MouseEventfAbsolute = 0x8000;
+
+    private const uint KeyEventfKeyUp = 0x0002;
+
+    public static uint ApplyEvent(InputEventPayload evt)
+    {
+        return evt.Kind switch
+        {
+            "mouse_move" => SendMouseMove((int)MathF.Round(evt.Dx), (int)MathF.Round(evt.Dy), absolute: false),
+            "mouse_abs" => SendMouseMove((int)MathF.Round(evt.Dx), (int)MathF.Round(evt.Dy), absolute: true),
+            "mouse_btn" => SendMouseButton(evt.Code, evt.Down),
+            "mouse_wheel" => SendMouseWheel((int)MathF.Round(evt.Dy)),
+            "key_down" => SendKey(evt.Code, down: true),
+            "key_up" => SendKey(evt.Code, down: false),
+            _ => 0
+        };
+    }
+
+    public static uint ReleaseAll(ReadOnlySpan<int> pressedKeys, ReadOnlySpan<int> pressedButtons)
+    {
+        int total = pressedKeys.Length + pressedButtons.Length;
+        if (total == 0) return 0;
+
+        var inputs = new Input[total];
+        int idx = 0;
+        foreach (int vk in pressedKeys)
+        {
+            inputs[idx++] = BuildKeyInput(vk, down: false);
+        }
+        foreach (int btn in pressedButtons)
+        {
+            inputs[idx++] = BuildMouseButtonInput(btn, down: false);
+        }
+        return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>());
+    }
+
+    public static uint SendMouseMove(int dx, int dy, bool absolute)
+    {
+        var input = new Input
+        {
+            Type = InputMouse,
+            Union = new InputUnion
+            {
+                Mouse = new MouseInput
+                {
+                    Dx = dx,
+                    Dy = dy,
+                    Flags = absolute ? (MouseEventfMove | MouseEventfAbsolute) : MouseEventfMove
+                }
+            }
+        };
+        return SendSingle(input);
+    }
+
+    public static uint SendMouseWheel(int delta)
+    {
+        var input = new Input
+        {
+            Type = InputMouse,
+            Union = new InputUnion
+            {
+                Mouse = new MouseInput
+                {
+                    MouseData = unchecked((uint)delta),
+                    Flags = MouseEventfWheel
+                }
+            }
+        };
+        return SendSingle(input);
+    }
+
+    public static uint SendMouseButton(int button, bool down) =>
+        SendSingle(BuildMouseButtonInput(button, down));
+
+    public static uint SendKey(int virtualKey, bool down) =>
+        SendSingle(BuildKeyInput(virtualKey, down));
+
+    private static Input BuildKeyInput(int virtualKey, bool down) => new()
+    {
+        Type = InputKeyboard,
+        Union = new InputUnion
+        {
+            Keyboard = new KeyboardInput
+            {
+                Vk = (ushort)(virtualKey & 0xFFFF),
+                Flags = down ? 0u : KeyEventfKeyUp
+            }
+        }
+    };
+
+    private static Input BuildMouseButtonInput(int button, bool down)
+    {
+        uint flags = button switch
+        {
+            1 => down ? MouseEventfRightDown : MouseEventfRightUp,
+            2 => down ? MouseEventfMiddleDown : MouseEventfMiddleUp,
+            _ => down ? MouseEventfLeftDown : MouseEventfLeftUp
+        };
+        return new Input
+        {
+            Type = InputMouse,
+            Union = new InputUnion
+            {
+                Mouse = new MouseInput { Flags = flags }
+            }
+        };
+    }
+
+    private static uint SendSingle(Input input)
+    {
+        ReadOnlySpan<Input> arr = [input];
+        return SendInput(1, arr, Marshal.SizeOf<Input>());
+    }
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    private static partial uint SendInput(uint count, ReadOnlySpan<Input> inputs, int cbSize);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Input
+    {
+        public uint Type;
+        public InputUnion Union;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    private struct InputUnion
+    {
+        [FieldOffset(0)] public MouseInput Mouse;
+        [FieldOffset(0)] public KeyboardInput Keyboard;
+        [FieldOffset(0)] public HardwareInput Hardware;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MouseInput
+    {
+        public int Dx;
+        public int Dy;
+        public uint MouseData;
+        public uint Flags;
+        public uint Time;
+        public nuint ExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KeyboardInput
+    {
+        public ushort Vk;
+        public ushort Scan;
+        public uint Flags;
+        public uint Time;
+        public nuint ExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct HardwareInput
+    {
+        public uint Msg;
+        public ushort ParamL;
+        public ushort ParamH;
+    }
+}

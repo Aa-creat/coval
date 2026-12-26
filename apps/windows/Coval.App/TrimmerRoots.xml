@@ -1,0 +1,14 @@
+<linker>
+  <assembly fullname="Microsoft.Windows.SDK.NET">
+    <type fullname="Windows.Media.Core.*" preserve="all" />
+    <type fullname="Windows.Media.MediaProperties.*" preserve="all" />
+    <type fullname="Windows.Media.Playback.*" preserve="all" />
+    <type fullname="ABI.Windows.Media.Core.*" preserve="all" />
+    <type fullname="ABI.Windows.Media.MediaProperties.*" preserve="all" />
+    <type fullname="ABI.Windows.Media.Playback.*" preserve="all" />
+  </assembly>
+  <assembly fullname="Microsoft.WinUI">
+    <type fullname="Microsoft.UI.Xaml.Controls.MediaPlayerElement" preserve="all" />
+    <type fullname="ABI.Microsoft.UI.Xaml.Controls.IMediaPlayerElement*" preserve="all" />
+  </assembly>
+</linker>

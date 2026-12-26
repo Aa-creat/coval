@@ -42,6 +42,7 @@ public static partial class SingleSyncRootManager
             {
                 if ((mask & (1u << i)) == 0) continue;
                 char letter = (char)('A' + i);
+                if (WinFspDriveHost.IsCovalMountedDrive(letter)) continue;
                 if (!Directory.Exists($"{letter}:\\")) continue;
                 drives.Add(new VfsEntryDto($"{letter}:", "/" + letter, true, 0, nowMs));
             }

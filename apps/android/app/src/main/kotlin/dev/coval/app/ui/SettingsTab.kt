@@ -1,5 +1,6 @@
 package dev.coval.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -80,6 +81,7 @@ fun SettingsTab(
     }
 
     if (showPermissionsPage) {
+        BackHandler { showPermissionsPage = false }
         PermissionsSubPage(
             onBack = { showPermissionsPage = false },
             onRequestNotificationPermission = onRequestNotificationPermission,

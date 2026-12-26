@@ -18,12 +18,14 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <TrimmerRootDescriptor Include="TrimmerRoots.xml" />
     <Content Include="Assets\coval.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\coval.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\drive_phone.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\drive_tablet.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\drive_laptop.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\drive_pc.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\build-native\Coval.ScreenEnc.dll" Link="Coval.ScreenEnc.dll" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\build-native\Coval.ScreenEnc.dll')" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.2" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.3231" />
   </ItemGroup>
