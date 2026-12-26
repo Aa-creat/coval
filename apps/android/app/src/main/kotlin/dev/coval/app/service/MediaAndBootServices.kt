@@ -165,10 +165,25 @@ class MediaCastForegroundService : Service() {
                 }
             }
         )
+        val hasRecordPerm = androidx.core.content.ContextCompat.checkSelfPermission(
+            this,
+            android.Manifest.permission.RECORD_AUDIO
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
         val hasMic = intent?.getBooleanExtra(EXTRA_HAS_MIC, false) ?: false
-        val audioEngine = if (hasMic) {
+        val audioEngine = if (hasRecordPerm || hasMic) {
             dev.coval.app.media.AndroidAudioCaptureEngine(
-                onPacketReady = { pkt -> AndroidMediaSessionHub.sendAudioFragment(peerId, pkt) }
+                projection = projection,
+                onPacketReady = { pkt -> AndroidMediaSessionHub.sendAudioFragment(peerId, pkt) },
+                onRawPcm16 = { sr, ch, ts, raw ->
+                    dev.coval.app.media.CvmdMediaTransport.enqueueFrame(
+                        peerId,
+                        dev.coval.app.media.CvmdMediaTransport.FLAG_AUDIO_PCM,
+                        sr,
+                        ch,
+                        ts,
+                        raw
+                    )
+                }
             )
         } else {
             null
