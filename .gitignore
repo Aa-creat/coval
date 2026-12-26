@@ -40,6 +40,10 @@ publish-ci/
 **/publish-ci/
 build-native/
 **/build-native/
+build-datachannel/
+**/build-datachannel/
+datachannel-win/
+**/datachannel-win/
 x64/
 ARM64/
 Win32/

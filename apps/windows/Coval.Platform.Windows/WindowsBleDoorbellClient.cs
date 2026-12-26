@@ -18,6 +18,7 @@ public sealed class WindowsBleDoorbellClient : IDisposable
 {
     public static readonly Guid ServiceUuid = Guid.Parse("0000c0fa-0000-1000-8000-00805f9b34fb");
     public static readonly Guid WakeCharUuid = Guid.Parse("0000c0fb-0000-1000-8000-00805f9b34fb");
+    public static readonly Guid P2pCredCharUuid = Guid.Parse("0000c0fc-0000-1000-8000-00805f9b34fb");
 
     private sealed class ActiveBleLink : IDisposable
     {
@@ -27,6 +28,7 @@ public sealed class WindowsBleDoorbellClient : IDisposable
         public GattSession? Session { get; init; }
         public GattDeviceService? Service { get; init; }
         public GattCharacteristic? WakeChar { get; init; }
+        public GattCharacteristic? P2pCredChar { get; init; }
 
         public void Dispose()
         {
@@ -40,6 +42,7 @@ public sealed class WindowsBleDoorbellClient : IDisposable
     private readonly Func<IReadOnlyCollection<string>> _getTrustedDeviceIds;
     private readonly ConcurrentDictionary<string, ActiveBleLink> _links = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _connecting = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, long> _retryAfterMs = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _cts = new();
     private readonly string _diagPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Coval", "ble-diag.log");
@@ -99,18 +102,49 @@ public sealed class WindowsBleDoorbellClient : IDisposable
         }
     }
 
+    public async Task<WifiDirectPeerCredentials?> RequestDirectLinkCredentialsAsync(string targetDeviceId, CancellationToken ct)
+    {
+        if (_disposed) return null;
+        string? targetPrefix = targetDeviceId is { Length: >= 16 } ? targetDeviceId[..16] : null;
+        byte[] req = [(byte)'P', (byte)'2', (byte)'P', (byte)'!', 0x05, 0x00, 0x00, 0x01];
+        foreach (ActiveBleLink link in _links.Values)
+        {
+            if (link.WakeChar is null || link.P2pCredChar is null) continue;
+            if (targetPrefix is not null && link.MatchedPeerPrefix is not null &&
+                !string.Equals(link.MatchedPeerPrefix, targetPrefix, StringComparison.OrdinalIgnoreCase)) continue;
+            try
+            {
+                LogDiag($"RequestDirectLinkCredentialsAsync writing P2P! to {link.Device.Name} key={link.Key}");
+                await link.WakeChar.WriteValueAsync(req.AsBuffer(), GattWriteOption.WriteWithoutResponse);
+                for (int i = 0; i < 6 && !ct.IsCancellationRequested; i++)
+                {
+                    await Task.Delay(1_000, ct).ConfigureAwait(false);
+                    GattReadResult res = await link.P2pCredChar.ReadValueAsync(BluetoothCacheMode.Uncached);
+                    LogDiag($"P2P cred read attempt {i + 1}: status={res.Status} len={res.Value?.Length ?? 0}");
+                    if (res.Status == GattCommunicationStatus.Success && res.Value is { Length: > 0 })
+                    {
+                        WifiDirectPeerCredentials? creds = WindowsWifiDirectConnector.TryParseBlePayload(res.Value.ToArray());
+                        if (creds is not null) { LogDiag($"P2P cred parsed: ssid={creds.Ssid} ip={creds.HostIp}:{creds.Port}"); return creds; }
+                    }
+                }
+            }
+            catch { }
+        }
+        return null;
+    }
+
     private void StartAdvertisementWatcher()
     {
         try
         {
             var watcher = new BluetoothLEAdvertisementWatcher
             {
-                ScanningMode = BluetoothLEScanningMode.Active
+                ScanningMode = BluetoothLEScanningMode.Passive
             };
             watcher.Received += OnAdvertisementReceived;
             watcher.Start();
             _watcher = watcher;
-            LogDiag("BLE watcher started (Active)");
+            LogDiag("BLE watcher started (Passive)");
         }
         catch (Exception ex)
         {
@@ -127,23 +161,31 @@ public sealed class WindowsBleDoorbellClient : IDisposable
         if (peerPrefix is not null && !IsTrustedPrefix(peerPrefix)) return;
 
         string key = $"addr:{args.BluetoothAddress:X12}";
-        if (_links.ContainsKey(key) || !_connecting.TryAdd(key, 1)) return;
-        LogDiag($"Matched BLE adv from {key} prefix={peerPrefix ?? "none"} hasUuid={hasSvcUuid}");
+        long nowMs = Environment.TickCount64;
+        if (_retryAfterMs.TryGetValue(key, out long nextAllowed) && nowMs < nextAllowed) return;
+        if (_links.ContainsKey(key) || IsAddressAlreadyLinked(args.BluetoothAddress) || !_connecting.TryAdd(key, 1)) return;
+        BluetoothAddressType addrType = args.BluetoothAddressType;
+        LogDiag($"Matched BLE adv from {key} type={addrType} prefix={peerPrefix ?? "none"} hasUuid={hasSvcUuid}");
         _ = Task.Run(async () =>
         {
             try
             {
-                BluetoothLEDevice? dev = await BluetoothLEDevice.FromBluetoothAddressAsync(args.BluetoothAddress);
+                BluetoothLEDevice? dev = await BluetoothLEDevice.FromBluetoothAddressAsync(args.BluetoothAddress, addrType);
                 if (dev is not null)
                 {
                     await AttachDeviceAsync(key, dev, peerPrefix);
                 }
                 else
                 {
+                    _retryAfterMs[key] = Environment.TickCount64 + 15_000;
                     LogDiag($"FromBluetoothAddressAsync returned null for {key}");
                 }
             }
-            catch (Exception ex) { LogDiag($"Adv attach failed for {key}: {ex.GetType().Name}: {ex.Message}"); }
+            catch (Exception ex)
+            {
+                _retryAfterMs[key] = Environment.TickCount64 + 15_000;
+                LogDiag($"Adv attach failed for {key}: {ex.GetType().Name}: {ex.Message}");
+            }
             finally { _connecting.TryRemove(key, out _); }
         });
     }
@@ -182,7 +224,9 @@ public sealed class WindowsBleDoorbellClient : IDisposable
                     GattDeviceService? svc = await GattDeviceService.FromIdAsync(info.Id);
                     if (svc is null) { LogDiag($"FromIdAsync returned null for {info.Id}"); continue; }
                     BluetoothLEDevice dev = svc.Device;
-                    await AttachDeviceWithServiceAsync(key, dev, svc, matchedPrefix: null);
+                    string addrKey = $"addr:{dev.BluetoothAddress:X12}";
+                    if (IsAddressAlreadyLinked(dev.BluetoothAddress)) { svc.Dispose(); dev.Dispose(); continue; }
+                    await AttachDeviceWithServiceAsync(addrKey, dev, svc, matchedPrefix: null);
                 }
                 catch (Exception ex) { LogDiag($"FromIdAsync failed: {ex.GetType().Name}: {ex.Message}"); }
                 finally { _connecting.TryRemove(key, out _); }
@@ -193,21 +237,6 @@ public sealed class WindowsBleDoorbellClient : IDisposable
 
     private async Task AttachDeviceAsync(string key, BluetoothLEDevice dev, string? matchedPrefix)
     {
-        GattDeviceServicesResult svcRes = await dev.GetGattServicesForUuidAsync(ServiceUuid, BluetoothCacheMode.Uncached);
-        if (svcRes.Status != GattCommunicationStatus.Success || svcRes.Services.Count == 0)
-        {
-            dev.Dispose();
-            return;
-        }
-        await AttachDeviceWithServiceAsync(key, dev, svcRes.Services[0], matchedPrefix);
-    }
-
-    private async Task AttachDeviceWithServiceAsync(
-        string key,
-        BluetoothLEDevice dev,
-        GattDeviceService svc,
-        string? matchedPrefix)
-    {
         GattSession? session = null;
         try
         {
@@ -216,10 +245,68 @@ public sealed class WindowsBleDoorbellClient : IDisposable
             {
                 session.MaintainConnection = true;
             }
-            GattCharacteristicsResult charRes = await svc.GetCharacteristicsForUuidAsync(WakeCharUuid, BluetoothCacheMode.Uncached);
+        }
+        catch { }
+
+        GattDeviceServicesResult svcRes = await dev.GetGattServicesForUuidAsync(ServiceUuid, BluetoothCacheMode.Uncached);
+        if (svcRes.Status != GattCommunicationStatus.Success || svcRes.Services.Count == 0)
+        {
+            _retryAfterMs[key] = Environment.TickCount64 + 15_000;
+            LogDiag($"GetGattServicesForUuidAsync failed key={key} dev={dev.Name} status={svcRes.Status} count={svcRes.Services.Count}");
+            try { if (session is not null) session.MaintainConnection = false; } catch { }
+            try { session?.Dispose(); } catch { }
+            dev.Dispose();
+            return;
+        }
+        await AttachDeviceWithServiceAsync(key, dev, svcRes.Services[0], matchedPrefix, session);
+    }
+
+    private async Task AttachDeviceWithServiceAsync(
+        string key,
+        BluetoothLEDevice dev,
+        GattDeviceService svc,
+        string? matchedPrefix,
+        GattSession? existingSession = null)
+    {
+        GattSession? session = existingSession;
+        try
+        {
+            if (session is null)
+            {
+                session = await GattSession.FromDeviceIdAsync(dev.BluetoothDeviceId);
+                if (session is not null)
+                {
+                    session.MaintainConnection = true;
+                }
+            }
+            GattCharacteristicsResult charRes = await svc.GetCharacteristicsForUuidAsync(WakeCharUuid, BluetoothCacheMode.Cached);
+            if (charRes.Status != GattCommunicationStatus.Success || charRes.Characteristics.Count == 0)
+            {
+                charRes = await svc.GetCharacteristicsForUuidAsync(WakeCharUuid, BluetoothCacheMode.Uncached);
+            }
             GattCharacteristic? wakeChar = charRes.Status == GattCommunicationStatus.Success && charRes.Characteristics.Count > 0
                 ? charRes.Characteristics[0]
                 : null;
+            GattCharacteristicsResult p2pRes = await svc.GetCharacteristicsForUuidAsync(P2pCredCharUuid, BluetoothCacheMode.Cached);
+            if (p2pRes.Status != GattCommunicationStatus.Success || p2pRes.Characteristics.Count == 0)
+            {
+                p2pRes = await svc.GetCharacteristicsForUuidAsync(P2pCredCharUuid, BluetoothCacheMode.Uncached);
+            }
+            GattCharacteristic? p2pChar = p2pRes.Status == GattCommunicationStatus.Success && p2pRes.Characteristics.Count > 0
+                ? p2pRes.Characteristics[0]
+                : null;
+
+            if (wakeChar is null)
+            {
+                _retryAfterMs[key] = Environment.TickCount64 + 15_000;
+                LogDiag($"BLE GATT incomplete key={key} dev={dev.Name} wakeStatus={charRes.Status} p2pStatus={p2pRes.Status}; releasing");
+                try { if (session is not null) session.MaintainConnection = false; } catch { }
+                try { session?.Dispose(); } catch { }
+                try { svc.Dispose(); } catch { }
+                try { dev.Dispose(); } catch { }
+                return;
+            }
+            _retryAfterMs.TryRemove(key, out _);
 
             var link = new ActiveBleLink
             {
@@ -228,7 +315,8 @@ public sealed class WindowsBleDoorbellClient : IDisposable
                 Device = dev,
                 Session = session,
                 Service = svc,
-                WakeChar = wakeChar
+                WakeChar = wakeChar,
+                P2pCredChar = p2pChar
             };
 
             dev.ConnectionStatusChanged += (d, _) =>
@@ -244,7 +332,7 @@ public sealed class WindowsBleDoorbellClient : IDisposable
 
             if (_links.TryAdd(key, link))
             {
-                LogDiag($"BLE GATT connected key={key} dev={dev.Name} hasWakeChar={wakeChar is not null} maintain={session?.MaintainConnection}");
+                LogDiag($"BLE GATT connected key={key} dev={dev.Name} hasWakeChar={wakeChar is not null} hasP2pChar={p2pChar is not null} maintain={session?.MaintainConnection}");
                 if (wakeChar is not null)
                 {
                     // Initial lightweight probe ensures GATT link is physically active on the controller.
@@ -269,6 +357,16 @@ public sealed class WindowsBleDoorbellClient : IDisposable
             try { svc.Dispose(); } catch { }
             try { dev.Dispose(); } catch { }
         }
+    }
+
+    private bool IsAddressAlreadyLinked(ulong bluetoothAddress)
+    {
+        if (bluetoothAddress == 0) return false;
+        foreach (ActiveBleLink existing in _links.Values)
+        {
+            if (existing.Device.BluetoothAddress == bluetoothAddress) return true;
+        }
+        return false;
     }
 
     private bool IsTrustedPrefix(string hexPrefix16)

@@ -235,6 +235,46 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
                         Icon(Icons.Rounded.Cast, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Text("屏幕共享（所有设备）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                     }
+                    activeCast?.takeIf { it.isCastingOut }?.let { cast ->
+                        val targetName = trustedPeers.firstOrNull { it.deviceId == cast.peerId }?.deviceName ?: cast.peerId.take(8)
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "正在向「$targetName」提供屏幕画面",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                androidx.compose.material3.FilledTonalButton(
+                                    onClick = {
+                                        AndroidSynergyHub.sendRawControl(
+                                            cast.peerId,
+                                            AndroidMediaSessionHub.buildSignalEnvelope(dev.coval.core.media.RtcSignalPayload(cast.sessionId, "stop"))
+                                        )
+                                        dev.coval.app.media.CvmdMediaTransport.stopOutbound()
+                                        AndroidMediaSessionHub.stopActiveCast()
+                                        context.startService(
+                                            Intent(context, dev.coval.app.service.MediaCastForegroundService::class.java).apply {
+                                                action = dev.coval.app.service.MediaCastForegroundService.ACTION_STOP
+                                            }
+                                        )
+                                        feedbackBanner = "已停止向「$targetName」共享屏幕"
+                                    },
+                                    shape = RoundedCornerShape(12.dp)
+                                ) { Text("停止共享") }
+                            }
+                        }
+                    }
                     if (onlinePeers.isEmpty()) {
                         Text("连接设备后，可在此一键查看任意在线设备的屏幕。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {

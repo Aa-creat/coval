@@ -192,14 +192,17 @@ internal static partial class EdgeSettingsStore
             statusText.Text = "正在检测服务连通性...";
             try
             {
-                string pfxPath = Path.Combine(AppLocalState.GetDataDir(), "edge-client.pfx");
+                string? pfxPath = EdgeDoorbellClient.ResolveClientCertPath(AppLocalState.GetDataDir());
                 using EdgeDoorbellClient client = EdgeDoorbellClient.CreateWithOptionalPfx(pfxPath);
-                bool ok = await client.CheckHealthAsync(uri, tokenBox.Password);
-                statusText.Text = ok ? "连通测试成功，双向认证已通过" : "服务拒绝访问，请检查令牌或客户端证书";
+                (bool ok, int code) = await client.CheckHealthDetailedAsync(uri, tokenBox.Password);
+                statusText.Text = ok
+                    ? $"连通测试成功（HTTP {code}），双向认证已通过"
+                    : $"服务拒绝访问（HTTP {code}），请检查令牌或客户端证书（证书={(pfxPath is not null ? "存在" : "缺失")}）";
             }
-            catch
+            catch (Exception ex)
             {
-                statusText.Text = "无法连接到该服务地址，请检查网络或证书";
+                string reason = ex.InnerException?.Message ?? ex.Message;
+                statusText.Text = $"无法连接到该服务地址：{reason}";
             }
         };
 

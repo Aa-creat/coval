@@ -20,11 +20,13 @@ public sealed class RtcPeerSession : IDisposable
     private int _ctrlDcId = -1;
     private int _videoDcId = -1;
     private int _audioDcId = -1;
+    private volatile bool _ctrlOpen;
     private volatile bool _videoOpen;
     private volatile bool _audioOpen;
     private int _disposed;
 
     public static bool IsNativeLibraryAvailable => NativeAvailable.Value;
+    public bool IsControlOpen => _ctrlOpen && Volatile.Read(ref _disposed) == 0;
 
     public string PeerId { get; }
     public string SessionId { get; }
@@ -32,6 +34,8 @@ public sealed class RtcPeerSession : IDisposable
     public event Action<string, string>? LocalDescriptionReady;
     public event Action<string, string>? LocalCandidateReady;
     public event Action<int>? StateChanged;
+    public event Action? ControlChannelOpen;
+    public event Action? ControlChannelClosed;
     public event Action<string, byte[]>? BinaryMessageReceived;
 
     public RtcPeerSession(string peerId, string sessionId)
@@ -40,9 +44,9 @@ public sealed class RtcPeerSession : IDisposable
         SessionId = sessionId;
     }
 
-    public bool TryOpenAsOfferer(string? bindAddress = null)
+    public bool TryOpenAsOfferer(string? bindAddress = null, string[]? iceServers = null)
     {
-        if (!EnsurePeerConnection(bindAddress)) return false;
+        if (!EnsurePeerConnection(bindAddress, iceServers)) return false;
         var ctrlInit = RtcNative.CreateControlChannelInit();
         var videoInit = RtcNative.CreateVideoChannelInit();
         var audioInit = RtcNative.CreateAudioChannelInit();
@@ -53,10 +57,20 @@ public sealed class RtcPeerSession : IDisposable
         return RtcNative.RtcSetLocalDescription(_pcId, "offer") == RtcNative.ErrSuccess;
     }
 
-    public bool TryAcceptRemoteOffer(string sdp, string? bindAddress = null)
+    public bool TryAcceptRemoteOffer(string sdp, string? bindAddress = null, string[]? iceServers = null)
     {
-        if (!EnsurePeerConnection(bindAddress)) return false;
+        if (!EnsurePeerConnection(bindAddress, iceServers)) return false;
         return RtcNative.RtcSetRemoteDescription(_pcId, sdp, "offer") == RtcNative.ErrSuccess;
+    }
+
+    public unsafe bool TrySendControl(ReadOnlySpan<byte> payload)
+    {
+        int dc = _ctrlDcId;
+        if (dc < 0 || !_ctrlOpen || payload.IsEmpty || Volatile.Read(ref _disposed) != 0) return false;
+        fixed (byte* ptr = payload)
+        {
+            return RtcNative.RtcSendMessage(dc, (nint)ptr, payload.Length) >= 0;
+        }
     }
 
     public bool TryAcceptRemoteAnswer(string sdp) =>
@@ -95,6 +109,7 @@ public sealed class RtcPeerSession : IDisposable
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _ctrlOpen = false;
         _videoOpen = false;
         _audioOpen = false;
         CloseChannel(ref _ctrlDcId);
@@ -108,7 +123,7 @@ public sealed class RtcPeerSession : IDisposable
         }
     }
 
-    private unsafe bool EnsurePeerConnection(string? bindAddress)
+    private unsafe bool EnsurePeerConnection(string? bindAddress, string[]? iceServers)
     {
         if (_pcId >= 0) return true;
         if (!IsNativeLibraryAvailable || Volatile.Read(ref _disposed) != 0) return false;
@@ -120,9 +135,26 @@ public sealed class RtcPeerSession : IDisposable
         }
 
         nint bindPtr = string.IsNullOrWhiteSpace(bindAddress) ? 0 : Marshal.StringToCoTaskMemUTF8(bindAddress);
+        nint[] icePtrs = iceServers is { Length: > 0 } ? new nint[iceServers.Length] : [];
+        nint iceArrayPtr = 0;
         try
         {
-            var cfg = new RtcConfiguration { BindAddress = bindPtr };
+            if (icePtrs.Length > 0)
+            {
+                iceArrayPtr = Marshal.AllocCoTaskMem(icePtrs.Length * nint.Size);
+                for (int i = 0; i < icePtrs.Length; i++)
+                {
+                    icePtrs[i] = Marshal.StringToCoTaskMemUTF8(iceServers![i]);
+                    Marshal.WriteIntPtr(iceArrayPtr, i * nint.Size, icePtrs[i]);
+                }
+            }
+            var cfg = new RtcConfiguration
+            {
+                IceServers = iceArrayPtr,
+                IceServersCount = icePtrs.Length,
+                BindAddress = bindPtr,
+                EnableIceTcp = 1
+            };
             int pc = RtcNative.RtcCreatePeerConnection(in cfg);
             if (pc < 0) return false;
             _pcId = pc;
@@ -140,6 +172,8 @@ public sealed class RtcPeerSession : IDisposable
         }
         finally
         {
+            foreach (nint p in icePtrs) if (p != 0) Marshal.FreeCoTaskMem(p);
+            if (iceArrayPtr != 0) Marshal.FreeCoTaskMem(iceArrayPtr);
             if (bindPtr != 0) Marshal.FreeCoTaskMem(bindPtr);
         }
     }
@@ -213,7 +247,8 @@ public sealed class RtcPeerSession : IDisposable
     private static void OnDcOpenNative(int dc, nint userPtr)
     {
         if (!ChannelTable.TryGetValue(dc, out RtcPeerSession? sess)) return;
-        if (dc == sess._videoDcId) sess._videoOpen = true;
+        if (dc == sess._ctrlDcId) { sess._ctrlOpen = true; sess.ControlChannelOpen?.Invoke(); }
+        else if (dc == sess._videoDcId) sess._videoOpen = true;
         else if (dc == sess._audioDcId) sess._audioOpen = true;
     }
 
@@ -221,7 +256,8 @@ public sealed class RtcPeerSession : IDisposable
     private static void OnDcClosedNative(int dc, nint userPtr)
     {
         if (!ChannelTable.TryGetValue(dc, out RtcPeerSession? sess)) return;
-        if (dc == sess._videoDcId) sess._videoOpen = false;
+        if (dc == sess._ctrlDcId) { sess._ctrlOpen = false; sess.ControlChannelClosed?.Invoke(); }
+        else if (dc == sess._videoDcId) sess._videoOpen = false;
         else if (dc == sess._audioDcId) sess._audioOpen = false;
     }
 

@@ -50,6 +50,7 @@ import dev.coval.app.security.TrustedPeer
 fun DevicesTab(
     trustedPeers: List<TrustedPeer>,
     connectedIds: Set<String>,
+    peerLinkKinds: Map<String, String> = emptyMap(),
     onConnectTrustedPeer: (TrustedPeer) -> Unit,
     onDisconnectTrustedPeer: (TrustedPeer) -> Unit,
     onRemoveTrustedPeer: (TrustedPeer) -> Unit,
@@ -94,6 +95,7 @@ fun DevicesTab(
                                             PairedDeviceHeroCard(
                                                 peer = peer,
                                                 isConnected = connectedIds.contains(peer.deviceId),
+                                                linkKind = peerLinkKinds[peer.deviceId] ?: "Wi-Fi",
                                                 onConnect = { onConnectTrustedPeer(peer) },
                                                 onDisconnect = { onDisconnectTrustedPeer(peer) },
                                                 onRemove = { onRemoveTrustedPeer(peer) }
@@ -108,6 +110,7 @@ fun DevicesTab(
                                 PairedDeviceHeroCard(
                                     peer = peer,
                                     isConnected = connectedIds.contains(peer.deviceId),
+                                    linkKind = peerLinkKinds[peer.deviceId] ?: "Wi-Fi",
                                     onConnect = { onConnectTrustedPeer(peer) },
                                     onDisconnect = { onDisconnectTrustedPeer(peer) },
                                     onRemove = { onRemoveTrustedPeer(peer) }
@@ -160,6 +163,7 @@ fun DevicesTab(
                     PairedDeviceHeroCard(
                         peer = peer,
                         isConnected = connectedIds.contains(peer.deviceId),
+                        linkKind = peerLinkKinds[peer.deviceId] ?: "Wi-Fi",
                         onConnect = { onConnectTrustedPeer(peer) },
                         onDisconnect = { onDisconnectTrustedPeer(peer) },
                         onRemove = { onRemoveTrustedPeer(peer) }
@@ -191,9 +195,7 @@ private fun LocalHostStatusCard(
     ElevatedCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(28.dp),
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        )
+        colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
         Column(
             modifier = Modifier
@@ -258,9 +260,7 @@ private fun EmptyDevicesCard(onOpenAddDevice: () -> Unit) {
     ElevatedCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(28.dp),
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        )
+        colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
         Column(
             modifier = Modifier
@@ -299,6 +299,7 @@ private fun EmptyDevicesCard(onOpenAddDevice: () -> Unit) {
 private fun PairedDeviceHeroCard(
     peer: TrustedPeer,
     isConnected: Boolean,
+    linkKind: String = "Wi-Fi",
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
     onRemove: () -> Unit
@@ -389,7 +390,7 @@ private fun PairedDeviceHeroCard(
                             }
                         ) {
                             Text(
-                                text = if (isConnected) "● 已连接 · Wi-Fi" else "● 已配对",
+                                text = if (isConnected) "● 已连接 · $linkKind" else "● 已配对",
                                 style = MaterialTheme.typography.labelMedium,
                                 maxLines = 1,
                                 softWrap = false,

@@ -91,45 +91,38 @@ fun AndroidVideoDecoderView(
             (availH * aspectRatio) to availH
         }
 
-        Surface(
-            modifier = Modifier.width(finalW).height(finalH),
-            shape = RoundedCornerShape(14.dp),
-            color = Color(0xFF0E1117),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+        Box(
+            modifier = Modifier.width(finalW).height(finalH).background(Color.Black),
+            contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp)).background(Color.Black),
-                contentAlignment = Alignment.Center
-            ) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        TextureView(ctx).apply {
-                            isOpaque = true
-                            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                                override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                                    decoderState.attachSurface(Surface(st))
-                                }
-
-                                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
-
-                                override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                                    decoderState.detachSurface()
-                                    return true
-                                }
-
-                                override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    TextureView(ctx).apply {
+                        isOpaque = true
+                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                            override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                decoderState.attachSurface(Surface(st))
                             }
+
+                            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
+
+                            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                decoderState.detachSurface()
+                                return true
+                            }
+
+                            override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
                         }
                     }
-                )
-                if (!hasFrame) {
-                    Text(
-                        text = "等待对端画面…",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.72f)
-                    )
                 }
+            )
+            if (!hasFrame) {
+                Text(
+                    text = "等待对端画面…",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White.copy(alpha = 0.72f)
+                )
             }
         }
     }
@@ -157,6 +150,8 @@ private class TextureMultiCodecDecoder {
 
     fun detachSurface() = synchronized(lock) {
         releaseCodecLocked()
+        pendingIdr = null
+        gotKeyframe = false
         surface?.release()
         surface = null
     }
@@ -233,6 +228,9 @@ private class TextureMultiCodecDecoder {
 
     fun release() = synchronized(lock) {
         releaseCodecLocked()
+        pendingIdr = null
+        lastCsd = null
+        gotKeyframe = false
         surface?.release()
         surface = null
     }

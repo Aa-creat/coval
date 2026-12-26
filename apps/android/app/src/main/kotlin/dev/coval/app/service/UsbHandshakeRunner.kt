@@ -83,12 +83,23 @@ object UsbHandshakeRunner {
 
     fun hasActiveClient(peerDeviceId: String): Boolean = activeClients.containsKey(peerDeviceId)
 
+    /** Drops every non-loopback outbound LAN link silently (used when this device's Wi-Fi changed). */
+    fun closeAllLanLinks() {
+        activeHostClients.entries.filter { !it.key.startsWith("127.0.0.1:") }.forEach { (key, client) ->
+            activeHostClients.remove(key, client)
+            activeClients.entries.removeIf { it.value === client }
+            runCatching { client.close() }
+        }
+        dialingHosts.clear()
+    }
+
     fun closeOutboundSilently(peerDeviceId: String) {
         activeClients.remove(peerDeviceId)?.let { runCatching { it.close() } }
     }
 
     fun disconnectPeer(peerDeviceId: String) {
         userDisconnectedPeers.add(peerDeviceId)
+        dev.coval.app.network.WanAutoDialCoordinator.closeRelay(peerDeviceId)
         val outbound = activeClients.remove(peerDeviceId)
         executor.execute {
             outbound?.let { client ->
@@ -248,9 +259,10 @@ object UsbHandshakeRunner {
                 val handshakeMs = SystemClock.elapsedRealtime() - startMono
 
                 if (isAlreadyTrusted) {
+                    dev.coval.app.network.WanAutoDialCoordinator.closeRelay(peerId)
                     AndroidSynergyHub.refreshTrustedPeerMetadata(peerId, hostName, platform, host, port)
                     lastSummary = "已连接「$hostName」"
-                    LivePeerRegistry.markConnected(peerId, lastSummary)
+                    LivePeerRegistry.markConnected(peerId, lastSummary, linkKind = "Wi-Fi")
                 } else {
                     lastSummary = "等待确认「$hostName」"
                     LivePeerRegistry.showSasPrompt(
@@ -277,10 +289,11 @@ object UsbHandshakeRunner {
                 // keep-alive to Linux kernel TCP KeepAlive (285s / 20s / 3).
                 if (platform == "android" || platform == "tablet") {
                     live.applyKernelTcpKeepAlive(idleSec = 285, intervalSec = 20, count = 3)
-                    live.setReadTimeout(360_000)
+                    live.setReadTimeout(LinkHeartbeat.MOBILE_READ_TIMEOUT_MS)
                 } else {
                     live.setReadTimeout(IDLE_READ_TIMEOUT_MS)
                 }
+                val hbStop = if (platform == "android" || platform == "tablet") LinkHeartbeat.start(live) else null
                 val synergySender: (String) -> Unit = { json -> live.sendControlJson(json) }
                 AndroidSynergyHub.registerSender(peerId, synergySender)
                 val salt = if (bootId <= remoteBootId) "$bootId:$remoteBootId" else "$remoteBootId:$bootId"
@@ -327,8 +340,9 @@ object UsbHandshakeRunner {
                     }
                 }
                 } finally {
+                    hbStop?.set(true)
                     AndroidSynergyHub.unregisterSender(peerId, synergySender)
-                    if (activeClients.remove(peerId, live)) {
+                    if (activeClients.remove(peerId, live) && !AndroidPeerServer.hasActiveInbound(peerId) && !dev.coval.app.network.WanAutoDialCoordinator.isWanConnected(peerId)) {
                         LivePeerRegistry.markDisconnected(peerId)
                     }
                 }
@@ -343,7 +357,9 @@ object UsbHandshakeRunner {
                     activeClients.remove(peerId) != null
                 }
                 if (removedCurrent) {
-                    LivePeerRegistry.markDisconnected(peerId)
+                    if (!AndroidPeerServer.hasActiveInbound(peerId) && !dev.coval.app.network.WanAutoDialCoordinator.isWanConnected(peerId)) {
+                        LivePeerRegistry.markDisconnected(peerId)
+                    }
                     blackBox.log(
                         monoMs = SystemClock.elapsedRealtime(),
                         level = "warn",

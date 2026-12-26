@@ -108,6 +108,7 @@ class MainActivity : ComponentActivity() {
             var trustedPeers by remember { mutableStateOf(AndroidTrustStore.loadAll(this@MainActivity)) }
             var discoveredPeers by remember { mutableStateOf(LivePeerRegistry.snapshot()) }
             var connectedIds by remember { mutableStateOf(LivePeerRegistry.connectedSnapshot()) }
+            var peerLinkKinds by remember { mutableStateOf(LivePeerRegistry.linkKindSnapshot()) }
             var pendingSas by remember { mutableStateOf(LivePeerRegistry.pendingSas) }
             var diagnosticSummary by remember { mutableStateOf<String?>(null) }
             var showManualPairDialog by remember { mutableStateOf(false) }
@@ -169,6 +170,7 @@ class MainActivity : ComponentActivity() {
                     val req = buildList {
                         add(Manifest.permission.BLUETOOTH_ADVERTISE)
                         add(Manifest.permission.BLUETOOTH_CONNECT)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.NEARBY_WIFI_DEVICES)
                         if (Build.VERSION.SDK_INT >= 37) add("android.permission.ACCESS_LOCAL_NETWORK")
                     }.toTypedArray()
                     bluetoothLauncher.launch(req)
@@ -176,6 +178,7 @@ class MainActivity : ComponentActivity() {
                 LinkForegroundService.startSafely(this@MainActivity)
                 discoveredPeers = LivePeerRegistry.snapshot()
                 connectedIds = LivePeerRegistry.connectedSnapshot()
+                peerLinkKinds = LivePeerRegistry.linkKindSnapshot()
             }
 
             DisposableEffect(Unit) {
@@ -183,6 +186,7 @@ class MainActivity : ComponentActivity() {
                     runOnUiThread {
                         discoveredPeers = list
                         connectedIds = LivePeerRegistry.connectedSnapshot()
+                        peerLinkKinds = LivePeerRegistry.linkKindSnapshot()
                         pendingSas = LivePeerRegistry.pendingSas
                     }
                 }
@@ -265,7 +269,9 @@ class MainActivity : ComponentActivity() {
                             0 -> DevicesTab(
                                 trustedPeers = trustedPeers,
                                 connectedIds = connectedIds,
+                                peerLinkKinds = peerLinkKinds,
                                 onConnectTrustedPeer = { peer ->
+                                    UsbHandshakeRunner.clearUserDisconnected(peer.deviceId)
                                     val live = discoveredPeers.firstOrNull { it.deviceId == peer.deviceId }
                                     val host = live?.hostAddress ?: peer.lastHostAddress
                                     val port = live?.controlPort ?: peer.controlPort
@@ -278,10 +284,9 @@ class MainActivity : ComponentActivity() {
                                             expectedPeerId = peer.deviceId,
                                             userInitiated = true
                                         )
-                                        scope.launch { snackbarHostState.showSnackbar("正在连接「${peer.deviceName}」") }
-                                    } else {
-                                        scope.launch { snackbarHostState.showSnackbar("未在当前网络找到「${peer.deviceName}」") }
                                     }
+                                    dev.coval.app.network.WanAutoDialCoordinator.tryStartWanOfferAsync(this@MainActivity, peer.deviceId)
+                                    scope.launch { snackbarHostState.showSnackbar("正在连接「${peer.deviceName}」") }
                                 },
                                 onDisconnectTrustedPeer = { peer ->
                                     UsbHandshakeRunner.disconnectPeer(peer.deviceId)
@@ -396,9 +401,11 @@ class MainActivity : ComponentActivity() {
         val btOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
             (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED &&
                 ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED)
+        val p2pOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.NEARBY_WIFI_DEVICES) == PackageManager.PERMISSION_GRANTED
         val lanOk = Build.VERSION.SDK_INT < 37 ||
             ContextCompat.checkSelfPermission(this, "android.permission.ACCESS_LOCAL_NETWORK") == PackageManager.PERMISSION_GRANTED
-        return btOk && lanOk
+        return btOk && p2pOk && lanOk
     }
 
     private fun checkBatteryOptimizationIgnored(): Boolean =

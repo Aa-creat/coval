@@ -48,6 +48,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
     private readonly HashSet<string> _syncedClipHashes = new(StringComparer.Ordinal);
     private DispatcherQueue? _dispatcher;
     private string _lastAppliedClipHash = string.Empty;
+    private long _suppressLocalClipEchoUntilMonoMs;
     private bool _clipboardHooked;
 
     public event Action? StateChanged;
@@ -214,7 +215,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
                 byte[]? imgBytes = await ClipboardBlobHelper.ReadRemoteBlobAsync(this, peerId, msg.BlobPath, msg.BlobSize).ConfigureAwait(false);
                 if (imgBytes is not { Length: > 0 }) return;
                 bool isNew = RecordClipAndCheckNew(Convert.ToHexStringLower(SHA256.HashData(imgBytes)), srcName, "[图片]", imgBytes);
-                _dispatcher?.TryEnqueue(async () => { try { if (isNew && !msg.HistorySync) await ClipboardBlobHelper.SetWindowsClipboardImageAsync(imgBytes); StateChanged?.Invoke(); } catch { } });
+                _dispatcher?.TryEnqueue(async () => { try { if (isNew && !msg.HistorySync) { _suppressLocalClipEchoUntilMonoMs = Environment.TickCount64 + 1500; await ClipboardBlobHelper.SetWindowsClipboardImageAsync(imgBytes); } StateChanged?.Invoke(); } catch { } });
             });
             return;
         }
@@ -225,7 +226,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
                 byte[] imgBytes = Convert.FromBase64String(msg.ImageB64);
                 if (imgBytes.Length == 0 || imgBytes.Length > ClipboardBlobHelper.MaxOffloadImageBytes) return;
                 bool isNew = RecordClipAndCheckNew(Convert.ToHexStringLower(SHA256.HashData(imgBytes)), srcName, "[图片]", imgBytes);
-                _dispatcher?.TryEnqueue(async () => { try { if (isNew && !msg.HistorySync) await ClipboardBlobHelper.SetWindowsClipboardImageAsync(imgBytes); StateChanged?.Invoke(); } catch { } });
+                _dispatcher?.TryEnqueue(async () => { try { if (isNew && !msg.HistorySync) { _suppressLocalClipEchoUntilMonoMs = Environment.TickCount64 + 1500; await ClipboardBlobHelper.SetWindowsClipboardImageAsync(imgBytes); } StateChanged?.Invoke(); } catch { } });
             }
             catch { }
             return;
@@ -239,7 +240,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
         });
     }
 
-    private async void OnLocalClipboardChanged(object? sender, object e) { try { await CaptureLocalClipboardAsync(targetTransport: null, broadcastAll: true); } catch { } }
+    private async void OnLocalClipboardChanged(object? sender, object e) { if (Environment.TickCount64 < _suppressLocalClipEchoUntilMonoMs) return; try { await CaptureLocalClipboardAsync(null, true); } catch { } }
     private async void OnLocalClipboardHistoryChanged(object? sender, ClipboardHistoryChangedEventArgs e) { try { await LoadWindowsClipboardHistoryAsync(); } catch { } }
     private async Task LoadWindowsClipboardHistoryAsync()
     {
@@ -439,12 +440,5 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
     public ValueTask SendMediaSignalAsync(string peerId, RtcSignalPayload signal) =>
         _activeTransports.TryGetValue(peerId, out LanTlsSessionTransport? t) && t.IsConnected ? t.SendControlAsync(MediaHub.BuildSignalEnvelope(signal, MonotonicClock.NowMs()), CancellationToken.None) : ValueTask.CompletedTask;
 
-    public void Dispose()
-    {
-        Phase3MediaUiHelper.DetachRuntime();
-        foreach (var cts in _pendingUnmounts.Values) { try { cts.Cancel(); cts.Dispose(); } catch { } }
-        _pendingUnmounts.Clear();
-        if (_clipboardHooked) { Clipboard.ContentChanged -= OnLocalClipboardChanged; Clipboard.HistoryChanged -= OnLocalClipboardHistoryChanged; _clipboardHooked = false; }
-        _winFspHost.Dispose(); _cvdtPool.Dispose();
-    }
+    public void Dispose() { Phase3MediaUiHelper.DetachRuntime(); foreach (var cts in _pendingUnmounts.Values) { try { cts.Cancel(); cts.Dispose(); } catch { } } _pendingUnmounts.Clear(); if (_clipboardHooked) { Clipboard.ContentChanged -= OnLocalClipboardChanged; Clipboard.HistoryChanged -= OnLocalClipboardHistoryChanged; _clipboardHooked = false; } _winFspHost.Dispose(); _cvdtPool.Dispose(); }
 }

@@ -43,7 +43,8 @@ internal sealed partial class WindowsScreenCastWindow
     private Border? _floatingDrawer;
     private MediaStreamSource? _streamSource;
     private byte[]? _lastCsd;
-    private long _baseCaptureUs = -1;
+    private long _startSwTicks = -1;
+    private long _lastPtsUs = -1;
     private int _streamWidth;
     private int _streamHeight;
     private byte _codecFlag;
@@ -87,14 +88,15 @@ internal sealed partial class WindowsScreenCastWindow
             _closed = false;
             _pipelineStarted = false;
             _gotFirstKeyframe = false;
-            _baseCaptureUs = -1;
+            _startSwTicks = -1;
+            _lastPtsUs = -1;
             OpenPlaceholderWindowOnUi();
             if (_streamWidth > 0 && _streamHeight > 0)
                 StartDecodePipelineOnUi(_streamWidth, _streamHeight, _codecFlag);
         });
     }
 
-    public void Close() => _dispatcher.TryEnqueue(() => { CloseInternal(); try { _window?.Close(); } catch { } });
+    public void Close() => _dispatcher.TryEnqueue(() => { Window? win = _window; CloseInternal(); try { win?.Close(); } catch { } });
 
     public void OpenPlaceholderWindow()
     {
@@ -226,7 +228,7 @@ internal sealed partial class WindowsScreenCastWindow
             HorizontalAlignment = HorizontalAlignment.Stretch,
             CornerRadius = new CornerRadius(8)
         };
-        closeBtn.Click += (_, _) => Close();
+        closeBtn.Click += async (_, _) => { try { await _hub.SendMediaSignalAsync(_peerId, new RtcSignalPayload("win-close", "stop")); } catch { } Close(); };
         panel.Children.Add(closeBtn);
 
         return new Border
@@ -300,11 +302,14 @@ internal sealed partial class WindowsScreenCastWindow
         if (_pipelineStarted && _streamWidth == (int)w && _streamHeight == (int)h && _codecFlag == codecFlag) return;
         if (_window is null) OpenPlaceholderWindowOnUi();
         if (_playerElement is null) return;
+        bool wasStarted = _pipelineStarted;
+        bool wasLandscape = _streamWidth > _streamHeight;
+        bool isLandscape = w > h;
         if (_pipelineStarted)
         {
             try { if (_streamSource is not null) _streamSource.SampleRequested -= OnSampleRequested; } catch { }
             try { _playerElement.SetMediaPlayer(null); _player?.Pause(); if (_player is not null) _player.Source = null; _player?.Dispose(); } catch { }
-            _player = null; _streamSource = null; while (_queue.TryDequeue(out _)) { } _gotFirstKeyframe = false; _baseCaptureUs = -1;
+        _player = null; _streamSource = null; while (_queue.TryDequeue(out _)) { } _gotFirstKeyframe = false; _startSwTicks = -1; _lastPtsUs = -1;
         }
         _pipelineStarted = true;
         _streamWidth = (int)w; _streamHeight = (int)h; _codecFlag = codecFlag;
@@ -338,17 +343,11 @@ internal sealed partial class WindowsScreenCastWindow
             };
             player.MediaFailed += (_, args) =>
             {
+                if (!ReferenceEquals(_player, player)) return;
                 Phase3MediaUiHelper.LogDiag($"MediaFailed peer={_peerName} codec={codecLabel} err={args.Error} msg={args.ErrorMessage}");
-                _dispatcher.TryEnqueue(() =>
-                {
-                    if (_errorBanner is null) return;
-                    _errorBanner.Visibility = Visibility.Visible;
-                    _errorBanner.Text = isHevc
-                        ? "当前电脑缺少系统 HEVC 解码扩展，请在发送端切为 H.264 或在微软商店安装 HEVC 视频扩展"
-                        : $"画面解码失败：{args.ErrorMessage}";
-                });
+                _dispatcher.TryEnqueue(() => { if (_errorBanner is null || !ReferenceEquals(_player, player)) return; _errorBanner.Visibility = Visibility.Visible; _errorBanner.Text = isHevc ? "当前电脑缺少系统 HEVC 解码扩展，请在发送端切为 H.264 或在微软商店安装 HEVC 视频扩展" : $"画面解码失败：{args.ErrorMessage}"; });
             };
-            player.MediaOpened += (_, _) => Phase3MediaUiHelper.LogDiag($"MediaOpened peer={_peerName} {codecLabel} {w}x{h}");
+            player.MediaOpened += (_, _) => { Phase3MediaUiHelper.LogDiag($"MediaOpened peer={_peerName} {codecLabel} {w}x{h}"); _dispatcher.TryEnqueue(() => { if (_errorBanner is not null && ReferenceEquals(_player, player)) _errorBanner.Visibility = Visibility.Collapsed; }); };
             _player = player;
             _playerElement.SetMediaPlayer(player);
             player.Play();
@@ -366,7 +365,7 @@ internal sealed partial class WindowsScreenCastWindow
             if (_window is not null)
             {
                 _window.Title = $"屏幕共享 · {_peerName} ({codecLabel} · {w}×{h})";
-                ResizeToMonitorSpace(_window, (int)w, (int)h);
+                if (!wasStarted || wasLandscape != isLandscape) ResizeToMonitorSpace(_window, (int)w, (int)h);
             }
     }
 
@@ -379,17 +378,13 @@ internal sealed partial class WindowsScreenCastWindow
             return;
         }
         bool isKey = (frame.Flags & MediaFragmentFlags.KeyframeIdr) != 0;
-        if (!_gotFirstKeyframe)
-        {
-            if (!isKey) return;
-            _gotFirstKeyframe = true;
-        }
+        if (!_gotFirstKeyframe) { if (!isKey) return; _gotFirstKeyframe = true; }
         // Never drop individual P-frames (breaks HEVC/H.264 reference chain -> grey DecodingError!).
-        // Only reset to the next IDR if queue grows beyond 30 frames.
+        // Only reset if queue grows beyond 30 frames and immediately request a PLI keyframe.
         if (_queue.Count >= 30)
         {
             while (_queue.TryDequeue(out _)) { }
-            if (!isKey) { _gotFirstKeyframe = false; return; }
+            if (!isKey) { _gotFirstKeyframe = false; _ = _hub.SendMediaSignalAsync(_peerId, new RtcSignalPayload("win-pli", "pli")); return; }
         }
         _queue.Enqueue(frame);
         _frameSignal.Release();
@@ -405,13 +400,16 @@ internal sealed partial class WindowsScreenCastWindow
             {
                 if (_queue.TryDequeue(out CvmdVideoFrame frame))
                 {
-                    if (_baseCaptureUs < 0) _baseCaptureUs = frame.CaptureMonoUs;
-                    long relUs = Math.Max(0, frame.CaptureMonoUs - _baseCaptureUs);
+                    long nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+                    if (_startSwTicks < 0) _startSwTicks = nowTicks;
+                    long localUs = (nowTicks - _startSwTicks) * 1_000_000L / System.Diagnostics.Stopwatch.Frequency;
+                    long ptsUs = _lastPtsUs < 0 ? 0L : Math.Max(_lastPtsUs + 1_000L, localUs);
+                    _lastPtsUs = ptsUs;
                     byte[] sampleBytes = BuildSampleBytes(frame);
                     MediaStreamSample sample = MediaStreamSample.CreateFromBuffer(
                         sampleBytes.AsBuffer(),
-                        TimeSpan.FromTicks(relUs * 10));
-                    sample.Duration = TimeSpan.FromMilliseconds(16);
+                        TimeSpan.FromTicks(ptsUs * 10));
+                    sample.Duration = TimeSpan.Zero;
                     sample.KeyFrame = (frame.Flags & MediaFragmentFlags.KeyframeIdr) != 0;
                     request.Sample = sample;
                     return;

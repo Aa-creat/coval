@@ -76,6 +76,7 @@ object AndroidSynergyHub {
         }
         if (!clipListenerRegistered) {
             clipListenerRegistered = true
+            AndroidScreenshotObserver.start(ctx)
             mainHandler.post {
                 runCatching {
                     val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@runCatching
@@ -109,12 +110,7 @@ object AndroidSynergyHub {
         }
     }
 
-    private fun notifyDocumentsRootsChanged() {
-        val ctx = appContext ?: return
-        runCatching {
-            ctx.contentResolver.notifyChange(DocumentsContract.buildRootsUri(DOCUMENTS_AUTHORITY), null)
-        }
-    }
+    private fun notifyDocumentsRootsChanged() { appContext?.let { ctx -> runCatching { ctx.contentResolver.notifyChange(DocumentsContract.buildRootsUri(DOCUMENTS_AUTHORITY), null) } } }
 
     fun handleIncomingControl(
         peerId: String,
@@ -191,15 +187,18 @@ object AndroidSynergyHub {
         return "已同步至 $count 台在线设备"
     }
 
+    internal fun publishLocalImageClipboard(context: Context, bytes: ByteArray, buildPayload: (String, String) -> JSONObject) {
+        val hash = sha256BytesHex(bytes); if (isClipHashAlreadySynced(hash)) return
+        markClipHashSynced(context, hash, persist = true)
+        val devName = dev.coval.app.security.AndroidDeviceInfo.getDeviceName(context)
+        recordDedupClipboard(hash, devName, "[图片]", bytes); if (activeSenders.isEmpty()) return
+        val frame = buildEnvelope("clipboard_push", buildPayload(hash, devName))
+        val targets = activeSenders.values.toList(); ioExecutor.execute { targets.forEach { send -> runCatching { send(frame) } } }
+    }
+
     private fun broadcastClipboardInternal(text: String, hash: String): Int {
-        val payload = JSONObject().apply {
-            put("text", text)
-            put("sha256", hash)
-            put("sourceDeviceName", dev.coval.app.security.AndroidDeviceInfo.getDeviceName())
-            put("isSensitive", false)
-        }
-        val frame = buildEnvelope("clipboard_push", payload)
-        val targets = activeSenders.values.toList()
+        val payload = JSONObject().apply { put("text", text); put("sha256", hash); put("sourceDeviceName", dev.coval.app.security.AndroidDeviceInfo.getDeviceName()); put("isSensitive", false) }
+        val frame = buildEnvelope("clipboard_push", payload); val targets = activeSenders.values.toList()
         ioExecutor.execute { targets.forEach { send -> runCatching { send(frame) } } }
         return targets.size
     }

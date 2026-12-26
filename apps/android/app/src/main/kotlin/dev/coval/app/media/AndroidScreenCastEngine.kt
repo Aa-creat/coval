@@ -161,7 +161,7 @@ class AndroidScreenCastEngine(
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
             setInteger(MediaFormat.KEY_FRAME_RATE, 60)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             setInteger(MediaFormat.KEY_PRIORITY, 0)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
@@ -241,6 +241,7 @@ class AndroidScreenCastEngine(
         }
 
         fun pickDefaultHardwareMime(): String = when {
+            hasHardwareEncoder(MediaFormat.MIMETYPE_VIDEO_AV1) -> MediaFormat.MIMETYPE_VIDEO_AV1
             hasHardwareEncoder(MediaFormat.MIMETYPE_VIDEO_HEVC) -> MediaFormat.MIMETYPE_VIDEO_HEVC
             else -> MediaFormat.MIMETYPE_VIDEO_AVC
         }

@@ -28,7 +28,8 @@ internal static class SynergyHubViewBuilder
     public static string ComputeSignature(Phase2SynergyHub hub, IReadOnlyList<TrustedPeerRecord> trustedPeers, Func<string, bool> isOnline)
     {
         string peers = string.Join(",", trustedPeers.Where(p => isOnline(p.DeviceId)).Select(p => $"{p.DeviceId}:{hub.GetMountPoint(p.DeviceId)}:{Phase3MediaUiHelper.HasActiveViewer(p.DeviceId)}"));
-        return $"{_activePage}|{_selectedPeerId}|{_allPhotosLimit}|{peers}";
+        string senderId = Phase3MediaUiHelper.GetActiveSenderTarget(hub)?.PeerId ?? "";
+        return $"{_activePage}|{_selectedPeerId}|{_allPhotosLimit}|{senderId}|{peers}";
     }
 
     public static ScrollViewer Build(
@@ -126,6 +127,14 @@ internal static class SynergyHubViewBuilder
         castHeader.Children.Add(new FontIcon { Glyph = "\uE7F4", FontSize = 18 });
         castHeader.Children.Add(new TextBlock { Text = "屏幕共享（所有设备）", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
         castPanel.Children.Add(castHeader);
+        if (Phase3MediaUiHelper.GetActiveSenderTarget(hub) is { } castingTo)
+        {
+            var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+            bar.Children.Add(new TextBlock { Text = $"● 正在向「{castingTo.PeerName}」提供屏幕画面", FontSize = 12, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 34, 197, 94)), VerticalAlignment = VerticalAlignment.Center });
+            var stopBtn = new Button { Content = "停止共享", FontSize = 12, Padding = new Thickness(10, 4, 10, 4), CornerRadius = new CornerRadius(8) };
+            stopBtn.Click += (_, _) => Phase3MediaUiHelper.StopActiveSender(hub);
+            bar.Children.Add(stopBtn); castPanel.Children.Add(bar);
+        }
         if (onlinePeers.Count == 0)
         {
             castPanel.Children.Add(new TextBlock { Text = "连接设备后，可在此一键查看任意在线设备的屏幕。", FontSize = 12, Opacity = 0.68 });
@@ -340,36 +349,43 @@ internal static class SynergyHubViewBuilder
         _ = Task.Run(() =>
         {
             List<FileInfo> all = FindRecentPhotos(drive, int.MaxValue);
-            List<FileInfo> slice = all.Take(limit).ToList();
-            dq.TryEnqueue(() =>
-            {
-                host.Children.Clear();
-                if (all.Count == 0) { host.Children.Add(new TextBlock { Text = "未找到照片。", Opacity = 0.68 }); return; }
-                host.Children.Add(new TextBlock { Text = $"时间轴 · 共 {all.Count} 张（已显示 {slice.Count} 张 · 按住可拖出）", FontSize = 13, Opacity = 0.72 });
-                foreach (IGrouping<DateTime, FileInfo> dayGroup in slice.GroupBy(f => f.LastWriteTime.Date).OrderByDescending(g => g.Key))
-                {
-                    DateTime d = dayGroup.Key;
-                    string dayLabel = d == DateTime.Today ? $"今天 · {d:yyyy年MM月dd日}" : d == DateTime.Today.AddDays(-1) ? $"昨天 · {d:yyyy年MM月dd日}" : $"{d:yyyy年MM月dd日}";
-                    host.Children.Add(new TextBlock { Text = $"{dayLabel}（{dayGroup.Count()} 张）", FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new Thickness(0, 6, 0, 2) });
-
-                    List<FileInfo> dayPhotos = dayGroup.ToList();
-                    var grid = new Grid { ColumnSpacing = 12, RowSpacing = 12 };
-                    for (int c = 0; c < 4; c++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                    for (int i = 0; i < dayPhotos.Count; i++)
+                    List<FileInfo> slice = all.Take(limit).ToList();
+                    dq.TryEnqueue(() =>
                     {
-                        if (i % 4 == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-                        Border tile = CreatePhotoTile(dayPhotos[i], 148);
-                        Grid.SetRow(tile, i / 4); Grid.SetColumn(tile, i % 4); grid.Children.Add(tile);
-                    }
-                    host.Children.Add(grid);
-                }
-                if (slice.Count < all.Count)
-                {
-                    Button moreBtn = AppLocalState.CreatePrimaryButton($"加载更多（剩余 {all.Count - slice.Count} 张）");
-                    moreBtn.Click += (_, _) => { _allPhotosLimit += 60; hub.TriggerUiRefresh(); };
-                    host.Children.Add(moreBtn);
-                }
-            });
+                        host.Children.Clear();
+                        if (all.Count == 0) { host.Children.Add(new TextBlock { Text = "未找到照片。", Opacity = 0.68 }); return; }
+                        var countLabel = new TextBlock { Text = $"时间轴 · 共 {all.Count} 张（已显示 {slice.Count} 张 · 按住可拖出）", FontSize = 13, Opacity = 0.72 };
+                        host.Children.Add(countLabel);
+                        var groupsHost = new StackPanel { Spacing = 12 };
+                        host.Children.Add(groupsHost);
+
+                        int renderedCount = 0;
+                        void AppendRange(int startIdx, int count)
+                        {
+                            List<FileInfo> batch = all.Skip(startIdx).Take(count).ToList();
+                            if (batch.Count == 0) return;
+                            foreach (IGrouping<DateTime, FileInfo> dayGroup in batch.GroupBy(f => f.LastWriteTime.Date).OrderByDescending(g => g.Key))
+                            {
+                                DateTime d = dayGroup.Key;
+                                string dayLabel = d == DateTime.Today ? $"今天 · {d:yyyy年MM月dd日}" : d == DateTime.Today.AddDays(-1) ? $"昨天 · {d:yyyy年MM月dd日}" : $"{d:yyyy年MM月dd日}";
+                                groupsHost.Children.Add(new TextBlock { Text = $"{dayLabel}（{dayGroup.Count()} 张）", FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new Thickness(0, 6, 0, 2) });
+
+                                List<UIElement> dayTiles = dayGroup.Select(f => (UIElement)CreatePhotoTile(f, 148)).ToList();
+                                groupsHost.Children.Add(UiLayoutHelpers.CreateFlowGroup(dayTiles, maxPerRow: 3, spacing: 12));
+                            }
+                            renderedCount += batch.Count;
+                            countLabel.Text = $"时间轴 · 共 {all.Count} 张（已显示 {renderedCount} 张 · 按住可拖出）";
+                        }
+
+                        AppendRange(0, slice.Count);
+
+                        if (renderedCount < all.Count)
+                        {
+                            Button moreBtn = AppLocalState.CreatePrimaryButton($"加载更多（剩余 {all.Count - renderedCount} 张）");
+                            moreBtn.Click += (_, _) => { _allPhotosLimit += 60; AppendRange(renderedCount, 60); if (renderedCount >= all.Count) host.Children.Remove(moreBtn); else moreBtn.Content = $"加载更多（剩余 {all.Count - renderedCount} 张）"; };
+                            host.Children.Add(moreBtn);
+                        }
+                    });
         });
         return new ScrollViewer { Content = root };
     }
@@ -380,21 +396,20 @@ internal static class SynergyHubViewBuilder
         string ext = f.Extension.TrimStart('.').ToUpperInvariant();
         if (string.IsNullOrEmpty(ext)) ext = "IMG";
         var card = new StackPanel { Spacing = 4, HorizontalAlignment = HorizontalAlignment.Center };
-        var img = new Image { Height = imgHeight, Stretch = Stretch.Uniform };
-        try { img.Source = new BitmapImage(new Uri(path)) { DecodePixelHeight = 320 }; } catch { }
-        card.Children.Add(img);
-        card.Children.Add(new TextBlock { Text = $"{SynergyOverlaysHelper.FormatSize(f.Length)} · {ext}", FontSize = 11, Opacity = 0.78, HorizontalAlignment = HorizontalAlignment.Center });
-        card.Children.Add(new TextBlock { Text = $"{f.LastWriteTime:yyyy-MM-dd HH:mm:ss}", FontSize = 10, Opacity = 0.62, HorizontalAlignment = HorizontalAlignment.Center });
-        var tile = new Border
+        var img = new Image { Height = imgHeight, Width = imgHeight, Stretch = Stretch.Uniform };
+        var meta1 = new TextBlock { Text = $"{SynergyOverlaysHelper.FormatSize(f.Length)} · {ext}", FontSize = 11, Opacity = 0.78, HorizontalAlignment = HorizontalAlignment.Center };
+        var meta2 = new TextBlock { Text = $"{f.LastWriteTime:yyyy-MM-dd HH:mm:ss}", FontSize = 10, Opacity = 0.62, HorizontalAlignment = HorizontalAlignment.Center };
+        try
         {
-            Child = card,
-            Padding = new Thickness(8),
-            CornerRadius = new CornerRadius(12),
-            HorizontalAlignment = HorizontalAlignment.Left,
-            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(24, 128, 128, 128)),
-            BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(36, 128, 128, 128)),
-            BorderThickness = new Thickness(1)
-        };
+            var bmp = new BitmapImage(new Uri(path)) { DecodePixelHeight = 360 };
+            bmp.ImageOpened += (_, _) => { if (bmp.PixelWidth > 0 && bmp.PixelHeight > 0) img.Width = Math.Clamp(imgHeight * bmp.PixelWidth / bmp.PixelHeight, 96, 224); };
+            img.Source = bmp;
+        }
+        catch { }
+        card.Children.Add(new Border { CornerRadius = new CornerRadius(10), Child = img });
+        card.Children.Add(meta1);
+        card.Children.Add(meta2);
+        var tile = new Border { Child = card, Padding = new Thickness(8), CornerRadius = new CornerRadius(12), HorizontalAlignment = HorizontalAlignment.Left, Background = new SolidColorBrush(Windows.UI.Color.FromArgb(24, 128, 128, 128)), BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(36, 128, 128, 128)), BorderThickness = new Thickness(1) };
         tile.Tapped += (_, _) => { try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { } };
         SynergyOverlaysHelper.AttachFileDragOut(tile, path);
         return tile;

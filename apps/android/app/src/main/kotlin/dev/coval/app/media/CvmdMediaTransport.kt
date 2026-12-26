@@ -41,7 +41,7 @@ object CvmdMediaTransport {
     private val lastIdrByPeer = ConcurrentHashMap<String, CvmdVideoFrame>()
     private val _activeIncomingPeers = MutableStateFlow<Set<String>>(emptySet())
     val activeIncomingPeers: StateFlow<Set<String>> = _activeIncomingPeers.asStateFlow()
-    private val sendQueue = LinkedBlockingQueue<CvmdVideoFrame>(3)
+    private val sendQueue = LinkedBlockingQueue<CvmdVideoFrame>(64)
     private val senderRunning = AtomicBoolean(false)
     @Volatile private var senderThread: Thread? = null
     @Volatile private var targetPeerId: String? = null
@@ -118,14 +118,22 @@ object CvmdMediaTransport {
     fun enqueueFrame(peerId: String, flags: Int, width: Int, height: Int, captureMonoUs: Long, payload: ByteArray) {
         if (!senderRunning.get() || targetPeerId != peerId) return
         val frame = CvmdVideoFrame(peerId, flags, width, height, captureMonoUs, payload)
-        if (!sendQueue.offer(frame)) {
-            // Drop oldest non-CSD frame when congested to preserve low latency.
-            val dropped = sendQueue.peek()
-            if (dropped != null && (dropped.flags and 0x02) == 0) {
-                sendQueue.poll()
-                sendQueue.offer(frame)
+        val isCsd = (flags and MediaFragmentFlags.CODEC_CSD) != 0
+        val isIdr = (flags and MediaFragmentFlags.KEYFRAME_IDR) != 0
+        // Never drop a single P-frame (breaks HEVC/H.264 reference chain -> DecodingError & freeze!).
+        // If queue is backed up when a fresh IDR arrives, flush stale queued frames cleanly before enqueueing the IDR.
+        if (isIdr && sendQueue.size >= 12) {
+            val csdKeep = ArrayList<CvmdVideoFrame>(2)
+            while (true) {
+                val old = sendQueue.poll() ?: break
+                if ((old.flags and MediaFragmentFlags.CODEC_CSD) != 0) csdKeep.add(old)
             }
+            csdKeep.forEach { sendQueue.offer(it) }
         }
+        if (isCsd && sendQueue.remainingCapacity() == 0) {
+            sendQueue.poll()
+        }
+        sendQueue.offer(frame)
     }
 
     fun stopOutbound() {

@@ -1,0 +1,240 @@
+package dev.coval.core.transport
+
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.URI
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
+
+/**
+ * Zero-dependency RFC 6455 WSS (TLS 443) E2EE relay client with optional PKCS12 mTLS client cert.
+ * Wire-compatible with Windows WanAutoDialCoordinator (AES-256-GCM: nonce[12] || tag[16] || ciphertext).
+ */
+class EdgeRelayWebSocketClient(
+    private val baseUrl: String,
+    private val roomId: String,
+    private val pairKey32: ByteArray,
+    private val bearerToken: String?,
+    private val clientPfxFile: File?,
+    private val onPlaintextMessage: (String) -> Unit,
+    private val onClosed: () -> Unit
+) {
+    companion object {
+        private val secureRandom = SecureRandom()
+
+        fun deriveRoomId(pairKey32: ByteArray): String {
+            val md = MessageDigest.getInstance("SHA-256")
+            md.update("coval-relay-v5".toByteArray(Charsets.US_ASCII))
+            md.update(pairKey32)
+            return md.digest().joinToString("") { "%02x".format(it) }
+        }
+    }
+
+    private val closed = AtomicBoolean(false)
+    private val sendLock = Any()
+    @Volatile private var socket: SSLSocket? = null
+    @Volatile private var outStream: OutputStream? = null
+
+    val isOpen: Boolean get() = !closed.get() && socket?.isClosed == false
+
+    fun connectAndRunBlocking() {
+        try {
+            val normalized = EdgeDoorbellClient.requireHttpsBaseUrl(baseUrl)
+            val uri = URI(normalized)
+            val host = uri.host ?: error("Missing host")
+            val port = if (uri.port > 0) uri.port else 443
+            val path = "/v1/relay/${roomId.lowercase()}"
+
+            val factory = buildSslSocketFactory(clientPfxFile)
+            val sock = (factory.createSocket() as SSLSocket).apply {
+                soTimeout = 45_000
+                val params = sslParameters
+                params.serverNames = listOf(SNIHostName(host))
+                sslParameters = params
+                connect(InetSocketAddress(host, port), 10_000)
+                startHandshake()
+            }
+            socket = sock
+            val out = sock.outputStream
+            outStream = out
+            val input = DataInputStream(BufferedInputStream(sock.inputStream, 16_384))
+
+            val keyBytes = ByteArray(16).also { secureRandom.nextBytes(it) }
+            val secKey = Base64.getEncoder().encodeToString(keyBytes)
+            val req = buildString {
+                append("GET $path HTTP/1.1\r\n")
+                append("Host: $host${if (port != 443) ":$port" else ""}\r\n")
+                append("Upgrade: websocket\r\n")
+                append("Connection: Upgrade\r\n")
+                append("Sec-WebSocket-Key: $secKey\r\n")
+                append("Sec-WebSocket-Version: 13\r\n")
+                if (!bearerToken.isNullOrBlank()) {
+                    append("Authorization: Bearer ${bearerToken.trim()}\r\n")
+                }
+                append("\r\n")
+            }
+            out.write(req.toByteArray(Charsets.US_ASCII))
+            out.flush()
+
+            val statusLine = readAsciiLine(input) ?: error("EOF during WS upgrade")
+            if (!statusLine.contains(" 101 ")) error("WS upgrade failed: $statusLine")
+            while (true) {
+                val hdr = readAsciiLine(input) ?: error("EOF in WS headers")
+                if (hdr.isEmpty()) break
+            }
+
+            // Bound read timeout so half-open sockets after Wi-Fi/5G switches break cleanly
+            // instead of wedging forever; peers exchange encrypted pings every ~18-24s.
+            sock.soTimeout = 60_000
+            while (!closed.get()) {
+                val b0 = input.read()
+                if (b0 < 0) break
+                val b1 = input.read()
+                if (b1 < 0) break
+                val opcode = b0 and 0x0F
+                val masked = (b1 and 0x80) != 0
+                var len = (b1 and 0x7F).toLong()
+                if (len == 126L) {
+                    len = input.readUnsignedShort().toLong()
+                } else if (len == 127L) {
+                    len = input.readLong()
+                }
+                if (len < 0 || len > 4 * 1024 * 1024) break
+                val maskKey = if (masked) ByteArray(4).also { input.readFully(it) } else null
+                val payload = ByteArray(len.toInt())
+                input.readFully(payload)
+                if (maskKey != null) {
+                    for (i in payload.indices) payload[i] = (payload[i].toInt() xor maskKey[i and 3].toInt()).toByte()
+                }
+                when (opcode) {
+                    0x02 -> { // Binary E2EE frame
+                        val plain = runCatching { decryptFrame(payload) }.getOrNull()
+                        if (plain != null) onPlaintextMessage(plain)
+                    }
+                    0x08 -> break // Close
+                    0x09 -> sendRawFrame(0x0A, payload) // Pong
+                }
+            }
+        } catch (_: Throwable) {
+        } finally {
+            close()
+        }
+    }
+
+    fun sendPlaintext(plaintextJson: String): Boolean {
+        if (closed.get()) return false
+        return runCatching {
+            val cipher = encryptFrame(plaintextJson.toByteArray(Charsets.UTF_8))
+            sendRawFrame(0x02, cipher)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun sendWsPing(): Boolean {
+        if (closed.get()) return false
+        return runCatching { sendRawFrame(0x09, ByteArray(0)); true }.getOrDefault(false)
+    }
+
+    fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        runCatching { socket?.close() }
+        socket = null
+        outStream = null
+        runCatching { onClosed() }
+    }
+
+    private fun sendRawFrame(opcode: Int, payload: ByteArray) {
+        val out = outStream ?: error("Not connected")
+        val mask = ByteArray(4).also { secureRandom.nextBytes(it) }
+        val header = ByteArrayOutputStream(14)
+        header.write(0x80 or (opcode and 0x0F))
+        val len = payload.size
+        when {
+            len < 126 -> header.write(0x80 or len)
+            len <= 0xFFFF -> {
+                header.write(0x80 or 126)
+                header.write((len ushr 8) and 0xFF)
+                header.write(len and 0xFF)
+            }
+            else -> {
+                header.write(0x80 or 127)
+                for (shift in 56 downTo 0 step 8) header.write(((len.toLong() ushr shift) and 0xFF).toInt())
+            }
+        }
+        header.write(mask)
+        val masked = ByteArray(len) { i -> (payload[i].toInt() xor mask[i and 3].toInt()).toByte() }
+        synchronized(sendLock) {
+            out.write(header.toByteArray())
+            out.write(masked)
+            out.flush()
+        }
+    }
+
+    private fun encryptFrame(plain: ByteArray): ByteArray {
+        val nonce = ByteArray(12).also { secureRandom.nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(pairKey32, "AES"), GCMParameterSpec(128, nonce))
+        cipher.updateAAD("coval-relay-v5|${roomId.lowercase()}".toByteArray(Charsets.UTF_8))
+        val ctWithTag = cipher.doFinal(plain)
+        val ctLen = ctWithTag.size - 16
+        val out = ByteArray(12 + 16 + ctLen)
+        System.arraycopy(nonce, 0, out, 0, 12)
+        System.arraycopy(ctWithTag, ctLen, out, 12, 16)
+        System.arraycopy(ctWithTag, 0, out, 28, ctLen)
+        return out
+    }
+
+    private fun decryptFrame(raw: ByteArray): String {
+        require(raw.size >= 28)
+        val nonce = raw.copyOfRange(0, 12)
+        val tag = raw.copyOfRange(12, 28)
+        val ctLen = raw.size - 28
+        val ctWithTag = ByteArray(ctLen + 16)
+        System.arraycopy(raw, 28, ctWithTag, 0, ctLen)
+        System.arraycopy(tag, 0, ctWithTag, ctLen, 16)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(pairKey32, "AES"), GCMParameterSpec(128, nonce))
+        cipher.updateAAD("coval-relay-v5|${roomId.lowercase()}".toByteArray(Charsets.UTF_8))
+        return String(cipher.doFinal(ctWithTag), Charsets.UTF_8)
+    }
+
+    private fun buildSslSocketFactory(pfxFile: File?): SSLSocketFactory {
+        if (pfxFile == null || !pfxFile.exists()) return SSLSocketFactory.getDefault() as SSLSocketFactory
+        val ks = KeyStore.getInstance("PKCS12")
+        FileInputStream(pfxFile).use { ks.load(it, charArrayOf()) }
+        val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+        kmf.init(ks, charArrayOf())
+        val ctx = SSLContext.getInstance("TLS")
+        ctx.init(kmf.keyManagers, null, secureRandom)
+        return ctx.socketFactory
+    }
+
+    private fun readAsciiLine(input: DataInputStream): String? {
+        val sb = StringBuilder()
+        while (true) {
+            val ch = input.read()
+            if (ch < 0) return if (sb.isEmpty()) null else sb.toString()
+            if (ch == '\n'.code) {
+                if (sb.isNotEmpty() && sb[sb.length - 1] == '\r') sb.setLength(sb.length - 1)
+                return sb.toString()
+            }
+            sb.append(ch.toChar())
+        }
+    }
+}

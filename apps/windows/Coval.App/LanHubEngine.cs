@@ -9,25 +9,14 @@ using Coval.Platform.Windows;
 
 namespace Coval.App;
 
-internal sealed record LiveDiscoveredPeer(
-    string DeviceId,
-    string DeviceName,
-    string Platform,
-    string IpAddress,
-    int ControlPort,
-    long LastSeenMonoMs);
+internal sealed record LiveDiscoveredPeer(string DeviceId, string DeviceName, string Platform, string IpAddress, int ControlPort, long LastSeenMonoMs);
 
-/// <summary>
-/// Manages LAN UDP discovery, mTLS listener, PC-driven 20s heartbeat pings (WoWLAN wake for sleeping Android peers),
-/// and 70s silence watchdog, keeping MainHubWindow strictly UI-focused and under 450 lines.
-/// </summary>
 internal sealed class LanHubEngine : IDisposable
 {
     public const int DefaultControlPort = 47820;
-    public static readonly TimeSpan HeartbeatPingInterval = TimeSpan.FromSeconds(15);
-    public static readonly TimeSpan IdleReadTimeout = TimeSpan.FromSeconds(120);
+    public static readonly TimeSpan HeartbeatPingInterval = TimeSpan.FromSeconds(10);
+    public static readonly TimeSpan IdleReadTimeout = TimeSpan.FromSeconds(32);
     private readonly Dictionary<string, long> _lastAutoDialMonoMs = new(StringComparer.Ordinal);
-
     private readonly DeviceIdentity _identity;
     private readonly TrustStore _trustStore;
     private readonly PeerSessionManager _sessionMgr;
@@ -39,7 +28,6 @@ internal sealed class LanHubEngine : IDisposable
     private readonly Dictionary<string, (string Host, int Port)> _knownEndpoints;
     private readonly HashSet<string> _userDisconnectedPeers = new(StringComparer.Ordinal);
     private long _nextConnToken;
-
     private string _localLanIp;
     private IPAddress? _subnetBroadcastIp;
     private string _statusBanner = "正在等待附近设备连接";
@@ -52,45 +40,21 @@ internal sealed class LanHubEngine : IDisposable
     public string LocalLanIp => _localLanIp;
     public string StatusBanner => _statusBanner;
 
-    public void SetStrangerDiscoveryActive(bool active)
-    {
-        _strangerDiscoveryActive = active;
-        if (!active)
-        {
-            lock (_discoveredPeers) { _discoveredPeers.Clear(); }
-        }
-        NearbyPeersChanged?.Invoke();
-    }
+    public void SetStrangerDiscoveryActive(bool active) { _strangerDiscoveryActive = active; if (!active) { lock (_discoveredPeers) { _discoveredPeers.Clear(); } } NearbyPeersChanged?.Invoke(); }
 
     public LanHubEngine(DeviceIdentity identity, TrustStore trustStore, PeerSessionManager sessionMgr, Phase2SynergyHub synergyHub)
     {
-        _identity = identity;
-        _trustStore = trustStore;
-        _synergyHub = synergyHub;
-        _sessionMgr = sessionMgr;
+        _identity = identity; _trustStore = trustStore; _synergyHub = synergyHub; _sessionMgr = sessionMgr;
         _knownEndpoints = UiLayoutHelpers.LoadPeerEndpoints();
         _bleClient = new WindowsBleDoorbellClient(() => _trustStore.ListTrusted().Select(p => p.DeviceId).ToList());
         (_localLanIp, _subnetBroadcastIp) = AppLocalState.ResolvePhysicalLanIpv4();
         NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
     }
 
-    public void Start()
-    {
-        StartDiscoveryLoop();
-        StartTlsListenerLoop();
-        _bleClient.Start();
-    }
+    public void Start() { StartDiscoveryLoop(); StartTlsListenerLoop(); _bleClient.Start(); }
+    public void RefreshLocalAddress() { (_localLanIp, _subnetBroadcastIp) = AppLocalState.ResolvePhysicalLanIpv4(); SetStatus($"已就绪 · 本机地址 {_localLanIp}"); }
 
-    public void RefreshLocalAddress()
-    {
-        (_localLanIp, _subnetBroadcastIp) = AppLocalState.ResolvePhysicalLanIpv4();
-        SetStatus($"已就绪 · 本机地址 {_localLanIp}");
-    }
-
-    public bool IsPeerConnected(string deviceId)
-    {
-        lock (_activePeerLinks) { return _activePeerLinks.ContainsKey(deviceId); }
-    }
+    public bool IsPeerConnected(string deviceId) { lock (_activePeerLinks) { if (_activePeerLinks.ContainsKey(deviceId)) return true; } return WanAutoDialCoordinator.IsWanPeerConnected(deviceId); }
 
     public void MarkTrustedPeerConnected(string deviceId, string displayName)
     {
@@ -119,14 +83,16 @@ internal sealed class LanHubEngine : IDisposable
                     target = cached;
             }
         }
-        if (target is not null) { await DialPeerAsync(target.Value.Host, target.Value.Port); return; }
-        SetStatus($"未找到「{displayName}」的局域网地址，已尝试蓝牙唤醒");
-        _ = _bleClient.SendWakePulseAsync(deviceId);
+        if (target is not null) { await DialPeerAsync(target.Value.Host, target.Value.Port); if (IsPeerConnected(deviceId)) return; }
+        SetStatus($"局域网未达「{displayName}」，尝试跨网直连…");
+        if (!await WanAutoDialCoordinator.TryConnectFallbackAsync(_bleClient, _identity.DeviceId, deviceId, displayName, DialPeerAsync, IsPeerConnected, MarkTrustedPeerConnected, pid => HandleWanDisconnected(pid, displayName), SetStatus, _cts.Token))
+        { _ = _bleClient.SendWakePulseAsync(deviceId); SetStatus($"未找到「{displayName}」的可达网络，已发送蓝牙唤醒"); }
     }
 
     public async Task DisconnectPeerAsync(string deviceId, string displayName)
     {
         lock (_userDisconnectedPeers) { _userDisconnectedPeers.Add(deviceId); }
+        WanAutoDialCoordinator.CloseWanSession(deviceId);
         await CloseActivePeerLinkAsync(deviceId, sendDisconnectFrame: true);
         _synergyHub.ForceUnmountPeer(deviceId);
         SetStatus($"已断开与「{displayName}」的连接");
@@ -280,6 +246,7 @@ internal sealed class LanHubEngine : IDisposable
 
                 if (_trustStore.IsTrusted(peerId))
                 {
+                    WanAutoDialCoordinator.CloseWanSession(peerId);
                     lock (_userDisconnectedPeers) { _userDisconnectedPeers.Remove(peerId); }
                     if (_trustStore.ListTrusted().Any(p => p.DeviceId == peerId && p.DisplayName != peerName)) { _trustStore.Trust(peerId, peerName, MonotonicClock.NowMs()); AppLocalState.SaveTrustStore(_trustStore); }
                     lock (_activePeerLinks) { _activePeerLinks[peerId] = (myToken, connCts, transport); }
@@ -344,7 +311,7 @@ internal sealed class LanHubEngine : IDisposable
         {
             SetStatus($"正在连接 {host}...");
             using var dialCts = CancellationTokenSource.CreateLinkedTokenSource(connCts.Token);
-            dialCts.CancelAfter(TimeSpan.FromSeconds(10));
+            dialCts.CancelAfter(TimeSpan.FromMilliseconds(3500));
             transport = await LanTlsSessionTransport.ConnectAsync(
                 host, port, _identity, _trustStore, TransportLinkKind.Lan, cancellationToken: dialCts.Token);
 
@@ -367,6 +334,7 @@ internal sealed class LanHubEngine : IDisposable
                 }
                 else
                 {
+                    WanAutoDialCoordinator.CloseWanSession(peerId);
                     lock (_userDisconnectedPeers) { _userDisconnectedPeers.Remove(peerId); }
                     lock (_activePeerLinks) { _activePeerLinks[peerId] = (myToken, connCts, transport); }
                     SetStatus($"已连接「{peerName}」");
@@ -432,12 +400,29 @@ internal sealed class LanHubEngine : IDisposable
         lock (_activePeerLinks) { if (_activePeerLinks.TryGetValue(peerId, out var cur) && cur.Token == myToken) { _activePeerLinks.Remove(peerId); removed = true; } }
         bool userDisc;
         lock (_userDisconnectedPeers) { userDisc = _userDisconnectedPeers.Contains(peerId); }
-        if (removed) { SetStatus($"「{peerName ?? "设备"}」已断开连接"); if (!userDisc && _trustStore.IsTrusted(peerId)) _ = _bleClient.SendWakePulseAsync(peerId); }
+        if (removed)
+        {
+            SetStatus($"「{peerName ?? "设备"}」已断开连接");
+            if (!userDisc && _trustStore.IsTrusted(peerId))
+            {
+                _ = _bleClient.SendWakePulseAsync(peerId);
+                string pid = peerId;
+                string pname = peerName ?? "设备";
+                _ = Task.Run(async () => { await Task.Delay(1_500).ConfigureAwait(false); if (IsPeerConnected(pid)) return; (string Host, int Port)? cached = null; lock (_knownEndpoints) { if (_knownEndpoints.TryGetValue(pid, out var ep)) cached = ep; } if (cached is not null) { await DialPeerAsync(cached.Value.Host, cached.Value.Port).ConfigureAwait(false); if (IsPeerConnected(pid)) return; } _ = await WanAutoDialCoordinator.TryConnectFallbackAsync(_bleClient, _identity.DeviceId, pid, pname, DialPeerAsync, IsPeerConnected, MarkTrustedPeerConnected, p => HandleWanDisconnected(p, pname), SetStatus, _cts.Token).ConfigureAwait(false); });
+            }
+        }
     }
 
-    public void Dispose()
+    private void HandleWanDisconnected(string peerId, string peerName)
     {
-        NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
-        _bleClient.Dispose(); _cts.Cancel(); _cts.Dispose();
+        bool hadWan;
+        lock (_activePeerLinks) { hadWan = _activePeerLinks.TryGetValue(peerId, out var cur) && cur.Transport is null && _activePeerLinks.Remove(peerId); }
+        if (!hadWan) return;
+        SetStatus($"「{peerName}」跨网连接已断开，正在重连…");
+        bool userDisc; lock (_userDisconnectedPeers) { userDisc = _userDisconnectedPeers.Contains(peerId); }
+        if (userDisc || !_trustStore.IsTrusted(peerId)) return;
+        _ = Task.Run(async () => { await Task.Delay(2_500).ConfigureAwait(false); if (IsPeerConnected(peerId)) return; await WanAutoDialCoordinator.TryConnectFallbackAsync(_bleClient, _identity.DeviceId, peerId, peerName, DialPeerAsync, IsPeerConnected, MarkTrustedPeerConnected, p => HandleWanDisconnected(p, peerName), SetStatus, _cts.Token).ConfigureAwait(false); });
     }
+
+    public void Dispose() { NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged; _bleClient.Dispose(); _cts.Cancel(); _cts.Dispose(); }
 }

@@ -224,9 +224,11 @@ private fun isBluetoothPermissionsGranted(context: Context): Boolean {
     val btOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
         (ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED)
+    val p2pOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.NEARBY_WIFI_DEVICES) == PackageManager.PERMISSION_GRANTED
     val lanOk = Build.VERSION.SDK_INT < 37 ||
         ContextCompat.checkSelfPermission(context, "android.permission.ACCESS_LOCAL_NETWORK") == PackageManager.PERMISSION_GRANTED
-    return btOk && lanOk
+    return btOk && p2pOk && lanOk
 }
 
 private fun isBatteryOptimizationIgnored(context: Context): Boolean =

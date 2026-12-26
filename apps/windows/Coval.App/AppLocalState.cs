@@ -335,8 +335,9 @@ internal static class AppLocalState
             TextTrimming = TextTrimming.CharacterEllipsis,
             MaxLines = 2
         });
+        string linkKind = WanAutoDialCoordinator.ResolveActiveLinkLabel(peer.DeviceId);
         string statusText = isConnected
-            ? (mountPoint is not null ? $"● 已连接 · Wi-Fi · {mountPoint}\\" : "● 已连接 · Wi-Fi")
+            ? (mountPoint is not null ? $"● 已连接 · {linkKind} · {mountPoint}\\" : $"● 已连接 · {linkKind}")
             : "● 已配对";
         titleStack.Children.Add(new Border
         {

@@ -19,13 +19,16 @@ class AndroidRtcPeerSession(
     private val iceServers: Array<String> = emptyArray(),
     private val onLocalSignal: (RtcSignalPayload) -> Unit,
     private val onMediaPacket: (String, ByteArray) -> Unit = { _, _ -> },
-    private val onStateChanged: (Int) -> Unit = {}
+    private val onStateChanged: (Int) -> Unit = {},
+    private val onControlOpen: () -> Unit = {},
+    private val onControlClosed: () -> Unit = {}
 ) : RtcPeerCallback, RtcDataChannelCallback {
     private val closed = AtomicBoolean(false)
     @Volatile private var pcId: Int = -1
     @Volatile private var ctrlDcId: Int = -1
     @Volatile private var videoDcId: Int = -1
     @Volatile private var audioDcId: Int = -1
+    @Volatile private var ctrlOpen: Boolean = false
     @Volatile private var videoOpen: Boolean = false
     @Volatile private var audioOpen: Boolean = false
 
@@ -61,6 +64,12 @@ class AndroidRtcPeerSession(
         CovalRtcNative.nativeAddRemoteCandidate(pc, candidate, mid)
     }
 
+    fun sendControl(payload: ByteArray): Boolean {
+        val dc = ctrlDcId
+        if (dc < 0 || !ctrlOpen || closed.get()) return false
+        return CovalRtcNative.nativeSendBinary(dc, payload, payload.size) >= 0
+    }
+
     fun sendVideoFragment(packet: ByteArray): Boolean {
         val dc = videoDcId
         if (dc < 0 || !videoOpen || closed.get()) return false
@@ -81,8 +90,11 @@ class AndroidRtcPeerSession(
 
     fun close() {
         if (!closed.compareAndSet(false, true)) return
+        val wasCtrlOpen = ctrlOpen
+        ctrlOpen = false
         videoOpen = false
         audioOpen = false
+        if (wasCtrlOpen) runCatching { onControlClosed() }
         listOf(ctrlDcId, videoDcId, audioDcId).filter { it >= 0 }.forEach { dc ->
             CovalRtcNative.unregisterDataChannelCallback(dc)
             runCatching { CovalRtcNative.nativeCloseDataChannel(dc) }
@@ -124,6 +136,7 @@ class AndroidRtcPeerSession(
 
     override fun onOpen(dcId: Int) {
         when (dcId) {
+            ctrlDcId -> { ctrlOpen = true; runCatching { onControlOpen() } }
             videoDcId -> videoOpen = true
             audioDcId -> audioOpen = true
         }
@@ -131,6 +144,7 @@ class AndroidRtcPeerSession(
 
     override fun onClosed(dcId: Int) {
         when (dcId) {
+            ctrlDcId -> { ctrlOpen = false; runCatching { onControlClosed() } }
             videoDcId -> videoOpen = false
             audioDcId -> audioOpen = false
         }

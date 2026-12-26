@@ -126,7 +126,11 @@ object AndroidMediaSessionHub {
     fun handleIncomingRtcSignal(
         peerId: String,
         payload: JSONObject,
-        replySender: (String) -> Unit
+        replySender: (String) -> Unit,
+        iceServers: Array<String> = arrayOf("stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"),
+        onControlOpen: ((AndroidRtcPeerSession) -> Unit)? = null,
+        onControlClosed: (() -> Unit)? = null,
+        onControlMessage: ((ByteArray, AndroidRtcPeerSession) -> Unit)? = null
     ) {
         val kind = payload.optString("kind")
         val sessionId = payload.optString("sessionId")
@@ -140,11 +144,16 @@ object AndroidMediaSessionHub {
                 val sdp = payload.optString("sdp")
                 if (sdp.isNotBlank()) {
                     rt.rtcSession?.close()
-                    val session = AndroidRtcPeerSession(
+                    lateinit var session: AndroidRtcPeerSession
+                    session = AndroidRtcPeerSession(
                         peerId = peerId,
                         sessionId = sessionId,
                         bindAddress = null,
-                        onLocalSignal = { sig -> runCatching { replySender(buildSignalEnvelope(sig)) } }
+                        iceServers = iceServers,
+                        onLocalSignal = { sig -> runCatching { replySender(buildSignalEnvelope(sig)) } },
+                        onMediaPacket = { ch, data -> if (ch == "media-ctrl") onControlMessage?.invoke(data, session) },
+                        onControlOpen = { onControlOpen?.invoke(session) },
+                        onControlClosed = { onControlClosed?.invoke() }
                     )
                     rt.rtcSession = session
                     session.acceptRemoteOffer(sdp)

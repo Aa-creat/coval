@@ -41,6 +41,7 @@ class BleDoorbellController(
     companion object {
         val SERVICE_UUID: UUID = UUID.fromString("0000c0fa-0000-1000-8000-00805f9b34fb")
         val WAKE_CHAR_UUID: UUID = UUID.fromString("0000c0fb-0000-1000-8000-00805f9b34fb")
+        val P2P_CRED_CHAR_UUID: UUID = UUID.fromString("0000c0fc-0000-1000-8000-00805f9b34fb")
     }
 
     private var advertiser: BluetoothLeAdvertiser? = null
@@ -116,14 +117,38 @@ class BleDoorbellController(
                 runCatching { gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, null) }
             }
             if (characteristic.uuid == WAKE_CHAR_UUID && value != null && value.isNotEmpty()) {
+                val isP2pReq = value.size >= 4 && value[0] == 'P'.code.toByte() && value[1] == '2'.code.toByte() && value[2] == 'P'.code.toByte() && value[3] == '!'.code.toByte()
                 blackBox.log(
                     SystemClock.elapsedRealtime(),
                     "info",
                     "transport",
-                    "ble_doorbell_wake_received",
+                    if (isP2pReq) "ble_p2p_direct_requested" else "ble_doorbell_wake_received",
                     details = mapOf("bytes" to value.size.toString())
                 )
+                if (isP2pReq) {
+                    WifiDirectLinkManager.invalidateCache()
+                    Thread({ WifiDirectLinkManager.ensureGroupOwnerBlocking(context, blackBox = blackBox) }, "CovalP2pGo").apply { isDaemon = true; start() }
+                }
+                dev.coval.app.security.AndroidTrustStore.loadAll(context).forEach { p ->
+                    WanAutoDialCoordinator.pollIncomingOfferAsync(context, p.deviceId)
+                }
                 onWakeInviteReceived(value)
+            }
+        }
+
+        @SuppressLint("MissingPermission")
+        override fun onCharacteristicReadRequest(
+            device: BluetoothDevice,
+            requestId: Int,
+            offset: Int,
+            characteristic: BluetoothGattCharacteristic
+        ) {
+            if (characteristic.uuid == P2P_CRED_CHAR_UUID) {
+                val payload = WifiDirectLinkManager.currentCredentials()?.encodeBlePayload() ?: ByteArray(0)
+                val slice = if (offset in 0..payload.size) payload.copyOfRange(offset, payload.size) else ByteArray(0)
+                runCatching { gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, slice) }
+            } else {
+                runCatching { gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null) }
             }
         }
     }
@@ -182,7 +207,13 @@ class BleDoorbellController(
                     BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
                     BluetoothGattCharacteristic.PERMISSION_WRITE
                 )
+                val p2pChar = BluetoothGattCharacteristic(
+                    P2P_CRED_CHAR_UUID,
+                    BluetoothGattCharacteristic.PROPERTY_READ,
+                    BluetoothGattCharacteristic.PERMISSION_READ
+                )
                 service.addCharacteristic(wakeChar)
+                service.addCharacteristic(p2pChar)
                 server?.addService(service)
                 gattServer = server
             }
@@ -200,8 +231,8 @@ class BleDoorbellController(
             }.getOrElse { ByteArray(8) }
 
             val settings = AdvertiseSettings.Builder()
-                .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_POWER)
-                .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_LOW)
+                .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED)
+                .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
                 .setConnectable(true)
                 .setTimeout(0)
                 .build()

@@ -1,0 +1,166 @@
+using System.Diagnostics;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Security;
+using System.Text;
+
+namespace Coval.Platform.Windows;
+
+public sealed record WifiDirectPeerCredentials(string Ssid, string Passphrase, string HostIp, int Port);
+
+public sealed record WifiDirectConnectResult(bool Success, bool WifiPoweredOff, string Message);
+
+/// <summary>
+/// Track 1A (Near-field offline high-speed direct link):
+/// Connects Windows Wi-Fi adapter to an Android peer's temporary Wi-Fi Direct Group Owner SSID
+/// obtained over BLE GATT, enabling full-speed mTLS + CVDT + CVMD without a shared router.
+/// </summary>
+public static class WindowsWifiDirectConnector
+{
+    private static readonly string DiagPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Coval", "ble-diag.log");
+
+    private static void LogDiag(string msg)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(DiagPath)!);
+            File.AppendAllText(DiagPath, $"[{DateTime.Now:HH:mm:ss}] [P2P] {msg}{Environment.NewLine}");
+        }
+        catch { }
+    }
+
+    public static WifiDirectPeerCredentials? TryParseBlePayload(byte[] raw)
+    {
+        if (raw is not { Length: > 0 }) return null;
+        string text = Encoding.UTF8.GetString(raw).Trim();
+        string[] parts = text.Split('|');
+        if (parts.Length < 5 || parts[0] != "p2p") return null;
+        if (string.IsNullOrWhiteSpace(parts[1]) || string.IsNullOrWhiteSpace(parts[2]) || string.IsNullOrWhiteSpace(parts[3])) return null;
+        int port = int.TryParse(parts[4], out int p) && p is > 0 and <= 65535 ? p : 47820;
+        return new WifiDirectPeerCredentials(parts[1], parts[2], parts[3], port);
+    }
+
+    public static async Task<WifiDirectConnectResult> ConnectToDirectGroupDetailedAsync(WifiDirectPeerCredentials creds, CancellationToken ct)
+    {
+        string profilePath = Path.Combine(Path.GetTempPath(), $"coval-p2p-{Environment.TickCount64:x}.xml");
+        try
+        {
+            string xml = BuildWpa2ProfileXml(creds.Ssid, creds.Passphrase);
+            await File.WriteAllTextAsync(profilePath, xml, Encoding.UTF8, ct).ConfigureAwait(false);
+            (int addCode, string addOut) = await RunNetshCaptureAsync($"wlan add profile filename=\"{profilePath}\" user=current", ct).ConfigureAwait(false);
+            LogDiag($"netsh add profile ssid={creds.Ssid} code={addCode} out={addOut.Trim().ReplaceLineEndings(" ")}");
+            if (addCode != 0)
+            {
+                bool poweredOff = addOut.Contains("powered down", StringComparison.OrdinalIgnoreCase)
+                    || addOut.Contains("no wireless", StringComparison.OrdinalIgnoreCase)
+                    || addOut.Contains("关闭", StringComparison.OrdinalIgnoreCase);
+                return new WifiDirectConnectResult(false, poweredOff, poweredOff
+                    ? "电脑 Wi-Fi 开关已关闭，请开启 Wi-Fi（无需连路由器）即可自动建立近场高速直连"
+                    : $"添加直连热点的系统配置失败：{addOut.Trim()}");
+            }
+
+            (int connCode, string connOut) = await RunNetshCaptureAsync($"wlan connect name=\"{creds.Ssid}\" ssid=\"{creds.Ssid}\"", ct).ConfigureAwait(false);
+            LogDiag($"netsh connect ssid={creds.Ssid} code={connCode} out={connOut.Trim().ReplaceLineEndings(" ")}");
+            if (connCode != 0)
+            {
+                bool poweredOff = connOut.Contains("powered down", StringComparison.OrdinalIgnoreCase)
+                    || connOut.Contains("no wireless", StringComparison.OrdinalIgnoreCase)
+                    || connOut.Contains("关闭", StringComparison.OrdinalIgnoreCase);
+                return new WifiDirectConnectResult(false, poweredOff, poweredOff
+                    ? "电脑 Wi-Fi 开关已关闭，请开启 Wi-Fi（无需连路由器）即可自动建立近场高速直连"
+                    : $"连接近场直连热点失败：{connOut.Trim()}");
+            }
+
+            // Poll up to 10s for 192.168.49.x DHCP lease from Android Wi-Fi Direct Group Owner;
+            // re-issue connect once at 4s in case the Android GO beacon just became visible.
+            for (int i = 0; i < 20 && !ct.IsCancellationRequested; i++)
+            {
+                string? leaseIp = FindDirectGroupIpv4();
+                if (leaseIp is not null)
+                {
+                    LogDiag($"Acquired Wi-Fi Direct DHCP IP {leaseIp} in {(i * 500)}ms");
+                    return new WifiDirectConnectResult(true, false, $"已连入近场直连热点（{leaseIp}）");
+                }
+                if (i == 8)
+                {
+                    (int retryCode, string retryOut) = await RunNetshCaptureAsync($"wlan connect name=\"{creds.Ssid}\" ssid=\"{creds.Ssid}\"", ct).ConfigureAwait(false);
+                    LogDiag($"netsh connect retry ssid={creds.Ssid} code={retryCode} out={retryOut.Trim().ReplaceLineEndings(" ")}");
+                }
+                await Task.Delay(500, ct).ConfigureAwait(false);
+            }
+
+            LogDiag("Timed out waiting for 192.168.49.x DHCP lease");
+            return new WifiDirectConnectResult(false, false, "已发起热点连接，但等待地址分配超时");
+        }
+        catch (Exception ex)
+        {
+            LogDiag($"ConnectToDirectGroup exception: {ex.GetType().Name}: {ex.Message}");
+            return new WifiDirectConnectResult(false, false, ex.Message);
+        }
+        finally
+        {
+            try { if (File.Exists(profilePath)) File.Delete(profilePath); } catch { }
+        }
+    }
+
+    public static async Task<bool> ConnectToDirectGroupAsync(WifiDirectPeerCredentials creds, CancellationToken ct) =>
+        (await ConnectToDirectGroupDetailedAsync(creds, ct).ConfigureAwait(false)).Success;
+
+    private static string? FindDirectGroupIpv4()
+    {
+        try
+        {
+            foreach (NetworkInterface nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != OperationalStatus.Up) continue;
+                foreach (UnicastIPAddressInformation ua in nic.GetIPProperties().UnicastAddresses)
+                {
+                    if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                    string ip = ua.Address.ToString();
+                    if (ip.StartsWith("192.168.49.", StringComparison.Ordinal)) return ip;
+                }
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private static string BuildWpa2ProfileXml(string ssid, string passphrase)
+    {
+        string escSsid = SecurityElement.Escape(ssid) ?? ssid;
+        string escPass = SecurityElement.Escape(passphrase) ?? passphrase;
+        return $"""
+            <?xml version="1.0"?>
+            <WLANProfile xmlns="http://www.microsoft.com/networking/WLAN/profile/v1">
+              <name>{escSsid}</name>
+              <SSIDConfig><SSID><name>{escSsid}</name></SSID><nonBroadcast>true</nonBroadcast></SSIDConfig>
+              <connectionType>ESS</connectionType>
+              <connectionMode>manual</connectionMode>
+              <MSM><security>
+                <authEncryption><authentication>WPA2PSK</authentication><encryption>AES</encryption><useOneX>false</useOneX></authEncryption>
+                <sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>{escPass}</keyMaterial></sharedKey>
+              </security></MSM>
+            </WLANProfile>
+            """;
+    }
+
+    private static async Task<(int ExitCode, string Output)> RunNetshCaptureAsync(string args, CancellationToken ct)
+    {
+        using var proc = new Process
+        {
+            StartInfo = new ProcessStartInfo("netsh", args)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            }
+        };
+        if (!proc.Start()) return (-1, string.Empty);
+        string stdout = await proc.StandardOutput.ReadToEndAsync(ct).ConfigureAwait(false);
+        string stderr = await proc.StandardError.ReadToEndAsync(ct).ConfigureAwait(false);
+        await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+        return (proc.ExitCode, string.IsNullOrWhiteSpace(stderr) ? stdout : $"{stdout} {stderr}");
+    }
+}

@@ -25,6 +25,7 @@ struct ScreenEncoderCtx {
     int fps = 60;
     int bitrateBps = 8000000;
     bool isHevc = false;
+    bool isAv1 = false;
     int64_t frameIndex = 0;
     bool mfStarted = false;
     bool comInit = false;
@@ -77,22 +78,31 @@ static void BgraToNv12Scaled(
 {
     uint8_t* yPlane = nv12;
     uint8_t* uvPlane = nv12 + static_cast<size_t>(dstW) * dstH;
-    for (int y = 0; y < dstH; ++y) {
-        int sy = (y * srcH) / dstH;
-        const uint8_t* srcRow = bgra + static_cast<size_t>(sy) * srcW * 4;
+    const uint32_t stepX = (static_cast<uint32_t>(srcW) << 16) / static_cast<uint32_t>(dstW);
+    const uint32_t stepY = (static_cast<uint32_t>(srcH) << 16) / static_cast<uint32_t>(dstH);
+    std::vector<int> sxLut(dstW);
+    uint32_t fx = 0;
+    for (int x = 0; x < dstW; ++x, fx += stepX) sxLut[x] = static_cast<int>(fx >> 16) * 4;
+
+    uint32_t fy = 0;
+    for (int y = 0; y < dstH; ++y, fy += stepY) {
+        const uint8_t* srcRow = bgra + static_cast<size_t>(fy >> 16) * srcW * 4;
         uint8_t* yRow = yPlane + static_cast<size_t>(y) * dstW;
-        uint8_t* uvRow = ((y & 1) == 0) ? (uvPlane + static_cast<size_t>(y / 2) * dstW) : nullptr;
-        for (int x = 0; x < dstW; ++x) {
-            int sx = (x * srcW) / dstW;
-            const uint8_t* px = srcRow + static_cast<size_t>(sx) * 4;
-            int b = px[0], g = px[1], r = px[2];
-            int yVal = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
-            yRow[x] = static_cast<uint8_t>(std::clamp(yVal, 16, 235));
-            if (uvRow && (x & 1) == 0) {
-                int uVal = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
-                int vVal = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
-                uvRow[x] = static_cast<uint8_t>(std::clamp(uVal, 16, 240));
-                uvRow[x + 1] = static_cast<uint8_t>(std::clamp(vVal, 16, 240));
+        if ((y & 1) == 0) {
+            uint8_t* uvRow = uvPlane + static_cast<size_t>(y >> 1) * dstW;
+            for (int x = 0; x < dstW; x += 2) {
+                const uint8_t* p0 = srcRow + sxLut[x];
+                int b0 = p0[0], g0 = p0[1], r0 = p0[2];
+                yRow[x] = static_cast<uint8_t>(((66 * r0 + 129 * g0 + 25 * b0 + 128) >> 8) + 16);
+                uvRow[x] = static_cast<uint8_t>(((-38 * r0 - 74 * g0 + 112 * b0 + 128) >> 8) + 128);
+                uvRow[x + 1] = static_cast<uint8_t>(((112 * r0 - 94 * g0 - 18 * b0 + 128) >> 8) + 128);
+                const uint8_t* p1 = srcRow + sxLut[x + 1];
+                yRow[x + 1] = static_cast<uint8_t>(((66 * p1[2] + 129 * p1[1] + 25 * p1[0] + 128) >> 8) + 16);
+            }
+        } else {
+            for (int x = 0; x < dstW; ++x) {
+                const uint8_t* px = srcRow + sxLut[x];
+                yRow[x] = static_cast<uint8_t>(((66 * px[2] + 129 * px[1] + 25 * px[0] + 128) >> 8) + 16);
             }
         }
     }
@@ -166,6 +176,7 @@ static bool TryCreateHardwareMft(ScreenEncoderCtx* ctx, const GUID& subtype) {
                 if (TryConfigureMft(cand, api, subtype, ctx->outW, ctx->outH, ctx->fps, ctx->bitrateBps)) {
                     ctx->encoder = cand;
                     ctx->codecApi = api;
+                    ctx->isAv1 = (subtype == MFVideoFormat_AV1);
                     ctx->isHevc = (subtype == MFVideoFormat_HEVC);
                     ok = true;
                 }
@@ -198,7 +209,8 @@ static bool InitEncoderLocked(ScreenEncoderCtx* ctx, int maxLongEdge, int bitrat
     ctx->bitrateBps = std::clamp(bitrateBps, 1500000, 50000000);
     ctx->nv12.resize(static_cast<size_t>(ctx->outW) * ctx->outH * 3 / 2);
 
-    // Default to GPU Hardware HEVC MFT -> Hardware H.264 MFT -> Inbox CMSH264EncoderMFT
+    // Default to GPU Hardware AV1 MFT -> Hardware HEVC MFT -> Hardware H.264 MFT -> Inbox CMSH264EncoderMFT
+    if (TryCreateHardwareMft(ctx, MFVideoFormat_AV1)) return true;
     if (TryCreateHardwareMft(ctx, MFVideoFormat_HEVC)) return true;
     if (TryCreateHardwareMft(ctx, MFVideoFormat_H264)) return true;
 
@@ -267,7 +279,7 @@ __declspec(dllexport) void* __cdecl coval_enc_create(
     if (!InitEncoderLocked(ctx, maxLongEdge, bitrateBps)) { DestroyContext(ctx); return nullptr; }
     if (outWidth) *outWidth = ctx->outW;
     if (outHeight) *outHeight = ctx->outH;
-    if (outCodecFlag) *outCodecFlag = ctx->isHevc ? 0x10 : 0x00;
+    if (outCodecFlag) *outCodecFlag = ctx->isAv1 ? 0x20 : (ctx->isHevc ? 0x10 : 0x00);
     return ctx;
 }
 
@@ -281,7 +293,7 @@ __declspec(dllexport) int __cdecl coval_enc_reconfigure(
     if (!InitEncoderLocked(ctx, maxLongEdge, br)) return 0;
     if (outWidth) *outWidth = ctx->outW;
     if (outHeight) *outHeight = ctx->outH;
-    if (outCodecFlag) *outCodecFlag = ctx->isHevc ? 0x10 : 0x00;
+    if (outCodecFlag) *outCodecFlag = ctx->isAv1 ? 0x20 : (ctx->isHevc ? 0x10 : 0x00);
     return 1;
 }
 
@@ -340,6 +352,9 @@ __declspec(dllexport) int __cdecl coval_enc_capture_frame(
     if (odb.pEvents) odb.pEvents->Release();
     if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT || FAILED(hr) || !odb.pSample) return 0;
 
+    UINT32 cleanPoint = 0;
+    bool mfKey = SUCCEEDED(odb.pSample->GetUINT32(MFSampleExtension_CleanPoint, &cleanPoint)) && cleanPoint != 0;
+
     ComPtr<IMFMediaBuffer> contiguous;
     hr = odb.pSample->ConvertToContiguousBuffer(&contiguous);
     if (!outSample && odb.pSample) odb.pSample->Release();
@@ -352,8 +367,9 @@ __declspec(dllexport) int __cdecl coval_enc_capture_frame(
         copied = static_cast<int>(std::min<DWORD>(encLen, static_cast<DWORD>(outBufCap)));
         std::memcpy(outBuf, encPtr, copied);
         bool isCsdOnly = false;
-        bool isKey = HasAnnexBKeyOrCsd(encPtr, encLen, ctx->isHevc, &isCsdOnly);
-        int flags = (ctx->isHevc ? 0x10 : 0x00) | (isKey ? 0x01 : 0) | (isCsdOnly ? 0x02 : 0);
+        bool isKey = mfKey || (!ctx->isAv1 && HasAnnexBKeyOrCsd(encPtr, encLen, ctx->isHevc, &isCsdOnly));
+        int codecFlag = ctx->isAv1 ? 0x20 : (ctx->isHevc ? 0x10 : 0x00);
+        int flags = codecFlag | (isKey ? 0x01 : 0) | (isCsdOnly ? 0x02 : 0);
         if (outFlags) *outFlags = flags;
         if (outWidth) *outWidth = ctx->outW;
         if (outHeight) *outHeight = ctx->outH;

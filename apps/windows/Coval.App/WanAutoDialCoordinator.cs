@@ -1,0 +1,345 @@
+using System.Collections.Concurrent;
+using System.Net.NetworkInformation;
+using System.Net.WebSockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
+using Coval.Core.Doorbell;
+using Coval.Core.Protocol;
+using Coval.Core.Session;
+using Coval.Platform.Windows;
+
+namespace Coval.App;
+
+/// <summary>
+/// Cross-network E2EE WSS 443 relay coordinator (works through any Symmetric NAT, 5G, or proxy)
+/// while strictly preserving the PC's active Wi-Fi adapter (never disconnects or switches Wi-Fi).
+/// </summary>
+internal static class WanAutoDialCoordinator
+{
+    private sealed class ActiveWanRelay(ClientWebSocket ws, byte[] pairKey, string roomId, CancellationTokenSource cts) : IDisposable
+    {
+        public ClientWebSocket Socket { get; } = ws;
+        public byte[] PairKey { get; } = pairKey;
+        public string RoomId { get; } = roomId;
+        public CancellationTokenSource Cts { get; } = cts;
+        public SemaphoreSlim SendGate { get; } = new(1, 1);
+        public volatile bool PeerConfirmedOnline;
+        public long LastRxMonoMs = MonotonicClock.NowMs();
+
+        public void Dispose()
+        {
+            PeerConfirmedOnline = false;
+            try { Cts.Cancel(); } catch { }
+            try { Socket.Dispose(); } catch { }
+            try { Cts.Dispose(); } catch { }
+            try { SendGate.Dispose(); } catch { }
+        }
+    }
+
+    private static readonly ConcurrentDictionary<string, long> LastFallbackMs = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, ActiveWanRelay> ActiveRelays = new(StringComparer.Ordinal);
+    private static readonly string DiagPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Coval", "ble-diag.log");
+
+    private static void LogWan(string msg)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(DiagPath)!);
+            File.AppendAllText(DiagPath, $"[{DateTime.Now:HH:mm:ss}] [WAN] {msg}{Environment.NewLine}");
+        }
+        catch { }
+    }
+
+    public static bool IsWanPeerConnected(string peerId) =>
+        ActiveRelays.TryGetValue(peerId, out ActiveWanRelay? r) && r.PeerConfirmedOnline && r.Socket.State == WebSocketState.Open;
+
+    public static string ResolveActiveLinkLabel(string peerId)
+    {
+        if (IsWanPeerConnected(peerId)) return "跨网直连";
+        try
+        {
+            bool hasWifi = false, hasBt = false, hasEth = false;
+            foreach (NetworkInterface nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != OperationalStatus.Up) continue;
+                bool hasV4 = nic.GetIPProperties().UnicastAddresses.Any(u => u.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && !System.Net.IPAddress.IsLoopback(u.Address));
+                if (!hasV4) continue;
+                string name = $"{nic.Name} {nic.Description}";
+                if (name.Contains("Bluetooth", StringComparison.OrdinalIgnoreCase) || name.Contains("藍牙", StringComparison.Ordinal) || name.Contains("蓝牙", StringComparison.Ordinal)) hasBt = true;
+                else if (nic.NetworkInterfaceType == NetworkInterfaceType.Wireless80211) hasWifi = true;
+                else if (nic.NetworkInterfaceType == NetworkInterfaceType.Ethernet && !name.Contains("Clash", StringComparison.OrdinalIgnoreCase) && !name.Contains("Virtual", StringComparison.OrdinalIgnoreCase)) hasEth = true;
+            }
+            if (hasWifi) return "Wi-Fi";
+            if (hasBt) return "蓝牙网络";
+            if (hasEth) return "有线网络";
+        }
+        catch { }
+        return "局域网";
+    }
+
+    public static void CloseWanSession(string peerId)
+    {
+        if (ActiveRelays.TryRemove(peerId, out ActiveWanRelay? old)) old.Dispose();
+    }
+
+    public static byte[] DerivePairKey32(string localDeviceId, string remoteDeviceId)
+    {
+        string a = string.CompareOrdinal(localDeviceId, remoteDeviceId) <= 0 ? localDeviceId : remoteDeviceId;
+        string b = string.CompareOrdinal(localDeviceId, remoteDeviceId) <= 0 ? remoteDeviceId : localDeviceId;
+        return SHA256.HashData(Encoding.UTF8.GetBytes($"coval-pair-v5|{a}|{b}"));
+    }
+
+    public static string DeriveRoomId(byte[] pairKey32)
+    {
+        byte[] prefix = Encoding.ASCII.GetBytes("coval-relay-v5");
+        byte[] combined = new byte[prefix.Length + pairKey32.Length];
+        Buffer.BlockCopy(prefix, 0, combined, 0, prefix.Length);
+        Buffer.BlockCopy(pairKey32, 0, combined, prefix.Length, pairKey32.Length);
+        return Convert.ToHexStringLower(SHA256.HashData(combined));
+    }
+
+    public static async Task<bool> TryConnectFallbackAsync(
+        WindowsBleDoorbellClient bleClient,
+        string localDeviceId,
+        string peerId,
+        string peerDisplayName,
+        Func<string, int, Task> dialAsync,
+        Func<string, bool> isConnected,
+        Action<string, string> onWanConnected,
+        Action<string> onWanDisconnected,
+        Action<string> onStatus,
+        CancellationToken ct)
+    {
+        _ = dialAsync;
+        long now = Environment.TickCount64;
+        if (LastFallbackMs.TryGetValue(peerId, out long prev) && now - prev < 5_000)
+        {
+            return isConnected(peerId);
+        }
+        LastFallbackMs[peerId] = now;
+
+        EdgeRelaySettings cfg = EdgeSettingsStore.Load();
+        if (string.IsNullOrWhiteSpace(cfg.BaseUrl) || !Uri.TryCreate(cfg.BaseUrl, UriKind.Absolute, out Uri? baseUri))
+        {
+            LogWan($"Skipped {peerDisplayName}: Edge relay not configured");
+            return false;
+        }
+
+        // Strict rule: NEVER switch or disconnect the PC's Wi-Fi adapter.
+        return await ConnectWssRelayAsync(localDeviceId, peerId, peerDisplayName, baseUri, cfg.IssueToken, bleClient, onWanConnected, onWanDisconnected, onStatus, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<bool> ConnectWssRelayAsync(
+        string localDeviceId,
+        string peerId,
+        string peerDisplayName,
+        Uri baseUri,
+        string issueToken,
+        WindowsBleDoorbellClient bleClient,
+        Action<string, string> onWanConnected,
+        Action<string> onWanDisconnected,
+        Action<string> onStatus,
+        CancellationToken ct)
+    {
+        byte[] pairKey = DerivePairKey32(localDeviceId, peerId);
+        string roomId = DeriveRoomId(pairKey);
+        string wsUriText = baseUri.AbsoluteUri.TrimEnd('/').Replace("https://", "wss://", StringComparison.OrdinalIgnoreCase) + $"/v1/relay/{roomId}";
+        onStatus($"正在通过跨网加密通道连接「{peerDisplayName}」…");
+        LogWan($"Connecting WSS relay peer={peerId[..8]} room={roomId[..12]}");
+
+        CloseWanSession(peerId);
+        var ws = new ClientWebSocket();
+        var relayCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        X509Certificate2? cert = null;
+        try
+        {
+            string? pfxPath = EdgeDoorbellClient.ResolveClientCertPath(AppLocalState.GetDataDir());
+            if (pfxPath is not null)
+            {
+                cert = X509CertificateLoader.LoadPkcs12FromFile(pfxPath, string.Empty, X509KeyStorageFlags.UserKeySet);
+                ws.Options.ClientCertificates.Add(cert);
+            }
+            if (!string.IsNullOrWhiteSpace(issueToken))
+            {
+                ws.Options.SetRequestHeader("Authorization", $"Bearer {issueToken.Trim()}");
+            }
+            ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
+
+            using var connTimeout = CancellationTokenSource.CreateLinkedTokenSource(relayCts.Token);
+            connTimeout.CancelAfter(TimeSpan.FromSeconds(10));
+            await ws.ConnectAsync(new Uri(wsUriText), connTimeout.Token).ConfigureAwait(false);
+            LogWan($"WSS relay connected peer={peerId[..8]}; probing remote peer");
+
+            var relay = new ActiveWanRelay(ws, pairKey, roomId, relayCts);
+            ActiveRelays[peerId] = relay;
+            var peerReadyTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            // Wake peer over BLE too if in range so it joins the relay immediately
+            _ = bleClient.SendWakePulseAsync(peerId);
+
+            // Start background receive + active encrypted heartbeat loop
+            _ = Task.Run(() => RunRelayReceiveLoopAsync(peerId, peerDisplayName, relay, peerReadyTcs, onWanConnected, onWanDisconnected, onStatus), CancellationToken.None);
+            _ = Task.Run(() => RunRelayHeartbeatLoopAsync(peerId, relay), CancellationToken.None);
+
+            // Send encrypted ping probes up to 8 times (every 1.5s) waiting for peer pong
+            for (int i = 0; i < 8 && !relayCts.IsCancellationRequested; i++)
+            {
+                await SendEncryptedPingAsync(relay, relayCts.Token).ConfigureAwait(false);
+                Task completed = await Task.WhenAny(peerReadyTcs.Task, Task.Delay(1_500, relayCts.Token)).ConfigureAwait(false);
+                if (completed == peerReadyTcs.Task && peerReadyTcs.Task.Result)
+                {
+                    LogWan($"WSS E2EE peer CONFIRMED ONLINE peer={peerId[..8]} attempt={i + 1}");
+                    return true;
+                }
+            }
+
+            LogWan($"WSS relay connected to edge, but peer={peerId[..8]} did not reply within 12s");
+            CloseWanSession(peerId);
+            return false;
+        }
+        catch (Exception ex)
+        {
+            LogWan($"WSS relay error peer={peerId[..8]}: {ex.GetType().Name}: {ex.InnerException?.Message ?? ex.Message}");
+            ws.Dispose();
+            relayCts.Dispose();
+            return false;
+        }
+        finally
+        {
+            cert?.Dispose();
+        }
+    }
+
+    private static async Task RunRelayReceiveLoopAsync(
+        string peerId,
+        string peerDisplayName,
+        ActiveWanRelay relay,
+        TaskCompletionSource<bool> peerReadyTcs,
+        Action<string, string> onWanConnected,
+        Action<string> onWanDisconnected,
+        Action<string> onStatus)
+    {
+        byte[] buf = new byte[64 * 1024];
+        try
+        {
+            while (!relay.Cts.IsCancellationRequested && relay.Socket.State == WebSocketState.Open)
+            {
+                using var ms = new MemoryStream();
+                WebSocketReceiveResult res;
+                do
+                {
+                    res = await relay.Socket.ReceiveAsync(buf, relay.Cts.Token).ConfigureAwait(false);
+                    if (res.MessageType == WebSocketMessageType.Close) return;
+                    if (res.Count > 0) ms.Write(buf, 0, res.Count);
+                } while (!res.EndOfMessage);
+
+                if (res.MessageType != WebSocketMessageType.Binary || ms.Length < 28) continue;
+                string? plain = TryDecryptFrame(relay.PairKey, relay.RoomId, ms.ToArray());
+                if (plain is null) continue;
+                ControlEnvelope? env = JsonSerializer.Deserialize(plain, CovalJsonContext.Default.ControlEnvelope);
+                if (env is null) continue;
+                Volatile.Write(ref relay.LastRxMonoMs, MonotonicClock.NowMs());
+
+                if (!relay.PeerConfirmedOnline)
+                {
+                    relay.PeerConfirmedOnline = true;
+                    peerReadyTcs.TrySetResult(true);
+                    onWanConnected(peerId, peerDisplayName);
+                    onStatus($"已跨网连接「{peerDisplayName}」");
+                }
+                if (env.Type == "ping")
+                {
+                    using JsonDocument pongDoc = JsonDocument.Parse("{\"origin\":\"windows-wan\"}");
+                    long nowMs = MonotonicClock.NowMs();
+                    string pongJson = JsonSerializer.Serialize(new ControlEnvelope(5, $"wan-pong-{nowMs}", env.Id, nowMs, "pong", pongDoc.RootElement.Clone()), CovalJsonContext.Default.ControlEnvelope);
+                    await SendEncryptedPlaintextAsync(relay, pongJson, relay.Cts.Token).ConfigureAwait(false);
+                }
+            }
+        }
+        catch { }
+        finally
+        {
+            peerReadyTcs.TrySetResult(false);
+            if (ActiveRelays.TryGetValue(peerId, out ActiveWanRelay? cur) && ReferenceEquals(cur, relay))
+            {
+                ActiveRelays.TryRemove(peerId, out _);
+                if (relay.PeerConfirmedOnline) onWanDisconnected(peerId);
+            }
+            relay.Dispose();
+        }
+    }
+
+    private static async Task RunRelayHeartbeatLoopAsync(string peerId, ActiveWanRelay relay)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(18));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(relay.Cts.Token).ConfigureAwait(false))
+            {
+                if (relay.Socket.State != WebSocketState.Open) break;
+                if (relay.PeerConfirmedOnline && MonotonicClock.NowMs() - Volatile.Read(ref relay.LastRxMonoMs) > 55_000)
+                {
+                    LogWan($"WSS relay heartbeat timeout peer={peerId[..8]}; closing for reconnect");
+                    try { await relay.Cts.CancelAsync().ConfigureAwait(false); } catch { }
+                    break;
+                }
+                await SendEncryptedPingAsync(relay, relay.Cts.Token).ConfigureAwait(false);
+            }
+        }
+        catch { }
+    }
+
+    private static Task SendEncryptedPingAsync(ActiveWanRelay relay, CancellationToken ct)
+    {
+        using JsonDocument pingDoc = JsonDocument.Parse("{\"origin\":\"windows-wan\"}");
+        long nowMs = MonotonicClock.NowMs();
+        string pingJson = JsonSerializer.Serialize(new ControlEnvelope(5, $"wan-ping-{nowMs}", null, nowMs, "ping", pingDoc.RootElement.Clone()), CovalJsonContext.Default.ControlEnvelope);
+        return SendEncryptedPlaintextAsync(relay, pingJson, ct);
+    }
+
+    private static async Task SendEncryptedPlaintextAsync(ActiveWanRelay relay, string plaintextJson, CancellationToken ct)
+    {
+        byte[] cipher = EncryptFrame(relay.PairKey, relay.RoomId, Encoding.UTF8.GetBytes(plaintextJson));
+        await relay.SendGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (relay.Socket.State == WebSocketState.Open)
+            {
+                await relay.Socket.SendAsync(cipher, WebSocketMessageType.Binary, true, ct).ConfigureAwait(false);
+            }
+        }
+        finally { relay.SendGate.Release(); }
+    }
+
+    private static byte[] EncryptFrame(byte[] key32, string roomId, byte[] plain)
+    {
+        byte[] nonce = RandomNumberGenerator.GetBytes(12);
+        byte[] tag = new byte[16];
+        byte[] ct = new byte[plain.Length];
+        byte[] aad = Encoding.UTF8.GetBytes($"coval-relay-v5|{roomId}");
+        using var aes = new AesGcm(key32, 16);
+        aes.Encrypt(nonce, plain, ct, tag, aad);
+        byte[] outBuf = new byte[28 + ct.Length];
+        Buffer.BlockCopy(nonce, 0, outBuf, 0, 12);
+        Buffer.BlockCopy(tag, 0, outBuf, 12, 16);
+        Buffer.BlockCopy(ct, 0, outBuf, 28, ct.Length);
+        return outBuf;
+    }
+
+    private static string? TryDecryptFrame(byte[] key32, string roomId, byte[] raw)
+    {
+        if (raw.Length < 28) return null;
+        try
+        {
+            byte[] aad = Encoding.UTF8.GetBytes($"coval-relay-v5|{roomId}");
+            byte[] plain = new byte[raw.Length - 28];
+            using var aes = new AesGcm(key32, 16);
+            aes.Decrypt(raw.AsSpan(0, 12), raw.AsSpan(28), raw.AsSpan(12, 16), plain, aad);
+            return Encoding.UTF8.GetString(plain);
+        }
+        catch { return null; }
+    }
+}

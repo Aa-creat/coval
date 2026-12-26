@@ -106,7 +106,7 @@ public sealed partial class WindowsScreenCastSender : IDisposable
                 {
                     Width = w;
                     Height = hgt;
-                    string codecName = codecFlag == CvmdStreamProtocol.CodecHevc ? "HEVC" : "H.264";
+                    string codecName = codecFlag == CvmdStreamProtocol.CodecAv1 ? "AV1" : codecFlag == CvmdStreamProtocol.CodecHevc ? "HEVC" : "H.264";
                     _onStatus?.Invoke($"正在共享电脑屏幕 · {codecName} · {w}×{hgt}");
                 }
             }
@@ -137,7 +137,7 @@ public sealed partial class WindowsScreenCastSender : IDisposable
             Volatile.Write(ref _encHandle, enc);
             Width = w;
             Height = h;
-            string codecName = codecFlag == CvmdStreamProtocol.CodecHevc ? "HEVC" : "H.264";
+            string codecName = codecFlag == CvmdStreamProtocol.CodecAv1 ? "AV1" : codecFlag == CvmdStreamProtocol.CodecHevc ? "HEVC" : "H.264";
             _onStatus?.Invoke($"正在共享电脑屏幕 · {codecName} · {w}×{h}");
 
             byte[] frameBuf = new byte[4 * 1024 * 1024];

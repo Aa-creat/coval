@@ -140,8 +140,12 @@ class MediaCastForegroundService : Service() {
         val defaultBps = (AndroidScreenCastEngine.recommendedBitrateMbps(realW, realH, maxEdge, codecMime) * 1_000_000f).toInt()
         val initBitrate = intent?.getIntExtra(EXTRA_BITRATE_BPS, defaultBps) ?: defaultBps
         val (scaledW, scaledH) = AndroidScreenCastEngine.computeScaledSize(realW, realH, maxEdge)
+        // Stop any previous cast cleanly BEFORE opening the new outbound CVMD transport!
+        castEngine = null
+        AndroidMediaSessionHub.stopActiveCast()
         dev.coval.app.media.CvmdMediaTransport.startOutbound(this, peerId)
-        val engine = AndroidScreenCastEngine(
+        lateinit var engine: AndroidScreenCastEngine
+        engine = AndroidScreenCastEngine(
             projection = projection,
             initialWidth = scaledW,
             initialHeight = scaledH,
@@ -154,8 +158,11 @@ class MediaCastForegroundService : Service() {
                 dev.coval.app.media.CvmdMediaTransport.enqueueFrame(peerId, f, w, h, ts, bytes)
             },
             onStopped = {
-                dev.coval.app.media.CvmdMediaTransport.stopOutbound()
-                stopSelf()
+                if (castEngine === engine) {
+                    castEngine = null
+                    dev.coval.app.media.CvmdMediaTransport.stopOutbound()
+                    stopSelf()
+                }
             }
         )
         val hasMic = intent?.getBooleanExtra(EXTRA_HAS_MIC, false) ?: false

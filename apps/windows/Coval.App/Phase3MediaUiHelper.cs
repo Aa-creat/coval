@@ -34,6 +34,21 @@ internal static class Phase3MediaUiHelper
     public static bool HasActiveViewer(string peerId) =>
         ActiveViewers.ContainsKey(peerId);
 
+    public static (string PeerId, string PeerName)? GetActiveSenderTarget(Phase2SynergyHub hub)
+    {
+        WindowsScreenCastSender? s;
+        lock (SenderLock) { s = _activeSender; }
+        if (s is null || !s.IsRunning) return null;
+        string name = hub.TrustStore.ListTrusted().FirstOrDefault(p => p.DeviceId == s.PeerId)?.DisplayName ?? s.PeerId[..Math.Min(8, s.PeerId.Length)];
+        return (s.PeerId, name);
+    }
+
+    public static void StopActiveSender(Phase2SynergyHub hub)
+    {
+        StopLocalScreenCast();
+        hub.TriggerUiRefresh();
+    }
+
     public static void FocusViewer(string peerId)
     {
         if (ActiveViewers.TryGetValue(peerId, out var v))

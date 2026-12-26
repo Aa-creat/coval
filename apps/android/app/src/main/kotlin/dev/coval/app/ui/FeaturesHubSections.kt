@@ -241,20 +241,21 @@ internal fun RemotePhotoThumbCard(
     }
     val ext = entry.name.substringAfterLast('.', "").uppercase().ifBlank { "IMG" }
     val img = thumb
-    val previewHeight = if (fillWidth) 148.dp else 128.dp
+    val previewHeight = if (fillWidth) 148.dp else 148.dp
     val imgWidth = if (img != null && img.height > 0) {
-        (previewHeight * (img.width.toFloat() / img.height.toFloat())).coerceIn(58.dp, 224.dp)
-    } else 112.dp
+        (previewHeight * (img.width.toFloat() / img.height.toFloat())).coerceIn(84.dp, 240.dp)
+    } else 124.dp
+    val cardInnerWidth = maxOf(imgWidth, 126.dp)
     Surface(
-        modifier = (if (fillWidth) modifier else modifier.widthIn(min = 118.dp, max = 244.dp))
+        modifier = (if (fillWidth) modifier.fillMaxWidth() else modifier)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
         Column(
-            modifier = Modifier.padding(10.dp),
+            modifier = (if (fillWidth) Modifier.fillMaxWidth() else Modifier.width(cardInnerWidth + 16.dp)).padding(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             if (img != null) {
                 Image(
@@ -265,7 +266,11 @@ internal fun RemotePhotoThumbCard(
                     else Modifier.height(previewHeight).width(imgWidth).clip(RoundedCornerShape(10.dp))
                 )
             } else {
-                Column(modifier = Modifier.height(previewHeight).width(100.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    modifier = if (fillWidth) Modifier.height(previewHeight).fillMaxWidth() else Modifier.height(previewHeight).width(imgWidth),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
                     Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(32.dp))
                 }
             }

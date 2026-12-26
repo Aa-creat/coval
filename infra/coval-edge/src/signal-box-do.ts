@@ -25,6 +25,13 @@ export class SignalBoxDO {
   }
 
   async fetch(request: Request): Promise<Response> {
+    if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      this.state.acceptWebSocket(server);
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
     if (request.method === "POST") {
       let body: { role?: string; blob?: string };
       try {
@@ -85,6 +92,23 @@ export class SignalBoxDO {
     }
 
     return secureJson({ error: "method_not_allowed" }, 405);
+  }
+
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    const peers = this.state.getWebSockets();
+    for (const peer of peers) {
+      if (peer !== ws) {
+        try {
+          peer.send(message);
+        } catch {
+          try { peer.close(1011, "send_failed"); } catch { }
+        }
+      }
+    }
+  }
+
+  async webSocketClose(ws: WebSocket): Promise<void> {
+    try { ws.close(1000, "closed"); } catch { }
   }
 
   async alarm(): Promise<void> {

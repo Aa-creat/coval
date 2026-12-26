@@ -172,11 +172,20 @@ fun EdgeRelaySettingsCard() {
                             }
                             statusText = "正在测试连接…"
                             scope.launch {
-                                val ok = withContext(Dispatchers.IO) {
-                                    val pfx = File(context.filesDir, "edge-client.p12").takeIf { it.exists() }
-                                    runCatching { EdgeDoorbellClient.checkHealth(target, issueToken.trim(), pfx) }.getOrDefault(false)
+                                val (res, hasCert) = withContext(Dispatchers.IO) {
+                                    val pfx = EdgeDoorbellClient.resolveClientCertFile(context.filesDir)
+                                    val outcome = runCatching {
+                                        EdgeDoorbellClient.checkHealthDetailed(target, issueToken.trim(), pfx)
+                                    }.getOrElse { e ->
+                                        dev.coval.core.transport.EdgeHealthOutcome(false, 0, e.message ?: e.javaClass.simpleName)
+                                    }
+                                    outcome to (pfx != null)
                                 }
-                                statusText = if (ok) "连接测试成功" else "连接失败，请检查地址或访问令牌"
+                                statusText = when {
+                                    res.ok -> "连接测试成功（HTTP ${res.statusCode}），双向认证已通过"
+                                    res.statusCode > 0 -> "服务拒绝访问（HTTP ${res.statusCode}），请检查令牌或客户端证书（证书=${if (hasCert) "存在" else "缺失"}）"
+                                    else -> "连接失败：${res.errorMessage ?: "请检查网络或证书"}"
+                                }
                             }
                         }) { Text("测试连接") }
                     }

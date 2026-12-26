@@ -31,7 +31,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -89,8 +91,7 @@ class ScreenCastWindowActivity : ComponentActivity() {
                 putExtra(EXTRA_PEER_NAME, peerName)
                 addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
-                        Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
                 )
             }
             runCatching { context.startActivity(intent) }
@@ -110,12 +111,12 @@ class ScreenCastWindowActivity : ComponentActivity() {
 
         setContent {
             val themePref = remember { CovalThemeStore.load(this@ScreenCastWindowActivity) }
-            CovalTheme(preference = themePref) {
+            CovalTheme(preference = themePref, darkTheme = true) {
                 CastWindowContent(
                     peerId = peerId,
                     peerName = peerName,
                     onStreamOrientation = { isLandscape ->
-                        if (!isInMultiWindowMode) {
+                        if (!isTabletWindowCapable(this@ScreenCastWindowActivity) || !isInMultiWindowMode) {
                             val target = if (isLandscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                             else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
                             if (requestedOrientation != target) requestedOrientation = target
@@ -161,9 +162,7 @@ private fun CastWindowContent(
     ) {
         AndroidVideoDecoderView(
             peerId = peerId,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(4.dp),
+            modifier = Modifier.fillMaxSize(),
             onStreamMeta = { codec, w, h ->
                 codecLabel = codec
                 streamW = w
@@ -238,8 +237,10 @@ private fun CastWindowContent(
                 tonalElevation = 8.dp
             ) {
                 Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
