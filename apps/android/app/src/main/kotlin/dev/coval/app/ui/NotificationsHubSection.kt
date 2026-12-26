@@ -1,6 +1,7 @@
 package dev.coval.app.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -58,9 +59,9 @@ internal fun NotificationsOverlayDialog(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .widthIn(max = 560.dp)
-                .heightIn(max = 680.dp),
+                .fillMaxWidth(0.94f)
+                .widthIn(max = 1040.dp)
+                .heightIn(max = 700.dp),
             shape = RoundedCornerShape(28.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             tonalElevation = 6.dp
@@ -76,16 +77,23 @@ internal fun NotificationsOverlayDialog(
                 if (items.isEmpty()) {
                     Text("暂无来自其他设备的通知", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items.forEach { item ->
-                            AndroidStyleNotificationCard(
-                                item = item,
-                                onReply = { txt -> onReply(item, txt) },
-                                onDismiss = { onDismissItem(item) }
-                            )
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                        val cols = (maxWidth.value / 310f).toInt().coerceAtLeast(1)
+                        val rows = items.chunked(cols)
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            rows.forEach { rowItems ->
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    rowItems.forEach { item ->
+                                        AndroidStyleNotificationCard(
+                                            item = item,
+                                            modifier = Modifier.weight(1f),
+                                            onReply = { txt -> onReply(item, txt) },
+                                            onDismiss = { onDismissItem(item) }
+                                        )
+                                    }
+                                    repeat(cols - rowItems.size) { Spacer(Modifier.weight(1f)) }
+                                }
+                            }
                         }
                     }
                 }
@@ -97,6 +105,7 @@ internal fun NotificationsOverlayDialog(
 @Composable
 private fun AndroidStyleNotificationCard(
     item: RemoteNotificationItem,
+    modifier: Modifier = Modifier,
     onReply: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -104,9 +113,15 @@ private fun AndroidStyleNotificationCard(
     val timeText = remember(item.postTimeMs) {
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(item.postTimeMs))
     }
+    val tierBadge = when {
+        item.priorityRank >= 3 -> "优先 · "
+        item.isPinned -> "置顶 · "
+        item.isSilent -> "静音 · "
+        else -> ""
+    }
 
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().heightIn(min = 136.dp),
         shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
@@ -126,7 +141,7 @@ private fun AndroidStyleNotificationCard(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "${item.appName} · ${item.peerName}",
+                        text = "$tierBadge${item.appName} · ${item.peerName}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )

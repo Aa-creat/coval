@@ -57,8 +57,8 @@ import dev.coval.app.service.RemoteVfsEntry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private enum class FeatureSecondaryPage { NONE, GALLERY, SCREEN_CAST, FILES }
-private enum class FeatureOverlayCard { NONE, CLIPBOARD, NOTIFICATIONS, RECENT }
+private enum class FeatureSecondaryPage { NONE, GALLERY, SCREEN_CAST }
+private enum class FeatureOverlayCard { NONE, CLIPBOARD, FILES, NOTIFICATIONS, RECENT }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -158,17 +158,6 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
             )
             return
         }
-        FeatureSecondaryPage.FILES -> {
-            FilesSecondaryPage(
-                peerName = activePeer?.deviceName,
-                folders = rootFolders,
-                isExpandedScreen = isExpandedScreen,
-                onBack = { activePage = FeatureSecondaryPage.NONE },
-                onOpenRoot = openPeerFiles,
-                onOpenFolder = openRemoteFolder
-            )
-            return
-        }
         FeatureSecondaryPage.NONE -> Unit
     }
 
@@ -179,6 +168,13 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
             isExpandedScreen = isExpandedScreen,
             onDismiss = { activeOverlay = FeatureOverlayCard.NONE },
             onFeedback = { feedbackBanner = it }
+        )
+        FeatureOverlayCard.FILES -> FilesOverlayDialog(
+            peerName = activePeer?.deviceName,
+            folders = rootFolders,
+            onDismiss = { activeOverlay = FeatureOverlayCard.NONE },
+            onOpenRoot = openPeerFiles,
+            onOpenFolder = openRemoteFolder
         )
         FeatureOverlayCard.NOTIFICATIONS -> NotificationsOverlayDialog(
             items = remoteNotifications,
@@ -217,7 +213,7 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
                 }
             }
 
-            // 1. 剪贴板：单行横向条 + 点击展开悬浮二级卡片
+            // 1. 公共功能（所有设备）：剪贴板 -> 屏幕共享（显示所有在线设备）+ 通知（所有设备）
             ClipboardStripCard(
                 context = context,
                 items = deviceClipboards,
@@ -227,6 +223,57 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
                 onFeedback = { feedbackBanner = it }
             )
 
+            // 公共：屏幕共享（列出所有在线设备一键查看）+ 通知（所有设备）
+            val incomingCastPeers by dev.coval.app.media.CvmdMediaTransport.activeIncomingPeers.collectAsState()
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.Cast, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text("屏幕共享（所有设备）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    }
+                    if (onlinePeers.isEmpty()) {
+                        Text("连接设备后，可在此一键查看任意在线设备的屏幕。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            onlinePeers.forEach { p ->
+                                val receiving = p.deviceId in incomingCastPeers
+                                androidx.compose.material3.FilledTonalButton(
+                                    onClick = {
+                                        if (!receiving) {
+                                            val sid = "pull-${System.nanoTime()}"
+                                            AndroidSynergyHub.sendRawControl(
+                                                p.deviceId,
+                                                AndroidMediaSessionHub.buildSignalEnvelope(dev.coval.core.media.RtcSignalPayload(sid, "cast_request"))
+                                            )
+                                            feedbackBanner = "已请求查看「${p.deviceName}」屏幕"
+                                        }
+                                        dev.coval.app.ScreenCastWindowActivity.launch(context, p.deviceId, p.deviceName)
+                                    },
+                                    shape = RoundedCornerShape(16.dp)
+                                ) {
+                                    Text(if (receiving) "打开「${p.deviceName}」窗口" else "查看「${p.deviceName}」屏幕")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            HubCompactTileCard(
+                tile = HubTileSpec(
+                    "通知（所有设备）",
+                    if (remoteNotifications.isEmpty()) "暂无来自其他设备的通知" else "${remoteNotifications.size} 条未读",
+                    Icons.Rounded.Notifications,
+                    "悬浮展开"
+                ) { activeOverlay = FeatureOverlayCard.NOTIFICATIONS },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            // 2. 按设备切换的专属功能：相册 / 文件 / 最近
             if (onlinePeers.size > 1) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     onlinePeers.forEach { p ->
@@ -239,22 +286,12 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
                 }
             }
 
-            // 2. 所有非剪贴板模块：小卡片网格（平板一行 3 个，手机一行 2 个，绝不拉成长条）
-            val castSummary = when {
-                activePeer == null -> "连接设备后可用"
-                activeCast?.peerId == activePeer.deviceId -> "正在共享画面"
-                else -> "点击进入共享与查看画面"
-            }
             val tileItems = listOf(
-                HubTileSpec("屏幕共享", castSummary, Icons.Rounded.Cast, "进入") { activePage = FeatureSecondaryPage.SCREEN_CAST },
                 HubTileSpec("相册", if (activePeer == null) "未连接设备" else "共 ${galleryPhotos.size} 张照片", Icons.Rounded.PhotoLibrary, "进入") {
                     if (activePeer != null) activePage = FeatureSecondaryPage.GALLERY else feedbackBanner = "请先连接设备"
                 },
-                HubTileSpec("文件", if (activePeer == null) "未连接设备" else "${rootFolders.size} 个目录", Icons.Rounded.Folder, "进入") {
-                    if (activePeer != null) activePage = FeatureSecondaryPage.FILES else feedbackBanner = "请先连接设备"
-                },
-                HubTileSpec("通知", if (remoteNotifications.isEmpty()) "暂无新通知" else "${remoteNotifications.size} 条未读", Icons.Rounded.Notifications, "悬浮展开") {
-                    activeOverlay = FeatureOverlayCard.NOTIFICATIONS
+                HubTileSpec("文件", if (activePeer == null) "未连接设备" else "${rootFolders.size} 个目录", Icons.Rounded.Folder, "悬浮展开") {
+                    if (activePeer != null) activeOverlay = FeatureOverlayCard.FILES else feedbackBanner = "请先连接设备"
                 },
                 HubTileSpec("最近", if (recentFiles.isEmpty()) "暂无最近文件" else "${recentFiles.size} 个最近文件", Icons.Rounded.History, "悬浮展开") {
                     activeOverlay = FeatureOverlayCard.RECENT
@@ -262,7 +299,7 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
             )
 
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                val cols = if (maxWidth >= 600.dp) 3 else 2
+                val cols = (maxWidth.value / 210f).toInt().coerceIn(2, 5)
                 val rows = tileItems.chunked(cols)
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     rows.forEach { rowTiles ->

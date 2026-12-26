@@ -51,6 +51,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -94,6 +95,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        dev.coval.app.network.WifiLanSocketBinder.install(this)
         enableEdgeToEdge()
         val logger = BlackBoxLogger(File(filesDir, "blackbox"))
 
@@ -125,6 +127,38 @@ class MainActivity : ComponentActivity() {
                 contract = ActivityResultContracts.RequestMultiplePermissions()
             ) {
                 LinkForegroundService.startSafely(this@MainActivity)
+            }
+
+            val incomingCastReqPeerId by dev.coval.app.media.AndroidMediaSessionHub.pendingCastRequestPeerId.collectAsState()
+            var pendingCastTargetPeerId by remember { mutableStateOf<String?>(null) }
+            val pullCastProjectionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.StartActivityForResult()
+            ) { res ->
+                val targetId = pendingCastTargetPeerId ?: return@rememberLauncherForActivityResult
+                pendingCastTargetPeerId = null
+                if (res.resultCode != RESULT_OK || res.data == null) return@rememberLauncherForActivityResult
+                val (rw, rh) = dev.coval.app.media.AndroidScreenCastEngine.getRealDisplaySize(this@MainActivity)
+                val mime = dev.coval.app.media.AndroidScreenCastEngine.pickDefaultHardwareMime()
+                val recBps = (dev.coval.app.media.AndroidScreenCastEngine.recommendedBitrateMbps(rw, rh, 0, mime) * 1_000_000f).toInt()
+                val sid = "cast-${System.nanoTime()}"
+                val svcIntent = Intent(this@MainActivity, dev.coval.app.service.MediaCastForegroundService::class.java).apply {
+                    putExtra(dev.coval.app.service.MediaCastForegroundService.EXTRA_HAS_PROJECTION, true)
+                    putExtra(dev.coval.app.service.MediaCastForegroundService.EXTRA_RESULT_CODE, res.resultCode)
+                    putExtra(dev.coval.app.service.MediaCastForegroundService.EXTRA_RESULT_DATA, res.data)
+                    putExtra(dev.coval.app.service.MediaCastForegroundService.EXTRA_PEER_ID, targetId)
+                    putExtra(dev.coval.app.service.MediaCastForegroundService.EXTRA_SESSION_ID, sid)
+                    putExtra(dev.coval.app.service.MediaCastForegroundService.EXTRA_CODEC_MIME, mime)
+                    putExtra(dev.coval.app.service.MediaCastForegroundService.EXTRA_BITRATE_BPS, recBps)
+                    putExtra(dev.coval.app.service.MediaCastForegroundService.EXTRA_MAX_EDGE, 0)
+                }
+                ContextCompat.startForegroundService(this@MainActivity, svcIntent)
+            }
+            LaunchedEffect(incomingCastReqPeerId) {
+                val reqPeer = incomingCastReqPeerId ?: return@LaunchedEffect
+                dev.coval.app.media.AndroidMediaSessionHub.consumePendingCastRequest()
+                val mgr = getSystemService(android.media.projection.MediaProjectionManager::class.java) ?: return@LaunchedEffect
+                pendingCastTargetPeerId = reqPeer
+                pullCastProjectionLauncher.launch(mgr.createScreenCaptureIntent())
             }
 
             LaunchedEffect(Unit) {

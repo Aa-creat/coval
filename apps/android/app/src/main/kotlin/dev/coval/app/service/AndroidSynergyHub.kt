@@ -96,7 +96,7 @@ object AndroidSynergyHub {
     fun unregisterSender(peerId: String, sender: (String) -> Unit) {
         activeSenders.remove(peerId, sender); _onlinePeerIds.value = activeSenders.keys.toSet(); notifyDocumentsRootsChanged()
     }
-    fun sendRawControl(peerId: String, json: String): Boolean = activeSenders[peerId]?.let { runCatching { it(json); true }.getOrDefault(false) } ?: false
+    fun sendRawControl(peerId: String, json: String): Boolean = activeSenders[peerId]?.let { sender -> ioExecutor.execute { runCatching { sender(json) } }; true } ?: false
 
     fun refreshTrustedPeerMetadata(peerId: String, deviceName: String, platform: String, host: String, port: Int) {
         val ctx = appContext ?: return

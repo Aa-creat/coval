@@ -79,25 +79,26 @@ fun AndroidVideoDecoderView(
     }
 
     BoxWithConstraints(
-        modifier = modifier.fillMaxHeight(),
-        contentAlignment = Alignment.CenterEnd
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center
     ) {
         val availW = maxWidth
         val availH = maxHeight
-        val isPortrait = aspectRatio < 1f
-        val targetH = if (isPortrait) minOf(availH, 760.dp) else minOf(availH, availW / aspectRatio)
-        val rawW = targetH * aspectRatio
-        val finalW = if (isPortrait) minOf(rawW, minOf(availW, 390.dp)) else minOf(rawW, availW)
-        val finalH = minOf(finalW / aspectRatio, availH)
+        val availRatio = if (availH.value > 0f) availW.value / availH.value else 1f
+        val (finalW, finalH) = if (aspectRatio > availRatio) {
+            availW to (availW / aspectRatio)
+        } else {
+            (availH * aspectRatio) to availH
+        }
 
         Surface(
             modifier = Modifier.width(finalW).height(finalH),
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(14.dp),
             color = Color(0xFF0E1117),
-            border = BorderStroke(2.dp, MaterialTheme.colorScheme.outlineVariant)
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
         ) {
             Box(
-                modifier = Modifier.fillMaxSize().padding(4.dp).clip(RoundedCornerShape(24.dp)).background(Color.Black),
+                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp)).background(Color.Black),
                 contentAlignment = Alignment.Center
             ) {
                 AndroidView(
@@ -142,10 +143,16 @@ private class TextureMultiCodecDecoder {
     private var configuredW = 0
     private var configuredH = 0
     private var lastCsd: ByteArray? = null
+    private var pendingIdr: CvmdVideoFrame? = null
+    private var gotKeyframe = false
 
     fun attachSurface(s: Surface) = synchronized(lock) {
         surface?.release()
         surface = s
+        pendingIdr?.let { idr ->
+            pendingIdr = null
+            submitFrameLocked(idr)
+        }
     }
 
     fun detachSurface() = synchronized(lock) {
@@ -154,39 +161,56 @@ private class TextureMultiCodecDecoder {
         surface = null
     }
 
-    fun submitFrame(frame: CvmdVideoFrame) {
-        synchronized(lock) {
-            val s = surface ?: return
-            val mime = AndroidScreenCastEngine.mimeForCodecFlag(frame.flags)
-            val isCsd = (frame.flags and MediaFragmentFlags.CODEC_CSD) != 0
-            if (isCsd) lastCsd = frame.payload
+    fun submitFrame(frame: CvmdVideoFrame) = synchronized(lock) {
+        submitFrameLocked(frame)
+    }
 
-            val w = frame.width.coerceAtLeast(320)
-            val h = frame.height.coerceAtLeast(320)
-            if (codec == null || mime != configuredMime || w != configuredW || h != configuredH) {
-                releaseCodecLocked()
-                runCatching {
-                    val fmt = MediaFormat.createVideoFormat(mime, w, h)
-                    val dec = MediaCodec.createDecoderByType(mime)
-                    dec.configure(fmt, s, null, 0)
-                    dec.setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT)
-                    dec.start()
-                    codec = dec
-                    configuredMime = mime
-                    configuredW = w
-                    configuredH = h
-                    lastCsd?.let { csd -> feedBufferLocked(dec, csd, 0L, MediaCodec.BUFFER_FLAG_CODEC_CONFIG) }
-                }.onFailure {
-                    releaseCodecLocked()
-                    return
+    private fun submitFrameLocked(frame: CvmdVideoFrame) {
+        val isCsd = (frame.flags and MediaFragmentFlags.CODEC_CSD) != 0
+        val isKey = (frame.flags and MediaFragmentFlags.KEYFRAME_IDR) != 0
+        if (isCsd) lastCsd = frame.payload
+        if (isKey) pendingIdr = frame
+
+        val s = surface ?: return
+        if (isCsd && codec == null) return
+
+        val mime = AndroidScreenCastEngine.mimeForCodecFlag(frame.flags)
+        val w = frame.width.coerceAtLeast(320)
+        val h = frame.height.coerceAtLeast(320)
+        if (codec == null || mime != configuredMime || w != configuredW || h != configuredH) {
+            releaseCodecLocked()
+            runCatching {
+                val fmt = MediaFormat.createVideoFormat(mime, w, h).apply {
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                        setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                    }
+                    setInteger(MediaFormat.KEY_PRIORITY, 0)
+                    setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
                 }
+                val dec = MediaCodec.createDecoderByType(mime)
+                dec.configure(fmt, s, null, 0)
+                dec.setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT)
+                dec.start()
+                codec = dec
+                configuredMime = mime
+                configuredW = w
+                configuredH = h
+                gotKeyframe = false
+                lastCsd?.let { csd -> feedBufferLocked(dec, csd, 0L, MediaCodec.BUFFER_FLAG_CODEC_CONFIG) }
+            }.onFailure {
+                releaseCodecLocked()
+                return
             }
-
-            val dec = codec ?: return
-            val codecFlags = if (isCsd) MediaCodec.BUFFER_FLAG_CODEC_CONFIG else 0
-            feedBufferLocked(dec, frame.payload, frame.captureMonoUs, codecFlags)
-            drainOutputsLocked(dec)
         }
+
+        val dec = codec ?: return
+        if (!isCsd && !gotKeyframe) {
+            if (!isKey) return
+            gotKeyframe = true
+        }
+        val codecFlags = if (isCsd) MediaCodec.BUFFER_FLAG_CODEC_CONFIG else 0
+        feedBufferLocked(dec, frame.payload, frame.captureMonoUs, codecFlags)
+        drainOutputsLocked(dec)
     }
 
     private fun feedBufferLocked(dec: MediaCodec, data: ByteArray, ptsUs: Long, flags: Int) {

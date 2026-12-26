@@ -152,12 +152,12 @@ class LinkForegroundService : Service() {
         connectivityManager = getSystemService(ConnectivityManager::class.java)
 
         ensureChannel()
-        val initialText = "正在等待附近设备连接"
-        lastNotificationText = initialText
+        val initialText = "等待附近设备连接"
+        lastNotificationText = "Coval|$initialText"
         ServiceCompat.startForeground(
             this,
             NOTIFICATION_ID,
-            buildNotification(initialText),
+            buildNotification("Coval", initialText),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
         )
 
@@ -367,17 +367,21 @@ class LinkForegroundService : Service() {
     }
 
     private fun updateNotificationForConnectionState() {
-        val connectedCount = LivePeerRegistry.connectedSnapshot().size
-        val trustedCount = AndroidTrustStore.loadAll(this).size
+        val connectedIds = LivePeerRegistry.connectedSnapshot()
+        val trusted = AndroidTrustStore.loadAll(this)
+        val onlineNames = trusted.filter { it.deviceId in connectedIds }.map { it.deviceName }
+        val connectedCount = connectedIds.size
+        val title = if (connectedCount > 0) "已连接 $connectedCount 台设备" else "Coval"
         val text = when {
-            connectedCount > 0 -> "已连接 $connectedCount 台设备 · 后台保持在线"
-            trustedCount > 0 -> "正在后台保持连接与自动重连"
-            else -> "正在等待附近设备连接"
+            onlineNames.isNotEmpty() -> "${onlineNames.joinToString("、")} 设备在线"
+            connectedCount > 0 -> "$connectedCount 台设备在线"
+            else -> "等待附近设备连接"
         }
-        if (text == lastNotificationText) return
-        lastNotificationText = text
+        val key = "$title|$text"
+        if (key == lastNotificationText) return
+        lastNotificationText = key
         runCatching {
-            getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, buildNotification(text))
+            getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, buildNotification(title, text))
         }
     }
 
@@ -391,11 +395,11 @@ class LinkForegroundService : Service() {
         mgr.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(content: String): Notification =
+    private fun buildNotification(title: String, content: String): Notification =
         NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Coval 协同服务")
+            .setContentTitle(title)
             .setContentText(content)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setSmallIcon(dev.coval.app.R.mipmap.ic_launcher)
             .setOngoing(true)
             .build()
 }

@@ -29,6 +29,7 @@ internal sealed record DeviceClipboardState(
 internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
 {
     private readonly DeviceIdentity _identity;
+    private readonly TrustStore _trustStore;
     private readonly ConcurrentDictionary<string, LanTlsSessionTransport> _activeTransports = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<VfsListResultPayload>> _pendingVfsList = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<VfsStatResultPayload>> _pendingVfsStat = new(StringComparer.Ordinal);
@@ -53,21 +54,22 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
 
     public Phase2SynergyHub(DeviceIdentity identity, TrustStore trustStore)
     {
-        _identity = identity;
+        _identity = identity; _trustStore = trustStore;
         _cvdtServer = new CvdtDataServer(_cvdtRegistry);
         _cvdtPool = new CvdtDataClientPool(identity, trustStore, _cvdtRegistry);
         _winFspHost = new WinFspDriveHost(this);
     }
 
+    public DeviceIdentity Identity => _identity;
+    public TrustStore TrustStore => _trustStore;
+    public (string Host, int Port)? GetPeerEndpoint(string peerId) =>
+        _cvdtRegistry.TryGet(peerId, out var ep) && ep is not null && !string.IsNullOrWhiteSpace(ep.RemoteHost) ? (ep.RemoteHost, ep.RemotePort > 0 ? ep.RemotePort : LanHubEngine.DefaultControlPort) :
+        _activeTransports.TryGetValue(peerId, out var tr) && !string.IsNullOrWhiteSpace(tr.RemoteHostAddress) ? (tr.RemoteHostAddress, LanHubEngine.DefaultControlPort) : null;
+
     public void AttachUiDispatcher(DispatcherQueue dispatcher)
     {
         _dispatcher = dispatcher;
-        if (!_clipboardHooked)
-        {
-            _clipboardHooked = true;
-            Clipboard.ContentChanged += OnLocalClipboardChanged;
-            Clipboard.HistoryChanged += OnLocalClipboardHistoryChanged;
-        }
+        if (!_clipboardHooked) { _clipboardHooked = true; Clipboard.ContentChanged += OnLocalClipboardChanged; Clipboard.HistoryChanged += OnLocalClipboardHistoryChanged; }
         if (_winFspHost.IsAvailable) WinFspDriveHost.CleanupLegacyCloudSyncEntry();
         Phase3MediaUiHelper.AttachRuntime(this);
         _dispatcher.TryEnqueue(async () => { try { await LoadWindowsClipboardHistoryAsync(); await CaptureLocalClipboardAsync(targetTransport: null, broadcastAll: false); } catch { } });
@@ -115,9 +117,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
     public void ForceUnmountPeer(string peerId)
     {
         if (_pendingUnmounts.TryRemove(peerId, out var prev)) { try { prev.Cancel(); prev.Dispose(); } catch { } }
-        _cvdtRegistry.Unregister(peerId);
-        _cvdtPool.ClosePeer(peerId);
-        _winFspHost.UnmountDevice(peerId);
+        _cvdtRegistry.Unregister(peerId); _cvdtPool.ClosePeer(peerId); _winFspHost.UnmountDevice(peerId);
         _dispatcher?.TryEnqueue(() => StateChanged?.Invoke());
     }
 

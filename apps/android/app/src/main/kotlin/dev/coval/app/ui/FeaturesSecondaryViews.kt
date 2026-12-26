@@ -261,9 +261,10 @@ internal fun RecentFilesOverlayDialog(
     onDismiss: () -> Unit,
     onOpenFile: (RemoteVfsEntry) -> Unit
 ) {
-    val view = LocalView.current
     val timeFmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        // Must capture LocalView INSIDE Dialog so startDragAndDrop targets the Dialog's own window!
+        val dialogView = LocalView.current
         Surface(
             modifier = Modifier.fillMaxWidth(0.92f).widthIn(max = 720.dp).heightIn(max = 660.dp),
             shape = RoundedCornerShape(28.dp),
@@ -281,32 +282,40 @@ internal fun RecentFilesOverlayDialog(
                 if (recentFiles.isEmpty()) {
                     Text("暂无最近文件", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        recentFiles.forEach { entry ->
-                            Surface(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .combinedClickable(
-                                        onClick = { onOpenFile(entry) },
-                                        onLongClick = { startCovalFileDragOut(view, context, peerId, entry) }
-                                    ),
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Description, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(entry.name, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                        val cols = (maxWidth.value / 168f).toInt().coerceAtLeast(2)
+                        val rows = recentFiles.chunked(cols)
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            rows.forEach { rowEntries ->
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    rowEntries.forEach { entry ->
+                                        val ext = entry.name.substringAfterLast('.', "").uppercase().ifBlank { "FILE" }
                                         val time = if (entry.modifiedMs > 0) timeFmt.format(Date(entry.modifiedMs)) else ""
-                                        Text(time, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Surface(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(132.dp)
+                                                .combinedClickable(
+                                                    onClick = { onOpenFile(entry) },
+                                                    onLongClick = { startCovalFileDragOut(dialogView, context, peerId, entry) }
+                                                ),
+                                            shape = RoundedCornerShape(18.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.fillMaxSize().padding(12.dp),
+                                                verticalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Icon(Icons.Rounded.Description, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                                                Text(entry.name, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                                Column {
+                                                    Text(ext, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1)
+                                                    if (time.isNotEmpty()) Text(time, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                                }
+                                            }
+                                        }
                                     }
+                                    repeat(cols - rowEntries.size) { Spacer(Modifier.weight(1f)) }
                                 }
                             }
                         }
@@ -318,48 +327,56 @@ internal fun RecentFilesOverlayDialog(
 }
 
 @Composable
-internal fun FilesSecondaryPage(
+internal fun FilesOverlayDialog(
     peerName: String?,
     folders: List<RemoteVfsEntry>,
-    isExpandedScreen: Boolean,
-    onBack: () -> Unit,
+    onDismiss: () -> Unit,
     onOpenRoot: () -> Unit,
     onOpenFolder: (RemoteVfsEntry) -> Unit
 ) {
-    BackHandler { onBack() }
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = if (isExpandedScreen) 28.dp else 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            FilledTonalButton(onClick = onBack, shape = RoundedCornerShape(20.dp)) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("返回")
-            }
-            Text("文件 · ${peerName ?: "未连接"}", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            FilledTonalButton(onClick = onOpenRoot, shape = RoundedCornerShape(20.dp)) { Text("系统文件") }
-        }
-        if (folders.isEmpty()) {
-            Text("暂无可浏览的目录", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else {
-            val cols = if (isExpandedScreen) 3 else 2
-            StaggeredMasonryGrid(items = folders, columns = cols, spacing = 10.dp) { folder ->
-                Surface(
-                    modifier = Modifier.fillMaxWidth().clickable { onOpenFolder(folder) },
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(Icons.Rounded.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text(folder.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(0.92f).widthIn(max = 880.dp).heightIn(max = 660.dp),
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            tonalElevation = 6.dp
+        ) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text("文件 · ${peerName ?: "未连接"}", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    FilledTonalButton(onClick = onOpenRoot, shape = RoundedCornerShape(18.dp)) { Text("系统文件") }
+                    IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, contentDescription = "关闭") }
+                }
+                if (folders.isEmpty()) {
+                    Text("暂无可浏览的目录", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                        val cols = (maxWidth.value / 172f).toInt().coerceAtLeast(2)
+                        val rows = folders.chunked(cols)
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            rows.forEach { rowDirs ->
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    rowDirs.forEach { folder ->
+                                        Surface(
+                                            modifier = Modifier.weight(1f).clickable { onOpenFolder(folder) },
+                                            shape = RoundedCornerShape(18.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(14.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                                Text(folder.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                    }
+                                    repeat(cols - rowDirs.size) { Spacer(Modifier.weight(1f)) }
+                                }
+                            }
+                        }
                     }
                 }
             }

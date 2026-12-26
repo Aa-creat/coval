@@ -40,6 +40,14 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ScreenCastWindowActivity"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:documentLaunchMode="intoExisting"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:theme="@style/Theme.Coval" />
+
         <!-- Single main process persistent connectivity FGS (BOOT_COMPLETED safe on Android 15/16) -->
         <service
             android:name=".service.LinkForegroundService"

@@ -34,6 +34,10 @@ class LanTlsClient internal constructor(
         get() = socket.inetAddress?.hostAddress ?: ""
 
     companion object {
+        /** Optional platform hook to bind private LAN sockets directly to physical Wi-Fi (bypassing VPN). */
+        @Volatile
+        var lanSocketBinder: ((host: String, socket: java.net.Socket) -> Unit)? = null
+
         fun computeSpkiFingerprint(cert: X509Certificate): ByteArray =
             MessageDigest.getInstance("SHA-256").digest(cert.publicKey.encoded)
 
@@ -82,6 +86,7 @@ class LanTlsClient internal constructor(
                 if (preferred.isNotEmpty()) {
                     socket.enabledProtocols = preferred.toTypedArray()
                 }
+                runCatching { lanSocketBinder?.invoke(host, socket) }
                 socket.connect(InetSocketAddress(host, port), timeoutMs)
                 socket.startHandshake()
 

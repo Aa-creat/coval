@@ -1,5 +1,6 @@
 package dev.coval.app.media
 
+import android.content.Context
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.MediaCodec
@@ -13,12 +14,14 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
 import android.view.Surface
+import android.view.WindowManager
 import dev.coval.core.media.MediaAbrController
 import dev.coval.core.media.MediaFragmentFlags
 import dev.coval.core.media.MediaFragmenter
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.roundToInt
 
 class AndroidScreenCastEngine(
     private val projection: MediaProjection,
@@ -42,6 +45,7 @@ class AndroidScreenCastEngine(
     @Volatile private var maxLongEdge: Int = 0
     @Volatile private var width: Int = alignEven(initialWidth)
     @Volatile private var height: Int = alignEven(initialHeight)
+    @Volatile private var currentBitrateBps: Int = abr.currentBitrateBps
     private var codec: MediaCodec? = null
     private var inputSurface: Surface? = null
     private var virtualDisplay: VirtualDisplay? = null
@@ -92,7 +96,7 @@ class AndroidScreenCastEngine(
             streamEpoch.incrementAndGet()
             val oldCodec = codec
             val oldSurf = inputSurface
-            val (newCodec, newSurf) = createAndStartEncoder(w, h, abr.currentBitrateBps)
+            val (newCodec, newSurf) = createAndStartEncoder(w, h, currentBitrateBps)
             virtualDisplay?.resize(w, h, densityDpi)
             virtualDisplay?.surface = newSurf
             codec = newCodec
@@ -105,14 +109,20 @@ class AndroidScreenCastEngine(
 
     fun setMaxLongEdge(edge: Int) {
         maxLongEdge = edge.coerceAtLeast(0)
+        val recBps = (recommendedBitrateMbps(rawWidth, rawHeight, maxLongEdge, mimeType) * 1_000_000f).toInt()
+        currentBitrateBps = recBps.coerceIn(MediaAbrController.MIN_BITRATE_BPS, 50_000_000)
         resize(rawWidth, rawHeight)
     }
 
     fun applyBitrate(bitrateBps: Int) {
-        val clamped = bitrateBps.coerceIn(MediaAbrController.MIN_BITRATE_BPS, MediaAbrController.MAX_BITRATE_BPS)
+        val clamped = bitrateBps.coerceIn(MediaAbrController.MIN_BITRATE_BPS, 50_000_000)
+        currentBitrateBps = clamped
         synchronized(lock) {
             val enc = codec ?: return
-            val params = Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, clamped) }
+            val params = Bundle().apply {
+                putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, clamped)
+                putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+            }
             runCatching { enc.setParameters(params) }
         }
     }
@@ -233,6 +243,34 @@ class AndroidScreenCastEngine(
         fun pickDefaultHardwareMime(): String = when {
             hasHardwareEncoder(MediaFormat.MIMETYPE_VIDEO_HEVC) -> MediaFormat.MIMETYPE_VIDEO_HEVC
             else -> MediaFormat.MIMETYPE_VIDEO_AVC
+        }
+
+        fun getRealDisplaySize(context: Context): Pair<Int, Int> {
+            val wm = context.getSystemService(WindowManager::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
+                val bounds = wm.currentWindowMetrics.bounds
+                if (bounds.width() > 0 && bounds.height() > 0) {
+                    return alignEven(bounds.width()) to alignEven(bounds.height())
+                }
+            }
+            val dm = context.resources.displayMetrics
+            return alignEven(dm.widthPixels) to alignEven(dm.heightPixels)
+        }
+
+        fun recommendedBitrateMbps(rawW: Int, rawH: Int, maxEdge: Int, mime: String): Float {
+            val (outW, outH) = computeScaledSize(rawW, rawH, maxEdge)
+            return recommendedBitrateForOutput(outW, outH, mime)
+        }
+
+        fun recommendedBitrateForOutput(outW: Int, outH: Int, mime: String): Float {
+            val mp = (outW.coerceAtLeast(320).toDouble() * outH.coerceAtLeast(320).toDouble()) / 1_000_000.0
+            val mbpsPerMp = when (mime) {
+                MediaFormat.MIMETYPE_VIDEO_AV1 -> 2.3
+                MediaFormat.MIMETYPE_VIDEO_HEVC -> 2.9
+                else -> 3.8
+            }
+            val raw = (mp * mbpsPerMp).coerceIn(1.5, 50.0)
+            return ((raw * 2.0).roundToInt() / 2.0f).coerceIn(1.5f, 50.0f)
         }
 
         fun computeScaledSize(w: Int, h: Int, maxEdge: Int): Pair<Int, Int> {

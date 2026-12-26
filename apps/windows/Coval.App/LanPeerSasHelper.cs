@@ -69,6 +69,17 @@ internal static class LanPeerSasHelper
         catch { onError(); }
     }
 
+    private static async Task<ControlEnvelope?> ReceiveExpectedTypeAsync(LanTlsSessionTransport transport, string expectedType, CancellationToken ct)
+    {
+        for (int attempt = 0; attempt < 12; attempt++)
+        {
+            ControlEnvelope? env = await transport.ReceiveControlAsync(ct);
+            if (env is null) return null;
+            if (env.Type == expectedType) return env;
+        }
+        return null;
+    }
+
     public static async Task<string?> HandleResponderSasAsync(
         DeviceIdentity identity,
         PeerSessionManager sessionMgr,
@@ -83,8 +94,8 @@ internal static class LanPeerSasHelper
             sessionMgr.CreateEnvelope("sas_reply_nonce", replyNonce, CovalJsonContext.Default.SasReplyNoncePayload, MonotonicClock.NowMs(), commitEnv.Id),
             ct);
 
-        ControlEnvelope? revealEnv = await transport.ReceiveControlAsync(ct);
-        if (revealEnv is null || revealEnv.Type != "sas_reveal") return null;
+        ControlEnvelope? revealEnv = await ReceiveExpectedTypeAsync(transport, "sas_reveal", ct);
+        if (revealEnv is null) return null;
         SasRevealPayload reveal = QrPairUriCodec.FromJsonElement(revealEnv.Payload, CovalJsonContext.Default.SasRevealPayload);
         if (!responder.TryVerifyRevealAndDerive(reveal.NonceInitiatorHex, out string? sasCode, out _) || sasCode is null) return null;
 
@@ -104,16 +115,16 @@ internal static class LanPeerSasHelper
         await transport.SendControlAsync(
             sessionMgr.CreateEnvelope("sas_commit", new SasCommitPayload(initiator.CommitHex), CovalJsonContext.Default.SasCommitPayload, MonotonicClock.NowMs()),
             ct);
-        ControlEnvelope? nonceEnv = await transport.ReceiveControlAsync(ct);
-        if (nonceEnv is null || nonceEnv.Type != "sas_reply_nonce") return null;
+        ControlEnvelope? nonceEnv = await ReceiveExpectedTypeAsync(transport, "sas_reply_nonce", ct);
+        if (nonceEnv is null) return null;
         SasReplyNoncePayload replyNonce = QrPairUriCodec.FromJsonElement(nonceEnv.Payload, CovalJsonContext.Default.SasReplyNoncePayload);
         SasRevealPayload reveal = initiator.OnResponderNonce(replyNonce.NonceResponderHex);
         string sasCode = initiator.DerivedSasCode ?? "";
         await transport.SendControlAsync(
             sessionMgr.CreateEnvelope("sas_reveal", reveal, CovalJsonContext.Default.SasRevealPayload, MonotonicClock.NowMs(), nonceEnv.Id),
             ct);
-        ControlEnvelope? confirmEnv = await transport.ReceiveControlAsync(ct);
-        if (confirmEnv is null || confirmEnv.Type != "pairing_confirm") return null;
+        ControlEnvelope? confirmEnv = await ReceiveExpectedTypeAsync(transport, "pairing_confirm", ct);
+        if (confirmEnv is null) return null;
         PairingConfirmPayload confirm = QrPairUriCodec.FromJsonElement(confirmEnv.Payload, CovalJsonContext.Default.PairingConfirmPayload);
         return string.Equals(confirm.SasCode, sasCode, StringComparison.Ordinal) ? sasCode : null;
     }

@@ -106,8 +106,8 @@ class MediaCastForegroundService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        val metrics = resources.displayMetrics
-        castEngine?.resize(metrics.widthPixels, metrics.heightPixels)
+        val (rw, rh) = AndroidScreenCastEngine.getRealDisplaySize(this)
+        castEngine?.resize(rw, rh)
     }
 
     override fun onDestroy() {
@@ -133,11 +133,13 @@ class MediaCastForegroundService : Service() {
         val projMgr = getSystemService(MediaProjectionManager::class.java) ?: return
         val projection = projMgr.getMediaProjection(resultCode, resultData) ?: return
         val dm = resources.displayMetrics
+        val (realW, realH) = AndroidScreenCastEngine.getRealDisplaySize(this)
         val codecMime = intent?.getStringExtra(EXTRA_CODEC_MIME)?.takeIf { it.isNotBlank() }
             ?: AndroidScreenCastEngine.pickDefaultHardwareMime()
-        val initBitrate = intent?.getIntExtra(EXTRA_BITRATE_BPS, 8_000_000) ?: 8_000_000
         val maxEdge = intent?.getIntExtra(EXTRA_MAX_EDGE, 0) ?: 0
-        val (scaledW, scaledH) = AndroidScreenCastEngine.computeScaledSize(dm.widthPixels, dm.heightPixels, maxEdge)
+        val defaultBps = (AndroidScreenCastEngine.recommendedBitrateMbps(realW, realH, maxEdge, codecMime) * 1_000_000f).toInt()
+        val initBitrate = intent?.getIntExtra(EXTRA_BITRATE_BPS, defaultBps) ?: defaultBps
+        val (scaledW, scaledH) = AndroidScreenCastEngine.computeScaledSize(realW, realH, maxEdge)
         dev.coval.app.media.CvmdMediaTransport.startOutbound(this, peerId)
         val engine = AndroidScreenCastEngine(
             projection = projection,

@@ -31,6 +31,8 @@ public sealed class MainHubWindow : Window
     private bool _isInitialized;
     private bool _isNarrowLayout;
     private ContentDialog? _activeAddDeviceDialog;
+    private string _lastDevicesSignature = string.Empty;
+    private string _lastFeaturesSignature = string.Empty;
 
     public MainHubWindow()
     {
@@ -63,9 +65,9 @@ public sealed class MainHubWindow : Window
         _sessionMgr = new PeerSessionManager(_identity, _trustStore, Environment.MachineName, powerScore: 100, platform: UiLayoutHelpers.DetectLocalPlatform());
         _synergyHub = new Phase2SynergyHub(_identity, _trustStore);
         _synergyHub.AttachUiDispatcher(DispatcherQueue);
-        _synergyHub.StateChanged += () => DispatcherQueue.TryEnqueue(() => { if (_currentPageTag == "features") RenderFeaturesView(); });
+        _synergyHub.StateChanged += () => DispatcherQueue.TryEnqueue(RefreshFeaturesIfChanged);
         _lanEngine = new LanHubEngine(_identity, _trustStore, _sessionMgr, _synergyHub);
-        _lanEngine.StateChanged += () => DispatcherQueue.TryEnqueue(RenderCurrentPage);
+        _lanEngine.StateChanged += () => DispatcherQueue.TryEnqueue(RefreshCurrentPageIfChanged);
         _lanEngine.SasVerificationRequested += (peerId, peerName, sasCode) =>
             DispatcherQueue.TryEnqueue(() => ShowSasVerificationDialogAsync(peerId, peerName, sasCode));
         _trayHost = new WindowsTrayHost(
@@ -200,19 +202,20 @@ public sealed class MainHubWindow : Window
             {
                 _activeAddDeviceDialog.Hide();
                 _activeAddDeviceDialog = null;
-                await Task.Delay(80);
+                await Task.Delay(140);
             }
             string formatted = sasCode.Length == 6 ? $"{sasCode[..3]} {sasCode[3..]}" : sasCode;
-            var dialog = new ContentDialog
+            ContentDialogResult result = ContentDialogResult.None;
+            for (int attempt = 0; attempt < 5; attempt++)
             {
-                Title = "配对新设备",
-                Content = $"请确认「{peerName}」上显示的 6 位安全码一致：\n\n{formatted}",
-                PrimaryButtonText = "确认信任",
-                CloseButtonText = "取消",
-                DefaultButton = ContentDialogButton.Primary,
-                XamlRoot = _navView.XamlRoot
-            };
-            ContentDialogResult result = await dialog.ShowAsync();
+                try
+                {
+                    var dialog = new ContentDialog { Title = "配对新设备", Content = $"请确认「{peerName}」上显示的 6 位安全码一致：\n\n{formatted}", PrimaryButtonText = "确认信任", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Primary, XamlRoot = _navView.XamlRoot };
+                    result = await dialog.ShowAsync();
+                    break;
+                }
+                catch { await Task.Delay(150); }
+            }
             if (result == ContentDialogResult.Primary)
             {
                 _trustStore.Trust(peerId, peerName, MonotonicClock.NowMs());
@@ -232,8 +235,30 @@ public sealed class MainHubWindow : Window
         RenderCurrentPage();
     }
 
+    private void RefreshCurrentPageIfChanged()
+    {
+        if (_activeAddDeviceDialog is not null || SynergyOverlaysHelper.IsOverlayOpen) return;
+        if (_currentPageTag == "features") { RefreshFeaturesIfChanged(); return; }
+        if (_currentPageTag != "devices") return;
+        string sig = string.Join("|", _trustStore.ListTrusted().Select(p => $"{p.DeviceId}:{_lanEngine.IsPeerConnected(p.DeviceId)}:{_synergyHub.GetMountPoint(p.DeviceId)}"));
+        if (sig == _lastDevicesSignature) return;
+        _lastDevicesSignature = sig;
+        RenderDevicesView();
+    }
+
+    private void RefreshFeaturesIfChanged()
+    {
+        if (_currentPageTag != "features" || _activeAddDeviceDialog is not null || SynergyOverlaysHelper.IsOverlayOpen) return;
+        string sig = SynergyHubViewBuilder.ComputeSignature(_synergyHub, _trustStore.ListTrusted(), _lanEngine.IsPeerConnected);
+        if (sig == _lastFeaturesSignature) return;
+        _lastFeaturesSignature = sig;
+        RenderFeaturesView();
+    }
+
     private void RenderCurrentPage()
     {
+        _lastDevicesSignature = string.Empty;
+        _lastFeaturesSignature = string.Empty;
         switch (_currentPageTag)
         {
             case "features": RenderFeaturesView(); break;

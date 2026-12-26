@@ -1,13 +1,19 @@
 package dev.coval.app.media
 
 import android.content.Context
+import dev.coval.app.ScreenCastWindowActivity
 import dev.coval.app.security.AndroidIdentityStore
 import dev.coval.app.security.AndroidTrustStore
+import dev.coval.core.media.MediaFragmentFlags
 import dev.coval.core.transport.CvdtProtocol
 import dev.coval.core.transport.LanTlsClient
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.InputStream
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
@@ -31,7 +37,11 @@ object CvmdMediaTransport {
     private const val MAX_FRAME_BYTES = 4 * 1024 * 1024
 
     private val frameListeners = CopyOnWriteArrayList<(CvmdVideoFrame) -> Unit>()
-    private val sendQueue = LinkedBlockingQueue<CvmdVideoFrame>(12)
+    private val lastCsdByPeer = ConcurrentHashMap<String, CvmdVideoFrame>()
+    private val lastIdrByPeer = ConcurrentHashMap<String, CvmdVideoFrame>()
+    private val _activeIncomingPeers = MutableStateFlow<Set<String>>(emptySet())
+    val activeIncomingPeers: StateFlow<Set<String>> = _activeIncomingPeers.asStateFlow()
+    private val sendQueue = LinkedBlockingQueue<CvmdVideoFrame>(3)
     private val senderRunning = AtomicBoolean(false)
     @Volatile private var senderThread: Thread? = null
     @Volatile private var targetPeerId: String? = null
@@ -39,6 +49,8 @@ object CvmdMediaTransport {
 
     fun addFrameListener(listener: (CvmdVideoFrame) -> Unit) {
         frameListeners.addIfAbsent(listener)
+        lastCsdByPeer.values.forEach { csd -> runCatching { listener(csd) } }
+        lastIdrByPeer.values.forEach { idr -> runCatching { listener(idr) } }
     }
 
     fun removeFrameListener(listener: (CvmdVideoFrame) -> Unit) {
@@ -49,11 +61,21 @@ object CvmdMediaTransport {
 
     fun startOutbound(context: Context, peerId: String) {
         stopOutbound()
+        val cvdtEp = dev.coval.app.vfs.CvdtDataClientPool.getEndpoint(peerId)
         val live = dev.coval.app.network.LivePeerRegistry.snapshot().firstOrNull { it.deviceId == peerId }
         val trusted = AndroidTrustStore.loadAll(context).firstOrNull { it.deviceId == peerId }
-        val host = live?.hostAddress?.takeIf { it.isNotBlank() } ?: trusted?.lastHostAddress.orEmpty()
-        val port = (live?.controlPort?.takeIf { it > 0 } ?: trusted?.controlPort?.takeIf { it > 0 } ?: 47820)
-        if (host.isBlank()) return
+        val host = cvdtEp?.first?.takeIf { it.isNotBlank() }
+            ?: live?.hostAddress?.takeIf { it.isNotBlank() }
+            ?: trusted?.lastHostAddress.orEmpty()
+        val port = cvdtEp?.second?.takeIf { it > 0 }
+            ?: live?.controlPort?.takeIf { it > 0 }
+            ?: trusted?.controlPort?.takeIf { it > 0 }
+            ?: 47820
+        if (host.isBlank()) {
+            android.util.Log.w("CovalCvmd", "startOutbound aborted: no host for peer=$peerId")
+            return
+        }
+        android.util.Log.i("CovalCvmd", "startOutbound connecting to $host:$port for peer=$peerId")
         targetPeerId = peerId
         sendQueue.clear()
         if (!senderRunning.compareAndSet(false, true)) return
@@ -68,6 +90,7 @@ object CvmdMediaTransport {
                 dos = DataOutputStream(client.rawOutputStream)
                 dos.write(MAGIC)
                 dos.flush()
+                android.util.Log.i("CovalCvmd", "startOutbound connected to $host:$port")
 
                 while (senderRunning.get()) {
                     val frame = sendQueue.take()
@@ -82,7 +105,8 @@ object CvmdMediaTransport {
                     }
                     dos.flush()
                 }
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                android.util.Log.w("CovalCvmd", "startOutbound error ($host:$port): ${t.javaClass.simpleName}: ${t.message}")
             } finally {
                 runCatching { dos?.close() }
                 runCatching { client?.close() }
@@ -112,8 +136,12 @@ object CvmdMediaTransport {
         senderThread = null
     }
 
-    fun handleIncomingStream(peerId: String, input: InputStream) {
+    fun handleIncomingStream(context: Context, peerId: String, input: InputStream) {
         incomingPeerId = peerId
+        _activeIncomingPeers.value = _activeIncomingPeers.value + peerId
+        val peerName = AndroidTrustStore.loadAll(context).firstOrNull { it.deviceId == peerId }?.deviceName
+            ?: peerId.take(8)
+        ScreenCastWindowActivity.launch(context, peerId, peerName)
         val dis = DataInputStream(input)
         try {
             while (true) {
@@ -126,10 +154,19 @@ object CvmdMediaTransport {
                 val payload = if (len > 0) ByteArray(len) else ByteArray(0)
                 if (len > 0 && !CvdtProtocol.readExact(dis, payload)) break
                 val frame = CvmdVideoFrame(peerId, flags, width, height, captureUs, payload)
+                if ((flags and MediaFragmentFlags.CODEC_CSD) != 0) {
+                    lastCsdByPeer[peerId] = frame
+                }
+                if ((flags and MediaFragmentFlags.KEYFRAME_IDR) != 0) {
+                    lastIdrByPeer[peerId] = frame
+                }
                 frameListeners.forEach { runCatching { it(frame) } }
             }
         } catch (_: Throwable) {
         } finally {
+            lastCsdByPeer.remove(peerId)
+            lastIdrByPeer.remove(peerId)
+            _activeIncomingPeers.value = _activeIncomingPeers.value - peerId
             if (incomingPeerId == peerId) incomingPeerId = null
         }
     }

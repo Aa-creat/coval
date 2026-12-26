@@ -1,6 +1,7 @@
 package dev.coval.app.ui
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -9,6 +10,7 @@ import android.graphics.Point
 import android.graphics.RectF
 import android.provider.DocumentsContract
 import android.view.View
+import android.webkit.MimeTypeMap
 import dev.coval.app.service.AndroidSynergyHub
 import dev.coval.app.service.RemoteVfsEntry
 
@@ -28,7 +30,14 @@ internal fun startCovalFileDragOut(
         AndroidSynergyHub.DOCUMENTS_AUTHORITY,
         "$peerId:${entry.posixPath}"
     )
-    val clip = ClipData.newUri(context.contentResolver, entry.name, docUri)
+    val ext = entry.name.substringAfterLast('.', "").lowercase()
+    val mime = (if (ext.isNotEmpty()) MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) else null)
+        ?: context.contentResolver.getType(docUri)
+        ?: "application/octet-stream"
+    val clip = ClipData(
+        ClipDescription(entry.name, arrayOf(mime, ClipDescription.MIMETYPE_TEXT_URILIST)),
+        ClipData.Item(docUri)
+    )
     val shadow = CompactFileDragShadow(entry.name)
     val flags = View.DRAG_FLAG_GLOBAL or View.DRAG_FLAG_GLOBAL_URI_READ
     return runCatching { view.startDragAndDrop(clip, shadow, null, flags) }.getOrDefault(false)

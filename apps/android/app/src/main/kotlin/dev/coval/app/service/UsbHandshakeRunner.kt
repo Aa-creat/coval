@@ -193,20 +193,38 @@ object UsbHandshakeRunner {
                 val hostName = remoteManifest.optString("deviceName", "电脑")
                 val platform = remoteManifest.optString("platform", "windows")
 
+                fun receiveExpectedType(expectedType: String): JSONObject {
+                    for (attempt in 0 until 12) {
+                        val raw = live.receiveControlJsonOrNull() ?: error("Peer closed before $expectedType")
+                        val env = JSONObject(raw)
+                        val t = env.optString("type")
+                        if (t == expectedType) return env
+                        if (t == "ping") {
+                            val pingId = env.optString("id").takeIf { it.isNotBlank() }
+                            live.sendControlJson(envelope("pong", JSONObject().put("origin", "android"), replyTo = pingId))
+                        }
+                    }
+                    error("Did not receive $expectedType")
+                }
+
                 var derivedSas: String? = null
                 if (!isAlreadyTrusted) {
                     val sasInit = SasPairingInitiator(identity.spkiFingerprint, live.peer.remoteSpkiFingerprint)
                     live.sendControlJson(envelope("sas_commit", JSONObject().put("commitHex", sasInit.commitHex)))
-                    val replyNonceRaw = live.receiveControlJsonOrNull() ?: error("Peer closed before sas_reply_nonce")
-                    val nonceRespHex = JSONObject(replyNonceRaw).getJSONObject("payload").getString("nonceResponderHex")
+                    val replyNonceEnv = receiveExpectedType("sas_reply_nonce")
+                    val nonceRespHex = replyNonceEnv.getJSONObject("payload").getString("nonceResponderHex")
                     val revealNonceHex = sasInit.onResponderNonce(nonceRespHex)
                     val sasCode = requireNotNull(sasInit.derivedSasCode)
 
                     live.sendControlJson(envelope("sas_reveal", JSONObject().put("nonceInitiatorHex", revealNonceHex)))
-                    val confirmRaw = live.receiveControlJsonOrNull() ?: error("Peer closed before pairing_confirm")
-                    val remoteSas = JSONObject(confirmRaw).getJSONObject("payload").optString("sasCode", "")
+                    val confirmEnv = receiveExpectedType("pairing_confirm")
+                    val remoteSas = confirmEnv.getJSONObject("payload").optString("sasCode", "")
                     require(remoteSas == sasCode) { "SAS mismatch" }
                     derivedSas = sasCode
+                    lastSummary = "等待确认「$hostName」"
+                    LivePeerRegistry.showSasPrompt(
+                        PendingSasPrompt(peerId, hostName, platform, host, port, sasCode)
+                    )
                 }
 
                 // Initial ping/pong to confirm live bidirectional channel

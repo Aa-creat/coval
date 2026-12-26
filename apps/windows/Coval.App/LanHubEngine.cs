@@ -25,7 +25,8 @@ internal sealed class LanHubEngine : IDisposable
 {
     public const int DefaultControlPort = 47820;
     public static readonly TimeSpan HeartbeatPingInterval = TimeSpan.FromSeconds(15);
-    public static readonly TimeSpan IdleReadTimeout = TimeSpan.FromSeconds(70);
+    public static readonly TimeSpan IdleReadTimeout = TimeSpan.FromSeconds(120);
+    private readonly Dictionary<string, long> _lastAutoDialMonoMs = new(StringComparer.Ordinal);
 
     private readonly DeviceIdentity _identity;
     private readonly TrustStore _trustStore;
@@ -210,8 +211,21 @@ internal sealed class LanHubEngine : IDisposable
             _discoveredPeers[peer.DeviceId] = new LiveDiscoveredPeer(
                 peer.DeviceId, peer.DeviceName, peer.Platform, ep.Address.ToString(), peer.ControlPort, MonotonicClock.NowMs());
         }
-        if (_trustStore.IsTrusted(peer.DeviceId)) RememberPeerEndpoint(peer.DeviceId, ep.Address.ToString(), peer.ControlPort);
+        if (_trustStore.IsTrusted(peer.DeviceId))
+        {
+            RememberPeerEndpoint(peer.DeviceId, ep.Address.ToString(), peer.ControlPort);
+            TryAutoDialTrustedPeer(peer.DeviceId, ep.Address.ToString(), peer.ControlPort);
+        }
         if (changed && _strangerDiscoveryActive) NearbyPeersChanged?.Invoke();
+    }
+
+    private void TryAutoDialTrustedPeer(string deviceId, string host, int port)
+    {
+        if (IsPeerConnected(deviceId)) return;
+        lock (_userDisconnectedPeers) { if (_userDisconnectedPeers.Contains(deviceId)) return; }
+        long now = MonotonicClock.NowMs();
+        lock (_lastAutoDialMonoMs) { if (_lastAutoDialMonoMs.TryGetValue(deviceId, out long prev) && now - prev < 15_000L) return; _lastAutoDialMonoMs[deviceId] = now; }
+        _ = DialPeerAsync(host, port > 0 ? port : DefaultControlPort);
     }
 
     private void StartTlsListenerLoop()
@@ -223,26 +237,14 @@ internal sealed class LanHubEngine : IDisposable
                 using var listener = new LanTlsListener(IPAddress.Any, DefaultControlPort);
                 listener.Start();
                 SetStatus($"已就绪 · 本机地址 {_localLanIp}");
-
                 while (!_cts.IsCancellationRequested)
                 {
-                    try
-                    {
-                        LanTlsSessionTransport transport = await listener.AcceptSessionAsync(
-                            _identity, _trustStore, TransportLinkKind.Lan, _cts.Token);
-                        _ = HandleIncomingPeerAsync(transport);
-                    }
+                    try { _ = HandleIncomingPeerAsync(await listener.AcceptSessionAsync(_identity, _trustStore, TransportLinkKind.Lan, _cts.Token)); }
                     catch (OperationCanceledException) { break; }
-                    catch
-                    {
-                        SetStatus($"已就绪 · 本机地址 {_localLanIp}");
-                    }
+                    catch { SetStatus($"已就绪 · 本机地址 {_localLanIp}"); }
                 }
             }
-            catch (Exception ex)
-            {
-                SetStatus($"连接服务未能启动：{ex.Message}");
-            }
+            catch (Exception ex) { SetStatus($"连接服务未能启动：{ex.Message}"); }
         });
     }
 
@@ -327,11 +329,7 @@ internal sealed class LanHubEngine : IDisposable
     {
         if (!_trustStore.IsTrusted(peerId)) return;
         bool changed;
-        lock (_activePeerLinks)
-        {
-            changed = !_activePeerLinks.TryGetValue(peerId, out var cur) || cur.Token != myToken;
-            _activePeerLinks[peerId] = (myToken, connCts, transport);
-        }
+        lock (_activePeerLinks) { changed = !_activePeerLinks.TryGetValue(peerId, out var cur) || cur.Token != myToken; _activePeerLinks[peerId] = (myToken, connCts, transport); }
         if (changed) SetStatus($"已连接「{peerName}」");
     }
 
@@ -395,7 +393,12 @@ internal sealed class LanHubEngine : IDisposable
         Func<Task> ensureHeartbeat, Func<Task> awaitHeartbeat)
     {
         CancellationToken connCt = connCts.Token;
-        _synergyHub.RegisterTransport(peerId, peerName, peerPlatform, transport);
+        bool synergyRegistered = false;
+        void EnsureTrustedSynergy()
+        {
+            if (!synergyRegistered && _trustStore.IsTrusted(peerId)) { synergyRegistered = true; _synergyHub.RegisterTransport(peerId, peerName, peerPlatform, transport); }
+        }
+        EnsureTrustedSynergy();
         try
         {
             if (startHeartbeatImmediately) ensureHeartbeat();
@@ -411,9 +414,10 @@ internal sealed class LanHubEngine : IDisposable
                     using JsonDocument pongDoc = JsonDocument.Parse("{\"origin\":\"windows\"}");
                     await transport.SendControlAsync(new ControlEnvelope(5, $"pong-{MonotonicClock.NowMs()}", env.Id, MonotonicClock.NowMs(), "pong", pongDoc.RootElement.Clone()), connCt);
                     EnsureTrustedOnlineState(peerId, peerName, myToken, connCts, transport);
+                    EnsureTrustedSynergy();
                     ensureHeartbeat();
                 }
-                else if (env.Type == "pong") { EnsureTrustedOnlineState(peerId, peerName, myToken, connCts, transport); }
+                else if (env.Type == "pong") { EnsureTrustedOnlineState(peerId, peerName, myToken, connCts, transport); EnsureTrustedSynergy(); }
                 else if (env.Type == "disconnect") { lock (_userDisconnectedPeers) { _userDisconnectedPeers.Add(peerId); } break; }
                 else if (_trustStore.IsTrusted(peerId)) { await _synergyHub.HandleIncomingControlAsync(peerId, peerName, transport, env, connCt); }
             }
@@ -425,25 +429,15 @@ internal sealed class LanHubEngine : IDisposable
     {
         if (peerId is null) return;
         bool removed = false;
-        lock (_activePeerLinks)
-        {
-            if (_activePeerLinks.TryGetValue(peerId, out var cur) && cur.Token == myToken)
-            { _activePeerLinks.Remove(peerId); removed = true; }
-        }
+        lock (_activePeerLinks) { if (_activePeerLinks.TryGetValue(peerId, out var cur) && cur.Token == myToken) { _activePeerLinks.Remove(peerId); removed = true; } }
         bool userDisc;
         lock (_userDisconnectedPeers) { userDisc = _userDisconnectedPeers.Contains(peerId); }
-        if (removed)
-        {
-            SetStatus($"「{peerName ?? "设备"}」已断开连接");
-            if (!userDisc && _trustStore.IsTrusted(peerId)) _ = _bleClient.SendWakePulseAsync(peerId);
-        }
+        if (removed) { SetStatus($"「{peerName ?? "设备"}」已断开连接"); if (!userDisc && _trustStore.IsTrusted(peerId)) _ = _bleClient.SendWakePulseAsync(peerId); }
     }
 
     public void Dispose()
     {
         NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
-        _bleClient.Dispose();
-        _cts.Cancel();
-        _cts.Dispose();
+        _bleClient.Dispose(); _cts.Cancel(); _cts.Dispose();
     }
 }

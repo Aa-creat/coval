@@ -16,7 +16,7 @@ namespace Coval.App;
 /// </summary>
 internal static class SynergyHubViewBuilder
 {
-    private enum WinSecondaryPage { None, Gallery, ScreenCast, Files }
+    private enum WinSecondaryPage { None, Gallery, ScreenCast }
 
     private static string? _selectedPeerId;
     private static WinSecondaryPage _activePage = WinSecondaryPage.None;
@@ -24,6 +24,12 @@ internal static class SynergyHubViewBuilder
     private static readonly string[] ImageExts = [".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".heic", ".heif"];
     private static readonly HashSet<string> IgnoredRecentExts = new(StringComparer.OrdinalIgnoreCase)
         { ".lnk", ".url", ".ini", ".tmp", ".db", ".exe", ".bat", ".cmd", ".ps1", ".vbs", ".msi", ".scr" };
+
+    public static string ComputeSignature(Phase2SynergyHub hub, IReadOnlyList<TrustedPeerRecord> trustedPeers, Func<string, bool> isOnline)
+    {
+        string peers = string.Join(",", trustedPeers.Where(p => isOnline(p.DeviceId)).Select(p => $"{p.DeviceId}:{hub.GetMountPoint(p.DeviceId)}:{Phase3MediaUiHelper.HasActiveViewer(p.DeviceId)}"));
+        return $"{_activePage}|{_selectedPeerId}|{_allPhotosLimit}|{peers}";
+    }
 
     public static ScrollViewer Build(
         Phase2SynergyHub hub,
@@ -43,16 +49,17 @@ internal static class SynergyHubViewBuilder
             return BuildAllPhotosPage(hub, activePeer, activeDrive);
         if (_activePage == WinSecondaryPage.ScreenCast)
             return BuildScreenCastPage(hub, activePeer);
-        if (_activePage == WinSecondaryPage.Files && activePeer is not null && activeDrive is not null)
-            return BuildFilesPage(hub, activePeer, activeDrive);
         _activePage = WinSecondaryPage.None;
 
         StackPanel root = AppLocalState.CreatePageContainer("协同功能");
         root.MaxWidth = 1040;
         root.HorizontalAlignment = HorizontalAlignment.Center;
 
+        // 1. 公共功能（所有设备）：剪贴板 + 屏幕共享（列出全部在线设备）+ 通知（全部设备）
         root.Children.Add(BuildClipboardStrip(clipItems));
+        root.Children.Add(BuildGlobalCastAndNotifRow(hub, onlinePeers, notifications));
 
+        // 2. 单设备功能（相册 / 文件 / 最近）
         if (onlinePeers.Count > 1)
         {
             var switchButtons = new List<UIElement>();
@@ -67,25 +74,19 @@ internal static class SynergyHubViewBuilder
             root.Children.Add(UiLayoutHelpers.CreateFlowGroup(switchButtons, maxPerRow: 4));
         }
 
-        // 3-column compact hub tiles
+        // Per-device 3-column compact hub tiles: 相册 / 文件 / 最近
         var tileGrid = new Grid { ColumnSpacing = 14, RowSpacing = 14 };
         for (int c = 0; c < 3; c++) tileGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         tileGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        tileGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        var snap = activePeer is not null ? hub.MediaHub.GetSnapshot(activePeer.DeviceId) : null;
-        string castDesc = activePeer is null ? "连接设备后可用" : snap is not null ? "正在实时协作中" : "发起或接收屏幕共享";
         string galleryDesc = activePeer is null ? "未连接设备" : activeDrive is null ? "正在挂载相册..." : $"浏览「{activePeer.DisplayName}」时间轴照片";
         string filesDesc = activePeer is null ? "未连接设备" : activeDrive is null ? "正在挂载虚拟盘..." : $"已挂载为 {activeDrive}\\";
-        string notifDesc = notifications.Count == 0 ? "暂无未读通知" : $"共 {notifications.Count} 条通知";
         string recentDesc = activePeer is null ? "未连接设备" : "快速打开或拖出最近文件";
 
         var tiles = new (string Glyph, string Title, string Desc, string Action, Action<FrameworkElement> OnClick)[]
         {
-            ("\uE7F4", "屏幕协作", castDesc, "进入", _ => { _activePage = WinSecondaryPage.ScreenCast; hub.TriggerUiRefresh(); }),
             ("\uEB9F", "相册", galleryDesc, "进入", _ => { if (activePeer is not null && activeDrive is not null) { _activePage = WinSecondaryPage.Gallery; hub.TriggerUiRefresh(); } }),
-            ("\uE8B7", "文件", filesDesc, "进入", _ => { if (activePeer is not null && activeDrive is not null) { _activePage = WinSecondaryPage.Files; hub.TriggerUiRefresh(); } }),
-            ("\uEA8F", "通知", notifDesc, "悬浮展开", el => { if (el.XamlRoot is not null) _ = SynergyOverlaysHelper.ShowNotificationsOverlayAsync(el.XamlRoot, hub, notifications); }),
+            ("\uE8B7", "文件", filesDesc, "悬浮展开", el => { if (el.XamlRoot is not null && activePeer is not null && activeDrive is not null) SynergyOverlaysHelper.ShowFilesOverlay(el.XamlRoot, activePeer.DisplayName, activeDrive); }),
             ("\uE81C", "最近", recentDesc, "悬浮展开", el =>
             {
                 if (el.XamlRoot is null || activePeer is null || activeDrive is null) return;
@@ -94,7 +95,7 @@ internal static class SynergyHubViewBuilder
                 _ = Task.Run(() =>
                 {
                     List<FileInfo> files = FindRecentFiles(drv, 24);
-                    dq.TryEnqueue(() => _ = SynergyOverlaysHelper.ShowRecentFilesOverlayAsync(xr, pname, files));
+                    dq.TryEnqueue(() => SynergyOverlaysHelper.ShowRecentFilesOverlay(xr, pname, files));
                 });
             })
         };
@@ -103,12 +104,61 @@ internal static class SynergyHubViewBuilder
         {
             var t = tiles[i];
             Button tileBtn = CreateCompactHubTile(t.Glyph, t.Title, t.Desc, t.Action, t.OnClick);
-            Grid.SetRow(tileBtn, i / 3);
-            Grid.SetColumn(tileBtn, i % 3);
+            Grid.SetRow(tileBtn, 0);
+            Grid.SetColumn(tileBtn, i);
             tileGrid.Children.Add(tileBtn);
         }
         root.Children.Add(tileGrid);
         return new ScrollViewer { Content = root };
+    }
+
+    private static Grid BuildGlobalCastAndNotifRow(
+        Phase2SynergyHub hub,
+        IReadOnlyList<TrustedPeerRecord> onlinePeers,
+        IReadOnlyList<RemoteNotificationItem> notifications)
+    {
+        var row = new Grid { ColumnSpacing = 14 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var castPanel = new StackPanel { Spacing = 10 };
+        var castHeader = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        castHeader.Children.Add(new FontIcon { Glyph = "\uE7F4", FontSize = 18 });
+        castHeader.Children.Add(new TextBlock { Text = "屏幕共享（所有设备）", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        castPanel.Children.Add(castHeader);
+        if (onlinePeers.Count == 0)
+        {
+            castPanel.Children.Add(new TextBlock { Text = "连接设备后，可在此一键查看任意在线设备的屏幕。", FontSize = 12, Opacity = 0.68 });
+        }
+        else
+        {
+            var btns = new List<UIElement>();
+            foreach (TrustedPeerRecord p in onlinePeers)
+            {
+                TrustedPeerRecord cap = p;
+                bool active = Phase3MediaUiHelper.HasActiveViewer(cap.DeviceId);
+                Button b = AppLocalState.CreatePrimaryButton(active ? $"打开「{cap.DisplayName}」窗口" : $"查看「{cap.DisplayName}」屏幕");
+                b.Click += async (_, _) =>
+                {
+                    if (Phase3MediaUiHelper.HasActiveViewer(cap.DeviceId)) Phase3MediaUiHelper.FocusViewer(cap.DeviceId);
+                    else await hub.SendMediaSignalAsync(cap.DeviceId, new Coval.Core.Protocol.RtcSignalPayload($"pull-{Environment.TickCount64:x}", "cast_request"));
+                };
+                btns.Add(b);
+            }
+            castPanel.Children.Add(UiLayoutHelpers.CreateFlowGroup(btns, maxPerRow: 3));
+        }
+        Border castCard = AppLocalState.WrapFluentCard(castPanel);
+        Grid.SetColumn(castCard, 0);
+        row.Children.Add(castCard);
+
+        string notifDesc = notifications.Count == 0 ? "暂无来自其他设备的通知" : $"共 {notifications.Count} 条通知（全部设备）";
+        Button notifTile = CreateCompactHubTile("\uEA8F", "通知", notifDesc, "悬浮展开", el =>
+        {
+            if (el.XamlRoot is not null) SynergyOverlaysHelper.ShowNotificationsOverlay(el.XamlRoot, hub, notifications);
+        });
+        Grid.SetColumn(notifTile, 1);
+        row.Children.Add(notifTile);
+        return row;
     }
 
     private static Button CreateCompactHubTile(string glyph, string title, string desc, string hint, Action<FrameworkElement> onClick)
@@ -150,7 +200,7 @@ internal static class SynergyHubViewBuilder
         header.Children.Add(titleRow);
 
         var expandBtn = new Button { Content = "展开全部", CornerRadius = new CornerRadius(8) };
-        expandBtn.Click += (_, _) => { if (expandBtn.XamlRoot is not null) _ = SynergyOverlaysHelper.ShowClipboardOverlayAsync(expandBtn.XamlRoot, items); };
+        expandBtn.Click += (_, _) => { if (expandBtn.XamlRoot is not null) SynergyOverlaysHelper.ShowClipboardOverlay(expandBtn.XamlRoot, items); };
         Grid.SetColumn(expandBtn, 1);
         header.Children.Add(expandBtn);
         panel.Children.Add(header);
@@ -201,107 +251,40 @@ internal static class SynergyHubViewBuilder
 
     private static ScrollViewer BuildScreenCastPage(Phase2SynergyHub hub, TrustedPeerRecord? activePeer)
     {
-        var split = new Grid
-        {
-            ColumnSpacing = 24,
-            MaxWidth = 1040,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Stretch,
-            Padding = new Thickness(24, 16, 24, 16),
-            MinHeight = 640
-        };
-        split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(340) });
-        split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        // Windows always opens incoming streams in a dedicated resizable WindowsScreenCastWindow;
+        // do NOT render a redundant in-app video preview box here.
+        StackPanel root = AppLocalState.CreatePageContainer("屏幕协作");
+        root.MaxWidth = 680;
+        root.HorizontalAlignment = HorizontalAlignment.Center;
 
-        // Left: control panel (back, start/stop, codec, resolution, bitrate slider)
-        var left = new StackPanel { Spacing = 14 };
+        var navRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
         var backBtn = new Button { Content = "← 返回协同功能", CornerRadius = new CornerRadius(8) };
         backBtn.Click += (_, _) => { _activePage = WinSecondaryPage.None; hub.TriggerUiRefresh(); };
-        left.Children.Add(backBtn);
-        left.Children.Add(Phase3MediaUiHelper.BuildMediaSection(hub, activePeer));
+        navRow.Children.Add(backBtn);
 
-        var tuningPanel = new StackPanel { Spacing = 10 };
-        tuningPanel.Children.Add(new TextBlock { Text = "画质与传输设置", FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        var codecCombo = new ComboBox
+        if (activePeer is not null && Phase3MediaUiHelper.HasActiveViewer(activePeer.DeviceId))
         {
-            Header = "优先编码格式",
-            HorizontalAlignment = HorizontalAlignment.Stretch
-        };
-        codecCombo.Items.Add("HEVC / H.265（推荐）");
-        codecCombo.Items.Add("AV1（硬件支持时）");
-        codecCombo.Items.Add("H.264（兼容）");
-        codecCombo.SelectedIndex = 0;
+            string pid = activePeer.DeviceId;
+            Button focusBtn = AppLocalState.CreatePrimaryButton("聚焦独立投屏窗口");
+            focusBtn.Click += (_, _) => Phase3MediaUiHelper.FocusViewer(pid);
+            navRow.Children.Add(focusBtn);
+        }
+        root.Children.Add(navRow);
 
-        var resCombo = new ComboBox
-        {
-            Header = "目标分辨率",
-            HorizontalAlignment = HorizontalAlignment.Stretch
-        };
-        resCombo.Items.Add("原生 1:1 像素");
-        resCombo.Items.Add("1080p");
-        resCombo.Items.Add("720p");
-        resCombo.SelectedIndex = 0;
-        var bitrateLabel = new TextBlock { Text = "目标码率：10.0 Mbps", FontSize = 13 };
-        var bitrateSlider = new Slider { Minimum = 1.5, Maximum = 16.0, StepFrequency = 0.5, Value = 10.0 };
-        resCombo.SelectionChanged += (_, _) =>
-        {
-            double rec = resCombo.SelectedIndex switch { 1 => 6.0, 2 => 3.0, _ => 10.0 };
-            bitrateSlider.Value = rec;
-        };
-        bitrateSlider.ValueChanged += async (_, e) =>
-        {
-            bitrateLabel.Text = $"目标码率：{e.NewValue:F1} Mbps";
-            if (activePeer is not null)
-            {
-                var sig = new Coval.Core.Protocol.RtcSignalPayload(
-                    $"win-{activePeer.DeviceId[..Math.Min(8, activePeer.DeviceId.Length)]}",
-                    "telemetry",
-                    BitrateBps: (int)(e.NewValue * 1_000_000));
-                await hub.SendMediaSignalAsync(activePeer.DeviceId, sig);
-            }
-        };
-        tuningPanel.Children.Add(codecCombo);
-        tuningPanel.Children.Add(resCombo);
-        tuningPanel.Children.Add(bitrateLabel);
-        tuningPanel.Children.Add(bitrateSlider);
-        left.Children.Add(AppLocalState.WrapFluentCard(tuningPanel));
+        root.Children.Add(Phase3MediaUiHelper.BuildMediaSection(hub, activePeer));
 
-        Grid.SetColumn(left, 0);
-        split.Children.Add(left);
-
-        // Right: realistic phone-sized frame (right-aligned, fits in single screen without vertical scrolling)
-        var phoneFrame = new Border
+        var infoPanel = new StackPanel { Spacing = 8 };
+        infoPanel.Children.Add(new TextBlock { Text = "独立窗口与画质说明", FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        infoPanel.Children.Add(new TextBlock
         {
-            Width = 340,
-            Height = 680,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center,
-            CornerRadius = new CornerRadius(28),
-            BorderThickness = new Thickness(2),
-            BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(90, 148, 163, 184)),
-            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 14, 17, 23)),
-            Child = new TextBlock
-            {
-                Text = activePeer is null
-                    ? "请先连接手机或平板"
-                    : $"等待「{activePeer.DisplayName}」画面…\n收到推流后将以真实手机比例显示",
-                TextAlignment = TextAlignment.Center,
-                TextWrapping = TextWrapping.Wrap,
-                Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(200, 255, 255, 255)),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(20)
-            }
-        };
-        Grid.SetColumn(phoneFrame, 1);
-        split.Children.Add(phoneFrame);
+            Text = "收到手机或平板投屏时，将自动按当前显示器可用空间新开独立窗口最大化显示，应用内不重复占位；点击投屏窗口左侧「>」按钮可展开浮窗实时调节码率（按实际画面像素动态计算推荐码率）。",
+            FontSize = 13,
+            Opacity = 0.78,
+            TextWrapping = TextWrapping.Wrap
+        });
+        root.Children.Add(AppLocalState.WrapFluentCard(infoPanel));
 
-        return new ScrollViewer
-        {
-            Content = split,
-            VerticalScrollMode = ScrollMode.Disabled,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled
-        };
+        return new ScrollViewer { Content = root };
     }
 
     private static ScrollViewer BuildFilesPage(Phase2SynergyHub hub, TrustedPeerRecord peer, string drive)
@@ -394,17 +377,20 @@ internal static class SynergyHubViewBuilder
     private static Border CreatePhotoTile(FileInfo f, double imgHeight)
     {
         string path = f.FullName;
-        var card = new StackPanel { Spacing = 4 };
+        string ext = f.Extension.TrimStart('.').ToUpperInvariant();
+        if (string.IsNullOrEmpty(ext)) ext = "IMG";
+        var card = new StackPanel { Spacing = 4, HorizontalAlignment = HorizontalAlignment.Center };
         var img = new Image { Height = imgHeight, Stretch = Stretch.Uniform };
         try { img.Source = new BitmapImage(new Uri(path)) { DecodePixelHeight = 320 }; } catch { }
         card.Children.Add(img);
-        card.Children.Add(new TextBlock { Text = $"{f.LastWriteTime:yy-MM-dd HH:mm}", FontSize = 11, Opacity = 0.68 });
+        card.Children.Add(new TextBlock { Text = $"{SynergyOverlaysHelper.FormatSize(f.Length)} · {ext}", FontSize = 11, Opacity = 0.78, HorizontalAlignment = HorizontalAlignment.Center });
+        card.Children.Add(new TextBlock { Text = $"{f.LastWriteTime:yyyy-MM-dd HH:mm:ss}", FontSize = 10, Opacity = 0.62, HorizontalAlignment = HorizontalAlignment.Center });
         var tile = new Border
         {
             Child = card,
-            Padding = new Thickness(6),
-            CornerRadius = new CornerRadius(10),
-            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Padding = new Thickness(8),
+            CornerRadius = new CornerRadius(12),
+            HorizontalAlignment = HorizontalAlignment.Left,
             Background = new SolidColorBrush(Windows.UI.Color.FromArgb(24, 128, 128, 128)),
             BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(36, 128, 128, 128)),
             BorderThickness = new Thickness(1)

@@ -25,7 +25,13 @@ object AndroidMediaSessionHub {
     private val sessions = ConcurrentHashMap<String, PeerMediaRuntime>()
     private val _activeSession = MutableStateFlow<ActiveMediaSessionState?>(null)
     val activeSession: StateFlow<ActiveMediaSessionState?> = _activeSession.asStateFlow()
+    private val _pendingCastRequestPeerId = MutableStateFlow<String?>(null)
+    val pendingCastRequestPeerId: StateFlow<String?> = _pendingCastRequestPeerId.asStateFlow()
     val wanBackoff = WanBackoffScheduler()
+
+    fun consumePendingCastRequest() {
+        _pendingCastRequestPeerId.value = null
+    }
 
     @Volatile private var activeCastEngine: AndroidScreenCastEngine? = null
     @Volatile private var activeAudioEngine: AndroidAudioCaptureEngine? = null
@@ -127,6 +133,9 @@ object AndroidMediaSessionHub {
         val rt = sessions.getOrPut(peerId) { PeerMediaRuntime() }
 
         when (kind) {
+            "cast_request" -> {
+                _pendingCastRequestPeerId.value = peerId
+            }
             "offer" -> {
                 val sdp = payload.optString("sdp")
                 if (sdp.isNotBlank()) {
@@ -170,6 +179,19 @@ object AndroidMediaSessionHub {
                 }
             }
             "telemetry" -> {
+                val winId = payload.optString("windowId", "")
+                if (winId.startsWith("res:") && peerId == activeCastPeerId) {
+                    val edge = winId.removePrefix("res:").toIntOrNull() ?: 0
+                    activeCastEngine?.setMaxLongEdge(edge)
+                }
+                val requestedBps = payload.optInt("bitrateBps", 0)
+                if (requestedBps > 0 && peerId == activeCastPeerId) {
+                    val clamped = requestedBps.coerceIn(MediaAbrController.MIN_BITRATE_BPS, 50_000_000)
+                    activeCastEngine?.applyBitrate(clamped)
+                    updateState(peerId, sessionId, clamped, 0.0)
+                    return
+                }
+                if (winId.startsWith("res:")) return
                 val srtt = payload.optDouble("srttMs", 0.0)
                 val minRtt = if (rt.clockSync.minRttUs.isFinite()) rt.clockSync.minRttUs / 1000.0 else 0.0
                 wanBackoff.updateRtt(srtt, minRtt)

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.ApplicationModel.DataTransfer;
@@ -12,17 +13,102 @@ namespace Coval.App;
 
 internal static class SynergyOverlaysHelper
 {
-    /// <summary>
-    /// Enables native Windows drag-and-drop from Coval gallery photos or recent files
-    /// directly onto Desktop, Explorer, browsers, or chat apps.
-    /// </summary>
+    private static Popup? _activePopup;
+    public static bool IsOverlayOpen => _activePopup?.IsOpen == true;
+
+    public static void CloseActiveOverlay()
+    {
+        if (_activePopup is not null)
+        {
+            _activePopup.IsOpen = false;
+            _activePopup = null;
+        }
+    }
+
+    public static void ShowLightDismissOverlay(XamlRoot xamlRoot, string title, UIElement body, double preferredMaxWidth = 960, FrameworkElement? headerAction = null)
+    {
+        CloseActiveOverlay();
+        double rootW = Math.Max(640, xamlRoot.Size.Width);
+        double rootH = Math.Max(480, xamlRoot.Size.Height);
+        double cardW = Math.Min(preferredMaxWidth, rootW * 0.90);
+        double cardMaxH = rootH * 0.84;
+
+        var overlayRoot = new Grid { Width = rootW, Height = rootH };
+        var scrim = new Grid { Background = new SolidColorBrush(Windows.UI.Color.FromArgb(115, 0, 0, 0)) };
+        scrim.Tapped += (_, _) => CloseActiveOverlay();
+        overlayRoot.Children.Add(scrim);
+
+        var header = new Grid { ColumnSpacing = 8 };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        if (headerAction is not null) header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var titleTb = new TextBlock { Text = title, FontSize = 18, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(titleTb, 0);
+        header.Children.Add(titleTb);
+        int closeCol = 1;
+        if (headerAction is not null)
+        {
+            Grid.SetColumn(headerAction, 1);
+            header.Children.Add(headerAction);
+            closeCol = 2;
+        }
+        var closeBtn = new Button { Content = new FontIcon { Glyph = "\uE711", FontSize = 13 }, Padding = new Thickness(8, 6, 8, 6), CornerRadius = new CornerRadius(8) };
+        closeBtn.Click += (_, _) => CloseActiveOverlay();
+        Grid.SetColumn(closeBtn, closeCol);
+        header.Children.Add(closeBtn);
+
+        var container = new Grid { RowSpacing = 12 };
+        container.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        container.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        Grid.SetRow(header, 0);
+        container.Children.Add(header);
+
+        var scroller = new ScrollViewer { Content = body, MaxHeight = Math.Max(260, cardMaxH - 92) };
+        Grid.SetRow(scroller, 1);
+        container.Children.Add(scroller);
+
+        bool isLight = (xamlRoot.Content as FrameworkElement)?.ActualTheme == ElementTheme.Light;
+        var cardBg = isLight
+            ? new SolidColorBrush(Windows.UI.Color.FromArgb(250, 247, 248, 250))
+            : new SolidColorBrush(Windows.UI.Color.FromArgb(248, 32, 36, 44));
+        var cardBorder = isLight
+            ? new SolidColorBrush(Windows.UI.Color.FromArgb(46, 15, 23, 42))
+            : new SolidColorBrush(Windows.UI.Color.FromArgb(72, 148, 163, 184));
+
+        var card = new Border
+        {
+            Width = cardW,
+            MaxHeight = cardMaxH,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Padding = new Thickness(20),
+            CornerRadius = new CornerRadius(18),
+            Background = cardBg,
+            BorderBrush = cardBorder,
+            BorderThickness = new Thickness(1),
+            Child = container
+        };
+        card.Tapped += (_, e) => e.Handled = true;
+        overlayRoot.Children.Add(card);
+
+        var popup = new Popup
+        {
+            XamlRoot = xamlRoot,
+            IsLightDismissEnabled = true,
+            Child = overlayRoot
+        };
+        popup.Closed += (_, _) => { if (ReferenceEquals(_activePopup, popup)) _activePopup = null; };
+        _activePopup = popup;
+        popup.IsOpen = true;
+    }
+
     public static void AttachFileDragOut(UIElement element, string filePath)
     {
         element.CanDrag = true;
         element.DragStarting += async (_, args) =>
         {
-            DataPackageOperation requested = DataPackageOperation.Copy;
-            args.Data.RequestedOperation = requested;
+            args.Data.RequestedOperation = DataPackageOperation.Copy;
             var deferral = args.GetDeferral();
             try
             {
@@ -32,20 +118,17 @@ internal static class SynergyOverlaysHelper
                     args.Data.SetStorageItems([sf]);
                 }
             }
-            catch
-            {
-            }
-            finally
-            {
-                deferral.Complete();
-            }
+            catch { }
+            finally { deferral.Complete(); }
         };
     }
 
-    public static async Task ShowClipboardOverlayAsync(XamlRoot xamlRoot, IReadOnlyList<DeviceClipboardState> items)
+    public static void ShowClipboardOverlay(XamlRoot xamlRoot, IReadOnlyList<DeviceClipboardState> items)
     {
+        double availW = Math.Min(960, Math.Max(600, xamlRoot.Size.Width * 0.86));
+        int cols = Math.Max(2, (int)(availW / 240));
         var weighted = new List<(UIElement Element, int Weight)>();
-        foreach (DeviceClipboardState item in items.Take(30))
+        foreach (DeviceClipboardState item in items.Take(36))
         {
             if (item.ImageBytes is not { Length: > 0 } && string.IsNullOrWhiteSpace(item.Preview)) continue;
             var content = new StackPanel { Spacing = 6 };
@@ -57,167 +140,172 @@ internal static class SynergyOverlaysHelper
             }
             else
             {
-                content.Children.Add(new TextBlock
-                {
-                    Text = item.Preview,
-                    FontSize = 13,
-                    TextWrapping = TextWrapping.Wrap,
-                    MaxLines = 6,
-                    TextTrimming = TextTrimming.CharacterEllipsis
-                });
+                content.Children.Add(new TextBlock { Text = item.Preview, FontSize = 13, TextWrapping = TextWrapping.Wrap, MaxLines = 6, TextTrimming = TextTrimming.CharacterEllipsis });
             }
             content.Children.Add(new TextBlock { Text = $"{item.DeviceName} · {item.TimeText}", FontSize = 11, Opacity = 0.66 });
-
-            var btn = new Button
-            {
-                Content = content,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Padding = new Thickness(12, 10, 12, 10),
-                CornerRadius = new CornerRadius(12)
-            };
-            DeviceClipboardState captured = item;
-            btn.Click += (_, _) => CopyItemToClipboard(captured);
-            int w = item.ImageBytes is { Length: > 0 } ? 180 : (64 + Math.Min(120, item.Preview.Length));
-            weighted.Add((btn, w));
+            var btn = new Button { Content = content, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(12, 10, 12, 10), CornerRadius = new CornerRadius(12) };
+            DeviceClipboardState cap = item;
+            btn.Click += (_, _) => CopyItemToClipboard(cap);
+            weighted.Add((btn, item.ImageBytes is { Length: > 0 } ? 180 : 64 + Math.Min(120, item.Preview.Length)));
         }
-
         UIElement body = weighted.Count == 0
             ? new TextBlock { Text = "暂无剪贴板记录。", Opacity = 0.68 }
-            : ClipboardBlobHelper.BuildMasonryGrid(weighted, columns: 3);
-
-        var dialog = new ContentDialog
-        {
-            Title = $"剪贴板（{items.Count} 条）",
-            Content = new ScrollViewer { Content = body, MaxHeight = 560, MinWidth = 760 },
-            CloseButtonText = "关闭",
-            XamlRoot = xamlRoot
-        };
-        await dialog.ShowAsync();
+            : ClipboardBlobHelper.BuildMasonryGrid(weighted, columns: cols);
+        ShowLightDismissOverlay(xamlRoot, $"剪贴板（{items.Count} 条）", body, preferredMaxWidth: 1020);
     }
 
-    /// <summary>
-    /// Floating secondary notification overlay: strictly 1 column, full untruncated content,
-    /// styled after native Windows 11 notification cards.
-    /// </summary>
-    public static async Task ShowNotificationsOverlayAsync(
-        XamlRoot xamlRoot,
-        Phase2SynergyHub hub,
-        IReadOnlyList<RemoteNotificationItem> items)
+    public static void ShowNotificationsOverlay(XamlRoot xamlRoot, Phase2SynergyHub hub, IReadOnlyList<RemoteNotificationItem> items)
     {
-        var list = new StackPanel { Spacing = 10, MinWidth = 460, MaxWidth = 540 };
+        double availW = Math.Min(1020, Math.Max(520, xamlRoot.Size.Width * 0.86));
+        int cols = Math.Max(1, (int)(availW / 320));
+        UIElement body;
         if (items.Count == 0)
         {
-            list.Children.Add(new TextBlock { Text = "暂无来自其他设备的通知。", Opacity = 0.68 });
+            body = new TextBlock { Text = "暂无来自其他设备的通知。", Opacity = 0.68 };
         }
         else
         {
-            foreach (RemoteNotificationItem n in items.Take(20))
+            var grid = new Grid { ColumnSpacing = 12, RowSpacing = 12 };
+            for (int c = 0; c < cols; c++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            List<RemoteNotificationItem> list = items.Take(30).ToList();
+            for (int i = 0; i < list.Count; i++)
             {
-                var card = new StackPanel { Spacing = 6 };
-                var top = new Grid { ColumnSpacing = 8 };
-                top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-                var meta = new StackPanel { Spacing = 1 };
-                meta.Children.Add(new TextBlock { Text = $"{n.AppName} · {n.PeerName}", FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Opacity = 0.8 });
-                string time = DateTimeOffset.FromUnixTimeMilliseconds(n.PostTimeMs).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
-                meta.Children.Add(new TextBlock { Text = time, FontSize = 11, Opacity = 0.56 });
-                Grid.SetColumn(meta, 0);
-                top.Children.Add(meta);
-
-                var dismissBtn = new Button { Content = "清除", FontSize = 11, Padding = new Thickness(8, 3, 8, 3), CornerRadius = new CornerRadius(6) };
-                RemoteNotificationItem cap = n;
-                dismissBtn.Click += (_, _) => _ = hub.SendNotificationActionAsync(cap.PeerId, cap.Key, "dismiss");
-                Grid.SetColumn(dismissBtn, 1);
-                top.Children.Add(dismissBtn);
-                card.Children.Add(top);
-
-                if (!string.IsNullOrWhiteSpace(n.Title))
-                    card.Children.Add(new TextBlock { Text = n.Title, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
-                if (!string.IsNullOrWhiteSpace(n.Text))
-                    card.Children.Add(new TextBlock { Text = n.Text, FontSize = 13, Opacity = 0.9, TextWrapping = TextWrapping.Wrap });
-
-                if (n.CanReply)
-                {
-                    var replyGrid = new Grid { ColumnSpacing = 6, Margin = new Thickness(0, 4, 0, 0) };
-                    replyGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                    replyGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                    var box = new TextBox { PlaceholderText = "输入回复内容..." };
-                    Button sendBtn = AppLocalState.CreatePrimaryButton("回复");
-                    sendBtn.Padding = new Thickness(10, 5, 10, 5);
-                    sendBtn.Click += (_, _) =>
-                    {
-                        string txt = box.Text.Trim();
-                        if (txt.Length > 0) { box.Text = ""; _ = hub.SendNotificationActionAsync(cap.PeerId, cap.Key, "reply", txt); }
-                    };
-                    Grid.SetColumn(box, 0); Grid.SetColumn(sendBtn, 1);
-                    replyGrid.Children.Add(box); replyGrid.Children.Add(sendBtn);
-                    card.Children.Add(replyGrid);
-                }
-
-                list.Children.Add(new Border
-                {
-                    Padding = new Thickness(14, 12, 14, 12),
-                    CornerRadius = new CornerRadius(12),
-                    Background = new SolidColorBrush(Windows.UI.Color.FromArgb(24, 128, 128, 128)),
-                    BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(40, 128, 128, 128)),
-                    BorderThickness = new Thickness(1),
-                    Child = card
-                });
+                if (i % cols == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                Border card = BuildNotificationCard(hub, list[i]);
+                Grid.SetRow(card, i / cols);
+                Grid.SetColumn(card, i % cols);
+                grid.Children.Add(card);
             }
+            body = grid;
         }
-
-        var dialog = new ContentDialog
-        {
-            Title = $"通知（{items.Count} 条）",
-            Content = new ScrollViewer { Content = list, MaxHeight = 560 },
-            CloseButtonText = "关闭",
-            XamlRoot = xamlRoot
-        };
-        await dialog.ShowAsync();
+        ShowLightDismissOverlay(xamlRoot, $"通知（{items.Count} 条）", body, preferredMaxWidth: 1060);
     }
 
-    public static async Task ShowRecentFilesOverlayAsync(XamlRoot xamlRoot, string peerName, List<FileInfo> files)
+    private static Border BuildNotificationCard(Phase2SynergyHub hub, RemoteNotificationItem n)
     {
-        var list = new StackPanel { Spacing = 8, MinWidth = 480, MaxWidth = 580 };
-        list.Children.Add(new TextBlock { Text = "点击直接打开，按住可拖动文件到桌面或其他应用", FontSize = 12, Opacity = 0.68 });
+        var card = new StackPanel { Spacing = 6 };
+        var top = new Grid { ColumnSpacing = 8 };
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var meta = new StackPanel { Spacing = 1 };
+        meta.Children.Add(new TextBlock { Text = $"{n.AppName} · {n.PeerName}", FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Opacity = 0.85 });
+        string time = DateTimeOffset.FromUnixTimeMilliseconds(n.PostTimeMs).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+        meta.Children.Add(new TextBlock { Text = time, FontSize = 11, Opacity = 0.56 });
+        Grid.SetColumn(meta, 0);
+        top.Children.Add(meta);
+
+        var dismissBtn = new Button { Content = "清除", FontSize = 11, Padding = new Thickness(8, 3, 8, 3), CornerRadius = new CornerRadius(6) };
+        RemoteNotificationItem cap = n;
+        dismissBtn.Click += (_, _) => _ = hub.SendNotificationActionAsync(cap.PeerId, cap.Key, "dismiss");
+        Grid.SetColumn(dismissBtn, 1);
+        top.Children.Add(dismissBtn);
+        card.Children.Add(top);
+
+        if (!string.IsNullOrWhiteSpace(n.Title))
+            card.Children.Add(new TextBlock { Text = n.Title, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+        if (!string.IsNullOrWhiteSpace(n.Text))
+            card.Children.Add(new TextBlock { Text = n.Text, FontSize = 13, Opacity = 0.92, TextWrapping = TextWrapping.Wrap });
+
+        if (n.CanReply)
+        {
+            var replyGrid = new Grid { ColumnSpacing = 6, Margin = new Thickness(0, 4, 0, 0) };
+            replyGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            replyGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var box = new TextBox { PlaceholderText = "输入回复内容..." };
+            Button sendBtn = AppLocalState.CreatePrimaryButton("回复");
+            sendBtn.Padding = new Thickness(10, 5, 10, 5);
+            sendBtn.Click += (_, _) => { string txt = box.Text.Trim(); if (txt.Length > 0) { box.Text = ""; _ = hub.SendNotificationActionAsync(cap.PeerId, cap.Key, "reply", txt); } };
+            Grid.SetColumn(box, 0); Grid.SetColumn(sendBtn, 1);
+            replyGrid.Children.Add(box); replyGrid.Children.Add(sendBtn);
+            card.Children.Add(replyGrid);
+        }
+
+        return new Border
+        {
+            MinHeight = 136,
+            Padding = new Thickness(14, 12, 14, 12),
+            CornerRadius = new CornerRadius(14),
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(28, 128, 128, 128)),
+            BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(46, 128, 128, 128)),
+            BorderThickness = new Thickness(1),
+            Child = card
+        };
+    }
+
+    public static void ShowRecentFilesOverlay(XamlRoot xamlRoot, string peerName, List<FileInfo> files)
+    {
+        double availW = Math.Min(960, Math.Max(520, xamlRoot.Size.Width * 0.86));
+        int cols = Math.Max(2, (int)(availW / 180));
+        var outer = new StackPanel { Spacing = 10 };
+        outer.Children.Add(new TextBlock { Text = "点击直接打开，按住可拖动文件到桌面或其他应用", FontSize = 12, Opacity = 0.68 });
         if (files.Count == 0)
         {
-            list.Children.Add(new TextBlock { Text = "暂无最近文件。", Opacity = 0.68 });
+            outer.Children.Add(new TextBlock { Text = "暂无最近文件。", Opacity = 0.68 });
         }
         else
         {
-            foreach (FileInfo f in files)
+            var grid = new Grid { ColumnSpacing = 10, RowSpacing = 10 };
+            for (int c = 0; c < cols; c++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            for (int i = 0; i < files.Count; i++)
             {
-                var row = new StackPanel { Spacing = 2 };
-                row.Children.Add(new TextBlock { Text = f.Name, FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, MaxLines = 2 });
-                row.Children.Add(new TextBlock { Text = $"{f.LastWriteTime:yyyy-MM-dd HH:mm} · {FormatSize(f.Length)}", FontSize = 11, Opacity = 0.65 });
+                if (i % cols == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                FileInfo f = files[i];
+                string path = f.FullName;
+                string ext = f.Extension.TrimStart('.').ToUpperInvariant();
+                if (string.IsNullOrEmpty(ext)) ext = "FILE";
+                var col = new StackPanel { Spacing = 6 };
+                col.Children.Add(new FontIcon { Glyph = "\uE8A5", FontSize = 22, HorizontalAlignment = HorizontalAlignment.Left });
+                col.Children.Add(new TextBlock { Text = f.Name, FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis });
+                col.Children.Add(new TextBlock { Text = $"{FormatSize(f.Length)} · {ext}", FontSize = 11, Opacity = 0.72 });
+                col.Children.Add(new TextBlock { Text = $"{f.LastWriteTime:yyyy-MM-dd HH:mm:ss}", FontSize = 10, Opacity = 0.58 });
                 var card = new Border
                 {
-                    Child = row,
-                    HorizontalAlignment = HorizontalAlignment.Stretch,
-                    Padding = new Thickness(12, 9, 12, 9),
-                    CornerRadius = new CornerRadius(10),
-                    Background = new SolidColorBrush(Windows.UI.Color.FromArgb(24, 128, 128, 128)),
-                    BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(36, 128, 128, 128)),
+                    Child = col,
+                    MinHeight = 132,
+                    Padding = new Thickness(12, 10, 12, 10),
+                    CornerRadius = new CornerRadius(12),
+                    Background = new SolidColorBrush(Windows.UI.Color.FromArgb(26, 128, 128, 128)),
+                    BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(40, 128, 128, 128)),
                     BorderThickness = new Thickness(1)
                 };
-                string path = f.FullName;
                 card.Tapped += (_, _) => { try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { } };
                 AttachFileDragOut(card, path);
-                list.Children.Add(card);
+                Grid.SetRow(card, i / cols);
+                Grid.SetColumn(card, i % cols);
+                grid.Children.Add(card);
+            }
+            outer.Children.Add(grid);
+        }
+        ShowLightDismissOverlay(xamlRoot, $"最近文件 · {peerName}", outer, preferredMaxWidth: 980);
+    }
+
+    public static void ShowFilesOverlay(XamlRoot xamlRoot, string peerName, string drive)
+    {
+        double availW = Math.Min(960, Math.Max(520, xamlRoot.Size.Width * 0.86));
+        int cols = Math.Max(2, (int)(availW / 184));
+        var grid = new Grid { ColumnSpacing = 10, RowSpacing = 10 };
+        for (int c = 0; c < cols; c++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        try
+        {
+            List<DirectoryInfo> dirs = new DirectoryInfo($"{drive}\\").EnumerateDirectories()
+                .Where(d => !d.Name.StartsWith('.') && !d.Name.StartsWith('$')).Take(48).ToList();
+            for (int i = 0; i < dirs.Count; i++)
+            {
+                if (i % cols == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                string path = dirs[i].FullName;
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                row.Children.Add(new FontIcon { Glyph = "\uE8B7", FontSize = 18 });
+                row.Children.Add(new TextBlock { Text = dirs[i].Name, FontSize = 13, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+                var btn = new Button { Content = row, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left, Padding = new Thickness(12, 10, 12, 10), CornerRadius = new CornerRadius(10) };
+                btn.Click += (_, _) => { try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { } };
+                Grid.SetRow(btn, i / cols); Grid.SetColumn(btn, i % cols); grid.Children.Add(btn);
             }
         }
-
-        var dialog = new ContentDialog
-        {
-            Title = $"最近文件 · {peerName}",
-            Content = new ScrollViewer { Content = list, MaxHeight = 540 },
-            CloseButtonText = "关闭",
-            XamlRoot = xamlRoot
-        };
-        await dialog.ShowAsync();
+        catch { }
+        Button openExplorerBtn = AppLocalState.CreatePrimaryButton($"资源管理器打开 {drive}\\");
+        openExplorerBtn.Click += (_, _) => { try { Process.Start(new ProcessStartInfo($"{drive}\\") { UseShellExecute = true }); } catch { } };
+        ShowLightDismissOverlay(xamlRoot, $"文件 · {peerName}", grid, preferredMaxWidth: 980, headerAction: openExplorerBtn);
     }
 
     public static async Task LoadImageAsync(Image target, byte[] bytes)
@@ -255,7 +343,7 @@ internal static class SynergyOverlaysHelper
         catch { }
     }
 
-    private static string FormatSize(long bytes) => bytes switch
+    public static string FormatSize(long bytes) => bytes switch
     {
         < 1024 => $"{bytes} B",
         < 1024 * 1024 => $"{bytes / 1024.0:F1} KB",

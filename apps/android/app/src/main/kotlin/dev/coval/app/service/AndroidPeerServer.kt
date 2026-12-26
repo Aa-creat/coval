@@ -128,7 +128,7 @@ class AndroidPeerServer(
                     }
                     "CVMD" -> {
                         conn.setReadTimeout(0)
-                        dev.coval.app.media.CvmdMediaTransport.handleIncomingStream(peerId, conn.rawInputStream)
+                        dev.coval.app.media.CvmdMediaTransport.handleIncomingStream(context, peerId, conn.rawInputStream)
                         return@use
                     }
                 }
@@ -199,10 +199,17 @@ class AndroidPeerServer(
 
                 val synergySender: (String) -> Unit = { json -> conn.sendControlJson(json) }
                 AndroidSynergyHub.init(context)
-                AndroidSynergyHub.registerSender(peerId, synergySender)
                 val salt = if (bootId <= remoteBootId) "$bootId:$remoteBootId" else "$remoteBootId:$bootId"
                 val cvdtCreds = CvdtProtocol.deriveSessionCredentials(localSpkiFp, live.peer.remoteSpkiFingerprint, salt)
-                CvdtDataClientPool.registerEndpoint(peerId, remoteHost, 47820, cvdtCreds)
+                var synergyRegistered = false
+                fun ensureTrustedSynergyRegistered() {
+                    if (!synergyRegistered && AndroidTrustStore.loadAll(context).any { it.deviceId == peerId }) {
+                        synergyRegistered = true
+                        AndroidSynergyHub.registerSender(peerId, synergySender)
+                        CvdtDataClientPool.registerEndpoint(peerId, remoteHost, 47820, cvdtCreds)
+                    }
+                }
+                if (isTrusted) ensureTrustedSynergyRegistered()
                 try {
                 while (running.get()) {
                     val raw = conn.receiveControlJsonOrNull() ?: break
@@ -219,9 +226,16 @@ class AndroidPeerServer(
                                     replyTo = env.optString("id")
                                 )
                             )
-                            val revealRaw = conn.receiveControlJsonOrNull() ?: break
-                            val revealEnv = JSONObject(revealRaw)
-                            if (revealEnv.optString("type") != "sas_reveal") break
+                            var revealEnv: JSONObject? = null
+                            for (attempt in 0 until 8) {
+                                val nextRaw = conn.receiveControlJsonOrNull() ?: break
+                                val nextEnv = JSONObject(nextRaw)
+                                if (nextEnv.optString("type") == "sas_reveal") {
+                                    revealEnv = nextEnv
+                                    break
+                                }
+                            }
+                            if (revealEnv == null) break
                             val nonceInitHex = revealEnv.getJSONObject("payload").getString("nonceInitiatorHex")
                             val sasCode = responder.verifyRevealAndDerive(nonceInitHex).getOrThrow()
                             conn.sendControlJson(
@@ -252,6 +266,7 @@ class AndroidPeerServer(
                             }
                             if (AndroidTrustStore.loadAll(context).any { it.deviceId == peerId }) {
                                 activeInboundClients[peerId] = conn
+                                ensureTrustedSynergyRegistered()
                                 LivePeerRegistry.markConnected(peerId, "已连接「$peerName」")
                             }
                         }

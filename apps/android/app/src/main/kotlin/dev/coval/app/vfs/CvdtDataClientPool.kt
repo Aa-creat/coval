@@ -67,6 +67,9 @@ object CvdtDataClientPool {
 
     fun hasEndpoint(peerId: String): Boolean = endpoints.containsKey(peerId)
 
+    fun getEndpoint(peerId: String): Pair<String, Int>? =
+        endpoints[peerId]?.let { it.host to it.port }
+
     fun readBlocking(
         peerId: String,
         posixPath: String,
