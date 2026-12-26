@@ -28,7 +28,8 @@ desktop.ini
 
 # Logs & diagnostics
 *.log
-diagnostics/
+/diagnostics/
+!apps/windows/Coval.Core/Diagnostics/
 
 # .NET / WinUI / C++ (Windows)
 bin/
