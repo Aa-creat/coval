@@ -50,24 +50,38 @@ fun AndroidVideoDecoderView(
     var hasFrame by remember { mutableStateOf(false) }
 
     val decoderState = remember(peerId) { TextureMultiCodecDecoder() }
+    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
 
     DisposableEffect(peerId) {
+        var lastMetaLabel = ""
+        var lastMetaW = 0
+        var lastMetaH = 0
+        var postedHasFrame = false
         val listener: (CvmdVideoFrame) -> Unit = { frame ->
             if (frame.peerId == peerId && frame.payload.isNotEmpty()) {
                 if (frame.width > 0 && frame.height > 0) {
-                    val nextRatio = frame.width.toFloat() / frame.height.toFloat()
-                    if (kotlin.math.abs(nextRatio - aspectRatio) > 0.02f) {
-                        aspectRatio = nextRatio.coerceIn(0.38f, 2.6f)
-                    }
                     val mime = AndroidScreenCastEngine.mimeForCodecFlag(frame.flags)
                     val label = when (mime) {
                         MediaFormat.MIMETYPE_VIDEO_HEVC -> "HEVC"
                         MediaFormat.MIMETYPE_VIDEO_AV1 -> "AV1"
                         else -> "H.264"
                     }
-                    onStreamMeta(label, frame.width, frame.height)
+                    if (label != lastMetaLabel || frame.width != lastMetaW || frame.height != lastMetaH || !postedHasFrame) {
+                        lastMetaLabel = label
+                        lastMetaW = frame.width
+                        lastMetaH = frame.height
+                        postedHasFrame = true
+                        val nextRatio = (frame.width.toFloat() / frame.height.toFloat()).coerceIn(0.38f, 2.6f)
+                        mainHandler.post {
+                            if (kotlin.math.abs(nextRatio - aspectRatio) > 0.02f) aspectRatio = nextRatio
+                            if (!hasFrame) hasFrame = true
+                            onStreamMeta(label, frame.width, frame.height)
+                        }
+                    }
+                } else if (!postedHasFrame) {
+                    postedHasFrame = true
+                    mainHandler.post { if (!hasFrame) hasFrame = true }
                 }
-                if (!hasFrame) hasFrame = true
                 decoderState.submitFrame(frame)
             }
         }
