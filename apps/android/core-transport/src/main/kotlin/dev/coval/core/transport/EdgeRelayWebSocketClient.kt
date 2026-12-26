@@ -33,7 +33,8 @@ class EdgeRelayWebSocketClient(
     private val bearerToken: String?,
     private val clientPfxFile: File?,
     private val onPlaintextMessage: (String) -> Unit,
-    private val onClosed: () -> Unit
+    private val onClosed: () -> Unit,
+    private val onError: (String) -> Unit = {}
 ) {
     companion object {
         private val secureRandom = SecureRandom()
@@ -100,13 +101,15 @@ class EdgeRelayWebSocketClient(
             }
 
             // Bound read timeout so half-open sockets after Wi-Fi/5G switches break cleanly
-            // instead of wedging forever; peers exchange encrypted pings every ~18-24s.
+            // instead of wedging forever; WS Ping/Pong keeps idle single-peer rooms alive.
             sock.soTimeout = 60_000
+            var fragBuf: ByteArrayOutputStream? = null
             while (!closed.get()) {
                 val b0 = input.read()
                 if (b0 < 0) break
                 val b1 = input.read()
                 if (b1 < 0) break
+                val fin = (b0 and 0x80) != 0
                 val opcode = b0 and 0x0F
                 val masked = (b1 and 0x80) != 0
                 var len = (b1 and 0x7F).toLong()
@@ -123,15 +126,35 @@ class EdgeRelayWebSocketClient(
                     for (i in payload.indices) payload[i] = (payload[i].toInt() xor maskKey[i and 3].toInt()).toByte()
                 }
                 when (opcode) {
-                    0x02 -> { // Binary E2EE frame
-                        val plain = runCatching { decryptFrame(payload) }.getOrNull()
-                        if (plain != null) onPlaintextMessage(plain)
+                    0x02 -> { // Binary E2EE frame (may be fragmented)
+                        if (fin) {
+                            fragBuf = null
+                            val plain = runCatching { decryptFrame(payload) }.getOrNull()
+                            if (plain != null) onPlaintextMessage(plain)
+                        } else {
+                            fragBuf = ByteArrayOutputStream(payload.size).apply { write(payload) }
+                        }
+                    }
+                    0x00 -> { // Continuation frame
+                        val acc = fragBuf
+                        if (acc != null && acc.size() + payload.size <= 4 * 1024 * 1024) {
+                            acc.write(payload)
+                            if (fin) {
+                                fragBuf = null
+                                val plain = runCatching { decryptFrame(acc.toByteArray()) }.getOrNull()
+                                if (plain != null) onPlaintextMessage(plain)
+                            }
+                        } else {
+                            fragBuf = null
+                        }
                     }
                     0x08 -> break // Close
                     0x09 -> sendRawFrame(0x0A, payload) // Pong
+                    0x0A -> {} // WS Pong keeps socket alive
                 }
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (!closed.get()) runCatching { onError("${t.javaClass.simpleName}: ${t.message}") }
         } finally {
             close()
         }

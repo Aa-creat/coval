@@ -117,20 +117,28 @@ class BleDoorbellController(
                 runCatching { gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, null) }
             }
             if (characteristic.uuid == WAKE_CHAR_UUID && value != null && value.isNotEmpty()) {
+                val isHelloProbe = value.size == 4 && value[0] == 0x43.toByte() && value[1] == 0x56.toByte() && value[2] == 0x35.toByte() && value[3] == 0x01.toByte()
                 val isP2pReq = value.size >= 4 && value[0] == 'P'.code.toByte() && value[1] == '2'.code.toByte() && value[2] == 'P'.code.toByte() && value[3] == '!'.code.toByte()
                 blackBox.log(
                     SystemClock.elapsedRealtime(),
                     "info",
                     "transport",
-                    if (isP2pReq) "ble_p2p_direct_requested" else "ble_doorbell_wake_received",
+                    when {
+                        isHelloProbe -> "ble_doorbell_hello_probe"
+                        isP2pReq -> "ble_p2p_direct_requested"
+                        else -> "ble_doorbell_wake_received"
+                    },
                     details = mapOf("bytes" to value.size.toString())
                 )
+                if (isHelloProbe) return
                 if (isP2pReq) {
                     WifiDirectLinkManager.invalidateCache()
                     Thread({ WifiDirectLinkManager.ensureGroupOwnerBlocking(context, blackBox = blackBox) }, "CovalP2pGo").apply { isDaemon = true; start() }
                 }
                 dev.coval.app.security.AndroidTrustStore.loadAll(context).forEach { p ->
-                    WanAutoDialCoordinator.pollIncomingOfferAsync(context, p.deviceId)
+                    val hasLan = dev.coval.app.service.UsbHandshakeRunner.hasActiveClient(p.deviceId) ||
+                        dev.coval.app.service.AndroidPeerServer.hasActiveInbound(p.deviceId)
+                    if (!hasLan) WanAutoDialCoordinator.pollIncomingOfferAsync(context, p.deviceId)
                 }
                 onWakeInviteReceived(value)
             }

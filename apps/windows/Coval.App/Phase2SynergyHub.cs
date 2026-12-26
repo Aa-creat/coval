@@ -31,6 +31,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
     private readonly DeviceIdentity _identity;
     private readonly TrustStore _trustStore;
     private readonly ConcurrentDictionary<string, LanTlsSessionTransport> _activeTransports = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Func<ControlEnvelope, CancellationToken, Task>> _wanSenders = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<VfsListResultPayload>> _pendingVfsList = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<VfsStatResultPayload>> _pendingVfsStat = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<VfsReadResultPayload>> _pendingVfsRead = new(StringComparer.Ordinal);
@@ -150,7 +151,20 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
     public void CancelActiveReads(string peerId, string posixPath) => _cvdtPool.CancelActiveReads(peerId, posixPath);
     public void InvalidatePathCache(string peerId, string posixPath) => _cvdtPool.InvalidatePath(peerId, posixPath);
 
-    public async Task HandleIncomingControlAsync(string peerId, string peerName, LanTlsSessionTransport transport, ControlEnvelope env, CancellationToken ct)
+    public void RegisterWanSender(string peerId, Func<ControlEnvelope, CancellationToken, Task> sender) { _wanSenders[peerId] = sender; _dispatcher?.TryEnqueue(() => StateChanged?.Invoke()); }
+    public void UnregisterWanSender(string peerId, Func<ControlEnvelope, CancellationToken, Task> sender) { if (_wanSenders.TryRemove(new KeyValuePair<string, Func<ControlEnvelope, CancellationToken, Task>>(peerId, sender))) _dispatcher?.TryEnqueue(() => StateChanged?.Invoke()); }
+
+    private async Task<bool> TrySendPeerControlAsync(string peerId, ControlEnvelope env, CancellationToken ct)
+    {
+        if (_activeTransports.TryGetValue(peerId, out LanTlsSessionTransport? t) && t.IsConnected) { await t.SendControlAsync(env, ct).ConfigureAwait(false); return true; }
+        if (_wanSenders.TryGetValue(peerId, out var wan)) { await wan(env, ct).ConfigureAwait(false); return true; }
+        return false;
+    }
+
+    public Task HandleIncomingControlAsync(string peerId, string peerName, LanTlsSessionTransport transport, ControlEnvelope env, CancellationToken ct) =>
+        HandleIncomingControlAsync(peerId, peerName, (reply, token) => transport.SendControlAsync(reply, token).AsTask(), env, ct);
+
+    public async Task HandleIncomingControlAsync(string peerId, string peerName, Func<ControlEnvelope, CancellationToken, Task> sendReply, ControlEnvelope env, CancellationToken ct)
     {
         switch (env.Type)
         {
@@ -158,19 +172,19 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
             case "notification_event": HandleIncomingNotification(peerId, peerName, env.Payload); break;
             case "rtc_signal": MediaHub.HandleIncomingSignal(peerId, env.Payload); break;
             case "input_event": MediaHub.HandleIncomingInput(peerId, env.Payload, MonotonicClock.NowMs()); break;
-            case "vfs_list": await HandleIncomingVfsListAsync(transport, env, ct).ConfigureAwait(false); break;
+            case "vfs_list": await HandleIncomingVfsListAsync(sendReply, env, ct).ConfigureAwait(false); break;
             case "vfs_list_result":
                 if (env.ReplyTo is not null && _pendingVfsList.TryRemove(env.ReplyTo, out var listTcs) && env.Payload.Deserialize(Phase2JsonContext.Default.VfsListResultPayload) is { } listRes) listTcs.TrySetResult(listRes);
                 break;
-            case "vfs_stat": await HandleIncomingVfsStatAsync(transport, env, ct).ConfigureAwait(false); break;
+            case "vfs_stat": await HandleIncomingVfsStatAsync(sendReply, env, ct).ConfigureAwait(false); break;
             case "vfs_stat_result":
                 if (env.ReplyTo is not null && _pendingVfsStat.TryRemove(env.ReplyTo, out var statTcs) && env.Payload.Deserialize(Phase2JsonContext.Default.VfsStatResultPayload) is { } statRes) statTcs.TrySetResult(statRes);
                 break;
-            case "vfs_read": await HandleIncomingVfsReadAsync(transport, env, ct).ConfigureAwait(false); break;
+            case "vfs_read": await HandleIncomingVfsReadAsync(sendReply, env, ct).ConfigureAwait(false); break;
             case "vfs_read_result":
                 if (env.ReplyTo is not null && _pendingVfsRead.TryRemove(env.ReplyTo, out var readTcs) && env.Payload.Deserialize(Phase2JsonContext.Default.VfsReadResultPayload) is { } readRes) readTcs.TrySetResult(readRes);
                 break;
-            case "vfs_mutate": await HandleIncomingVfsMutateAsync(transport, env, ct).ConfigureAwait(false); break;
+            case "vfs_mutate": await HandleIncomingVfsMutateAsync(sendReply, env, ct).ConfigureAwait(false); break;
             case "vfs_mutate_result":
                 if (env.ReplyTo is not null && _pendingVfsMutate.TryRemove(env.ReplyTo, out var mutTcs) && env.Payload.Deserialize(Phase2JsonContext.Default.VfsMutateResultPayload) is { } mutRes) mutTcs.TrySetResult(mutRes);
                 break;
@@ -195,11 +209,10 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
 
     public async Task SendNotificationActionAsync(string peerId, string key, string action, string? replyText = null)
     {
-        if (!_activeTransports.TryGetValue(peerId, out LanTlsSessionTransport? t) || !t.IsConnected) return;
         if (action == "dismiss") { lock (_clipLock) { _notifications.RemoveAll(n => n.PeerId == peerId && n.Key == key); } _dispatcher?.TryEnqueue(() => StateChanged?.Invoke()); }
         JsonElement elem = JsonSerializer.SerializeToElement(new NotificationActionPayload(key, action, replyText), Phase2JsonContext.Default.NotificationActionPayload);
         long now = MonotonicClock.NowMs();
-        try { await t.SendControlAsync(new ControlEnvelope(5, $"na-{now}-{Random.Shared.Next(1000, 9999)}", null, now, "notification_action", elem), CancellationToken.None).ConfigureAwait(false); } catch { }
+        try { await TrySendPeerControlAsync(peerId, new ControlEnvelope(5, $"na-{now}-{Random.Shared.Next(1000, 9999)}", null, now, "notification_action", elem), CancellationToken.None).ConfigureAwait(false); } catch { }
     }
 
     private void HandleIncomingClipboard(string peerId, string peerName, JsonElement payload)
@@ -296,63 +309,64 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
         }
     }
 
-    private static Task SendClipPayloadAsync(LanTlsSessionTransport t, ClipboardPushPayload payload)
+    private static ControlEnvelope BuildClipEnvelope(ClipboardPushPayload payload)
     {
         JsonElement elem = JsonSerializer.SerializeToElement(payload, Phase2JsonContext.Default.ClipboardPushPayload);
         long now = MonotonicClock.NowMs();
-        return t.SendControlAsync(new ControlEnvelope(5, $"clip-{now}-{Random.Shared.Next(1000, 9999)}", null, now, "clipboard_push", elem), CancellationToken.None).AsTask();
+        return new ControlEnvelope(5, $"clip-{now}-{Random.Shared.Next(1000, 9999)}", null, now, "clipboard_push", elem);
     }
+
+    private static Task SendClipPayloadAsync(LanTlsSessionTransport t, ClipboardPushPayload payload) =>
+        t.SendControlAsync(BuildClipEnvelope(payload), CancellationToken.None).AsTask();
 
     private async Task BroadcastClipPayloadAsync(ClipboardPushPayload payload)
     {
-        if (_activeTransports.IsEmpty) return;
-        foreach (LanTlsSessionTransport t in _activeTransports.Values)
-            if (t.IsConnected) { try { await SendClipPayloadAsync(t, payload).ConfigureAwait(false); } catch { } }
+        ControlEnvelope env = BuildClipEnvelope(payload);
+        foreach (var kv in _activeTransports)
+            if (kv.Value.IsConnected) { try { await kv.Value.SendControlAsync(env, CancellationToken.None).ConfigureAwait(false); } catch { } }
+        foreach (var kv in _wanSenders)
+            if (!_activeTransports.ContainsKey(kv.Key)) { try { await kv.Value(env, CancellationToken.None).ConfigureAwait(false); } catch { } }
     }
 
     public Task BroadcastClipboardAsync(string text, string? precomputedHash = null) =>
         BroadcastClipPayloadAsync(new ClipboardPushPayload(text, precomputedHash ?? ClipboardGuard.ComputeSha256Hex(text), Environment.MachineName, false));
 
-    private Task HandleIncomingVfsListAsync(LanTlsSessionTransport t, ControlEnvelope e, CancellationToken ct)
-    {
-        VfsListRequestPayload? r = e.Payload.Deserialize(Phase2JsonContext.Default.VfsListRequestPayload);
-        return SendReplyAsync(t, "vfs_list_result", e.Id, JsonSerializer.SerializeToElement(SingleSyncRootManager.ListLocalRoot(ClipboardGuard.NormalizeSafePosixPath(r?.Path), r?.Cursor ?? 0, r?.Limit ?? SingleSyncRootManager.DefaultListPageSize), Phase2JsonContext.Default.VfsListResultPayload), ct);
-    }
-    private Task HandleIncomingVfsStatAsync(LanTlsSessionTransport t, ControlEnvelope e, CancellationToken ct) =>
-        SendReplyAsync(t, "vfs_stat_result", e.Id, JsonSerializer.SerializeToElement(SingleSyncRootManager.StatLocalPath(ClipboardGuard.NormalizeSafePosixPath(e.Payload.Deserialize(Phase2JsonContext.Default.VfsStatRequestPayload)?.Path)), Phase2JsonContext.Default.VfsStatResultPayload), ct);
-    private Task HandleIncomingVfsReadAsync(LanTlsSessionTransport t, ControlEnvelope e, CancellationToken ct)
+    private static Task HandleIncomingVfsListAsync(Func<ControlEnvelope, CancellationToken, Task> send, ControlEnvelope e, CancellationToken ct) =>
+        SendReplyAsync(send, "vfs_list_result", e.Id, JsonSerializer.SerializeToElement(SingleSyncRootManager.ListLocalRoot(ClipboardGuard.NormalizeSafePosixPath(e.Payload.Deserialize(Phase2JsonContext.Default.VfsListRequestPayload)?.Path), e.Payload.Deserialize(Phase2JsonContext.Default.VfsListRequestPayload)?.Cursor ?? 0, e.Payload.Deserialize(Phase2JsonContext.Default.VfsListRequestPayload)?.Limit ?? SingleSyncRootManager.DefaultListPageSize), Phase2JsonContext.Default.VfsListResultPayload), ct);
+    private static Task HandleIncomingVfsStatAsync(Func<ControlEnvelope, CancellationToken, Task> send, ControlEnvelope e, CancellationToken ct) =>
+        SendReplyAsync(send, "vfs_stat_result", e.Id, JsonSerializer.SerializeToElement(SingleSyncRootManager.StatLocalPath(ClipboardGuard.NormalizeSafePosixPath(e.Payload.Deserialize(Phase2JsonContext.Default.VfsStatRequestPayload)?.Path)), Phase2JsonContext.Default.VfsStatResultPayload), ct);
+    private static Task HandleIncomingVfsReadAsync(Func<ControlEnvelope, CancellationToken, Task> send, ControlEnvelope e, CancellationToken ct)
     {
         VfsReadRequestPayload? r = e.Payload.Deserialize(Phase2JsonContext.Default.VfsReadRequestPayload);
-        return SendReplyAsync(t, "vfs_read_result", e.Id, JsonSerializer.SerializeToElement(SingleSyncRootManager.ReadLocalFileChunk(ClipboardGuard.NormalizeSafePosixPath(r?.Path), r?.Offset ?? 0, r?.Length ?? SingleSyncRootManager.MaxReadChunkBytes), Phase2JsonContext.Default.VfsReadResultPayload), ct);
+        return SendReplyAsync(send, "vfs_read_result", e.Id, JsonSerializer.SerializeToElement(SingleSyncRootManager.ReadLocalFileChunk(ClipboardGuard.NormalizeSafePosixPath(r?.Path), r?.Offset ?? 0, r?.Length ?? SingleSyncRootManager.MaxReadChunkBytes), Phase2JsonContext.Default.VfsReadResultPayload), ct);
     }
-    private Task HandleIncomingVfsMutateAsync(LanTlsSessionTransport t, ControlEnvelope e, CancellationToken ct)
+    private static Task HandleIncomingVfsMutateAsync(Func<ControlEnvelope, CancellationToken, Task> send, ControlEnvelope e, CancellationToken ct)
     {
         VfsMutateRequestPayload? r = e.Payload.Deserialize(Phase2JsonContext.Default.VfsMutateRequestPayload);
-        return SendReplyAsync(t, "vfs_mutate_result", e.Id, JsonSerializer.SerializeToElement(r is null ? new VfsMutateResultPayload(false, "无效请求") : SingleSyncRootManager.MutateLocalPath(r), Phase2JsonContext.Default.VfsMutateResultPayload), ct);
+        return SendReplyAsync(send, "vfs_mutate_result", e.Id, JsonSerializer.SerializeToElement(r is null ? new VfsMutateResultPayload(false, "无效请求") : SingleSyncRootManager.MutateLocalPath(r), Phase2JsonContext.Default.VfsMutateResultPayload), ct);
     }
-    private static Task SendReplyAsync(LanTlsSessionTransport t, string type, string replyTo, JsonElement payload, CancellationToken ct)
+    private static Task SendReplyAsync(Func<ControlEnvelope, CancellationToken, Task> send, string type, string replyTo, JsonElement payload, CancellationToken ct)
     {
         long now = MonotonicClock.NowMs();
-        return t.SendControlAsync(new ControlEnvelope(5, $"vr-{now}-{Random.Shared.Next(1000, 9999)}", replyTo, now, type, payload), ct).AsTask();
+        return send(new ControlEnvelope(5, $"vr-{now}-{Random.Shared.Next(1000, 9999)}", replyTo, now, type, payload), ct);
     }
 
     public async Task<VfsListResultPayload?> RequestRemoteVfsListAsync(string peerId, string posixPath)
     {
-        if (!_activeTransports.TryGetValue(peerId, out LanTlsSessionTransport? transport) || !transport.IsConnected) return null;
+        if (!HasPeerSender(peerId)) return null;
         string safePath = ClipboardGuard.NormalizeSafePosixPath(posixPath);
         var merged = new List<VfsEntryDto>();
         int cursor = 0;
         for (int pageIdx = 0; pageIdx < 200; pageIdx++)
         {
-            long now = MonotonicClock.NowMs();
-            string reqId = $"vfsq-{now}-{Random.Shared.Next(1000, 9999)}";
+            long now = MonotonicClock.NowMs(); string reqId = $"vfsq-{now}-{Random.Shared.Next(1000, 9999)}";
             var tcs = new TaskCompletionSource<VfsListResultPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
             _pendingVfsList[reqId] = tcs;
             VfsListResultPayload? page;
             try
             {
                 JsonElement elem = JsonSerializer.SerializeToElement(new VfsListRequestPayload(safePath, cursor, SingleSyncRootManager.DefaultListPageSize), Phase2JsonContext.Default.VfsListRequestPayload);
-                await transport.SendControlAsync(new ControlEnvelope(5, reqId, null, now, "vfs_list", elem), CancellationToken.None).ConfigureAwait(false);
+                if (!await TrySendPeerControlAsync(peerId, new ControlEnvelope(5, reqId, null, now, "vfs_list", elem), CancellationToken.None).ConfigureAwait(false)) return null;
                 using var cts = new CancellationTokenSource(SingleSyncRootLayout.FetchDataProgressTimeoutMs);
                 await using var reg = cts.Token.Register(() => tcs.TrySetCanceled());
                 page = await tcs.Task.ConfigureAwait(false);
@@ -367,56 +381,35 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
         return new VfsListResultPayload(safePath, true, null, merged);
     }
 
-    public async Task<VfsStatResultPayload?> RequestRemoteVfsStatAsync(string peerId, string posixPath)
+    private bool HasPeerSender(string peerId) => (_activeTransports.TryGetValue(peerId, out var t) && t.IsConnected) || _wanSenders.ContainsKey(peerId);
+
+    private async Task<TRes?> SendVfsRpcAsync<TRes>(string peerId, string prefix, string type, JsonElement payload, ConcurrentDictionary<string, TaskCompletionSource<TRes>> pending)
     {
-        if (!_activeTransports.TryGetValue(peerId, out LanTlsSessionTransport? t) || !t.IsConnected) return null;
-        string safePath = ClipboardGuard.NormalizeSafePosixPath(posixPath);
-        long now = MonotonicClock.NowMs(); string reqId = $"vstq-{now}-{Random.Shared.Next(1000, 9999)}";
-        var tcs = new TaskCompletionSource<VfsStatResultPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pendingVfsStat[reqId] = tcs;
+        if (!HasPeerSender(peerId)) return default;
+        long now = MonotonicClock.NowMs(); string reqId = $"{prefix}-{now}-{Random.Shared.Next(1000, 9999)}";
+        var tcs = new TaskCompletionSource<TRes>(TaskCreationOptions.RunContinuationsAsynchronously);
+        pending[reqId] = tcs;
         try
         {
-            await t.SendControlAsync(new ControlEnvelope(5, reqId, null, now, "vfs_stat", JsonSerializer.SerializeToElement(new VfsStatRequestPayload(safePath), Phase2JsonContext.Default.VfsStatRequestPayload)), CancellationToken.None).ConfigureAwait(false);
+            if (!await TrySendPeerControlAsync(peerId, new ControlEnvelope(5, reqId, null, now, type, payload), CancellationToken.None).ConfigureAwait(false)) return default;
             using var cts = new CancellationTokenSource(SingleSyncRootLayout.FetchDataProgressTimeoutMs);
             await using var reg = cts.Token.Register(() => tcs.TrySetCanceled());
             return await tcs.Task.ConfigureAwait(false);
         }
-        catch { return null; } finally { _pendingVfsStat.TryRemove(reqId, out _); }
+        catch { return default; } finally { pending.TryRemove(reqId, out _); }
     }
+
+    public Task<VfsStatResultPayload?> RequestRemoteVfsStatAsync(string peerId, string posixPath) =>
+        SendVfsRpcAsync(peerId, "vstq", "vfs_stat", JsonSerializer.SerializeToElement(new VfsStatRequestPayload(ClipboardGuard.NormalizeSafePosixPath(posixPath)), Phase2JsonContext.Default.VfsStatRequestPayload), _pendingVfsStat);
 
     public async Task<VfsReadResultPayload?> RequestRemoteVfsReadAsync(string peerId, string posixPath, long offset, int length)
     {
         if (_cvdtRegistry.TryGet(peerId, out _)) { CvdtReadResult bin = await _cvdtPool.ReadAsync(peerId, posixPath, offset, length, 0, 0).ConfigureAwait(false); if (bin.Ok) return new VfsReadResultPayload(posixPath, offset, true, bin.Eof, 0, Convert.ToBase64String(bin.Data), null); }
-        if (!_activeTransports.TryGetValue(peerId, out LanTlsSessionTransport? t) || !t.IsConnected) return null;
-        string safePath = ClipboardGuard.NormalizeSafePosixPath(posixPath);
-        long now = MonotonicClock.NowMs(); string reqId = $"vfrq-{now}-{Random.Shared.Next(1000, 9999)}";
-        var tcs = new TaskCompletionSource<VfsReadResultPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pendingVfsRead[reqId] = tcs;
-        try
-        {
-            await t.SendControlAsync(new ControlEnvelope(5, reqId, null, now, "vfs_read", JsonSerializer.SerializeToElement(new VfsReadRequestPayload(safePath, offset, length), Phase2JsonContext.Default.VfsReadRequestPayload)), CancellationToken.None).ConfigureAwait(false);
-            using var cts = new CancellationTokenSource(SingleSyncRootLayout.FetchDataProgressTimeoutMs);
-            await using var reg = cts.Token.Register(() => tcs.TrySetCanceled());
-            return await tcs.Task.ConfigureAwait(false);
-        }
-        catch { return null; } finally { _pendingVfsRead.TryRemove(reqId, out _); }
+        return await SendVfsRpcAsync(peerId, "vfrq", "vfs_read", JsonSerializer.SerializeToElement(new VfsReadRequestPayload(ClipboardGuard.NormalizeSafePosixPath(posixPath), offset, length), Phase2JsonContext.Default.VfsReadRequestPayload), _pendingVfsRead).ConfigureAwait(false);
     }
 
-    private async Task<bool> RequestRemoteVfsMutateAsync(string peerId, VfsMutateRequestPayload req)
-    {
-        if (!_activeTransports.TryGetValue(peerId, out LanTlsSessionTransport? t) || !t.IsConnected) return false;
-        long now = MonotonicClock.NowMs(); string reqId = $"vfmq-{now}-{Random.Shared.Next(1000, 9999)}";
-        var tcs = new TaskCompletionSource<VfsMutateResultPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pendingVfsMutate[reqId] = tcs;
-        try
-        {
-            await t.SendControlAsync(new ControlEnvelope(5, reqId, null, now, "vfs_mutate", JsonSerializer.SerializeToElement(req, Phase2JsonContext.Default.VfsMutateRequestPayload)), CancellationToken.None).ConfigureAwait(false);
-            using var cts = new CancellationTokenSource(SingleSyncRootLayout.FetchDataProgressTimeoutMs);
-            await using var reg = cts.Token.Register(() => tcs.TrySetCanceled());
-            return (await tcs.Task.ConfigureAwait(false)).Ok;
-        }
-        catch { return false; } finally { _pendingVfsMutate.TryRemove(reqId, out _); }
-    }
+    private async Task<bool> RequestRemoteVfsMutateAsync(string peerId, VfsMutateRequestPayload req) =>
+        (await SendVfsRpcAsync(peerId, "vfmq", "vfs_mutate", JsonSerializer.SerializeToElement(req, Phase2JsonContext.Default.VfsMutateRequestPayload), _pendingVfsMutate).ConfigureAwait(false))?.Ok == true;
 
     public ScrollViewer BuildFeaturesView(IReadOnlyList<TrustedPeerRecord> trustedPeers, Func<string, bool> isOnline)
     {
@@ -438,7 +431,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
     private void PruneExpiredClipboardsLocked() => _clipItems.RemoveAll(x => x.CreatedAtMs < DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 86_400_000L);
 
     public ValueTask SendMediaSignalAsync(string peerId, RtcSignalPayload signal) =>
-        _activeTransports.TryGetValue(peerId, out LanTlsSessionTransport? t) && t.IsConnected ? t.SendControlAsync(MediaHub.BuildSignalEnvelope(signal, MonotonicClock.NowMs()), CancellationToken.None) : ValueTask.CompletedTask;
+        new(TrySendPeerControlAsync(peerId, MediaHub.BuildSignalEnvelope(signal, MonotonicClock.NowMs()), CancellationToken.None));
 
     public void Dispose() { Phase3MediaUiHelper.DetachRuntime(); foreach (var cts in _pendingUnmounts.Values) { try { cts.Cancel(); cts.Dispose(); } catch { } } _pendingUnmounts.Clear(); if (_clipboardHooked) { Clipboard.ContentChanged -= OnLocalClipboardChanged; Clipboard.HistoryChanged -= OnLocalClipboardHistoryChanged; _clipboardHooked = false; } _winFspHost.Dispose(); _cvdtPool.Dispose(); }
 }

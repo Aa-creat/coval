@@ -37,6 +37,10 @@ object WanAutoDialCoordinator {
         activeClients.remove(peerId)?.close()
     }
 
+    fun closeAllRelays() {
+        activeClients.keys.toList().forEach { closeRelay(it) }
+    }
+
     fun derivePairKey32(localDeviceId: String, remoteDeviceId: String): ByteArray {
         val (a, b) = if (localDeviceId <= remoteDeviceId) localDeviceId to remoteDeviceId else remoteDeviceId to localDeviceId
         return MessageDigest.getInstance("SHA-256").digest("coval-pair-v5|$a|$b".toByteArray(Charsets.UTF_8))
@@ -63,6 +67,9 @@ object WanAutoDialCoordinator {
                                 if (existing == null || !existing.isOpen) {
                                     ensureRelayConnectedAsync(appCtx, p.deviceId, p.deviceName)
                                 } else if (tick % 2 == 0) {
+                                    // WS control ping gets an automatic Pong from Cloudflare DO even when
+                                    // the remote peer is temporarily offline, preventing 60s idle read timeouts.
+                                    val wsOk = existing.sendWsPing()
                                     val ping = JSONObject().apply {
                                         put("v", 5)
                                         put("id", "wan-ping-${System.nanoTime()}")
@@ -70,7 +77,7 @@ object WanAutoDialCoordinator {
                                         put("type", "ping")
                                         put("payload", JSONObject().put("origin", "android-wan"))
                                     }.toString()
-                                    if (!existing.sendPlaintext(ping)) existing.close()
+                                    if (!wsOk || !existing.sendPlaintext(ping)) existing.close()
                                 }
                             }
                         }
@@ -150,6 +157,9 @@ object WanAutoDialCoordinator {
                     if (wasConfirmed && !UsbHandshakeRunner.hasActiveClient(peerId) && !AndroidPeerServer.hasActiveInbound(peerId)) {
                         LivePeerRegistry.markDisconnected(peerId)
                     }
+                },
+                onError = { err ->
+                    android.util.Log.w("CovalWanRelay", "relay error peer=${peerId.take(8)}: $err")
                 }
             )
             if (activeClients.putIfAbsent(peerId, client) != null) return@execute
