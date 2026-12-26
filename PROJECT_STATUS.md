@@ -65,7 +65,10 @@
    - **近场无网直连**：通过 BLE GATT 交换凭证后自动拉起 **Wi-Fi Direct（`WifiP2pManager`）/ 临时热点**建立高速直连；
    - **跨网 P2P / 中继**：在 Windows 接入真实 `datachannel.dll`（核对 `RtcSctpSettings` ABI），打通 `WanWebRtcSession` + 自托管 `SignalBoxDO`（ICE/STUN/TURN）跨网互联与 32 KiB 退让。
 3. **投屏声音同步 & 跨屏键鼠反控**：接通双端 Opus 音频采集与 WASAPI/AudioTrack 播放（含 `±0.3%` 晶振微重采样）；在投屏窗口绑定坐标映射与键鼠反控 UI（含 `Ctrl+Alt+Esc` 与 800ms 熔断）。
-4. **手机虚拟摄像头 & 麦克风**：打通手机 CameraX / 麦克风至 Windows `VirtualCamHost` + `Coval.VirtualCamSource.dll` 并在 UI 提供开关。
+4. **手机虚拟摄像头 & 麦克风**（`feat/phase3-virtual-camera-mic` 已落地待验收）：
+   - 同端口 `"CVMD"` 扩展 `FlagVirtualCamNv12 (0x40)` 与 `FlagVirtualMicPcm (0x04)`；
+   - Android 新增零外部依赖 Camera2 `ImageReader` YUV_420_888→NV12 + 48 kHz 单声道麦克风推流器 [AndroidVirtualCamStreamer.kt](apps/android/app/src/main/kotlin/dev/coval/app/media/AndroidVirtualCamStreamer.kt)，接入动态 `camera|microphone` FGS 掩码与 [ScreenCastCard.kt](apps/android/app/src/main/kotlin/dev/coval/app/ui/ScreenCastCard.kt) 前/后置切换与启停按钮；
+   - Windows 升级 [VirtualCamHost.cs](apps/windows/Coval.Platform.Windows/VirtualCamHost.cs) 并新增 [VirtualCamSessionController.cs](apps/windows/Coval.App/VirtualCamSessionController.cs)，在 [Phase3MediaUiHelper.cs](apps/windows/Coval.App/Phase3MediaUiHelper.cs) 将入站 NV12 帧直接写入三槽共享内存环供 `Coval.VirtualCamSource.dll` 消费并提供一键开关。
 5. **解锁 Phase 4（Tier 2）**：无弹窗/熄屏投屏、多应用独立小窗、以及按需 `:ime` / 开源输入法 Mod（中文直输 + 真后台文本剪贴板同步）。
 
 ---

@@ -35,6 +35,11 @@ data class CvmdVideoFrame(
 object CvmdMediaTransport {
     private val MAGIC = byteArrayOf('C'.code.toByte(), 'V'.code.toByte(), 'M'.code.toByte(), 'D'.code.toByte())
     private const val MAX_FRAME_BYTES = 4 * 1024 * 1024
+    const val FLAG_VIRTUAL_CAM_NV12 = 0x40
+    const val FLAG_VIRTUAL_MIC_PCM = 0x04
+
+    fun isVirtualCamOrMic(flags: Int): Boolean =
+        (flags and (FLAG_VIRTUAL_CAM_NV12 or FLAG_VIRTUAL_MIC_PCM)) != 0
 
     private val frameListeners = CopyOnWriteArrayList<(CvmdVideoFrame) -> Unit>()
     private val lastCsdByPeer = ConcurrentHashMap<String, CvmdVideoFrame>()
@@ -118,6 +123,10 @@ object CvmdMediaTransport {
     fun enqueueFrame(peerId: String, flags: Int, width: Int, height: Int, captureMonoUs: Long, payload: ByteArray) {
         if (!senderRunning.get() || targetPeerId != peerId) return
         val frame = CvmdVideoFrame(peerId, flags, width, height, captureMonoUs, payload)
+        if (isVirtualCamOrMic(flags)) {
+            if (sendQueue.remainingCapacity() > 6) sendQueue.offer(frame)
+            return
+        }
         val isCsd = (flags and MediaFragmentFlags.CODEC_CSD) != 0
         val isIdr = (flags and MediaFragmentFlags.KEYFRAME_IDR) != 0
         // Never drop a single P-frame (breaks HEVC/H.264 reference chain -> DecodingError & freeze!).

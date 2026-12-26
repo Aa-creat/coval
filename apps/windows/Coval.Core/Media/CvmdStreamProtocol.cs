@@ -21,9 +21,23 @@ public static class CvmdStreamProtocol
     public const byte CodecH264 = 0x00;
     public const byte CodecHevc = 0x10;
     public const byte CodecAv1 = 0x20;
+    public const byte FlagVirtualCamNv12 = 0x40;
+    public const byte FlagVirtualMicPcm = 0x04;
     public static readonly byte[] MagicBytes = "CVMD"u8.ToArray();
 
     public static byte GetCodecFlag(byte flags) => (byte)(flags & CodecMask);
+
+    public static bool IsVirtualCamFrame(byte flags) => (flags & FlagVirtualCamNv12) != 0;
+
+    public static bool IsVirtualMicFrame(byte flags) => (flags & FlagVirtualMicPcm) != 0;
+
+    public static CvmdVideoFrame CreateVirtualCamNv12Frame(int width, int height, long captureMonoUs, byte[] nv12Bytes) =>
+        new(
+            FlagVirtualCamNv12,
+            Math.Clamp(width, 2, ushort.MaxValue),
+            Math.Clamp(height, 2, ushort.MaxValue),
+            captureMonoUs,
+            nv12Bytes);
 
     public static bool IsCvmdMagic(ReadOnlySpan<byte> first4) =>
         first4.Length == 4

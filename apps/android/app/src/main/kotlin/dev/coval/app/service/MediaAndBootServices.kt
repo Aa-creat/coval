@@ -56,6 +56,7 @@ class MediaCastForegroundService : Service() {
         const val EXTRA_HAS_PROJECTION = "has_projection"
         const val EXTRA_HAS_CAMERA = "has_camera"
         const val EXTRA_HAS_MIC = "has_mic"
+        const val EXTRA_USE_FRONT_CAMERA = "use_front_camera"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
         const val EXTRA_PEER_ID = "peer_id"
@@ -66,9 +67,13 @@ class MediaCastForegroundService : Service() {
     }
 
     private var castEngine: AndroidScreenCastEngine? = null
+    private var virtualCamStreamer: dev.coval.app.media.AndroidVirtualCamStreamer? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            virtualCamStreamer?.stop()
+            virtualCamStreamer = null
+            AndroidMediaSessionHub.setVirtualCamActive(false)
             AndroidMediaSessionHub.stopActiveCast()
             stopSelf()
             return START_NOT_STICKY
@@ -100,8 +105,41 @@ class MediaCastForegroundService : Service() {
 
         if (hasProjection) {
             startScreenProjectionIfProvided(intent)
+        } else if (hasCamera) {
+            startVirtualCameraIfProvided(intent, hasMic)
         }
         return START_NOT_STICKY
+    }
+
+    private fun startVirtualCameraIfProvided(intent: Intent?, enableMic: Boolean) {
+        val peerId = intent?.getStringExtra(EXTRA_PEER_ID).orEmpty()
+        if (peerId.isBlank()) {
+            stopSelf()
+            return
+        }
+        val useFront = intent?.getBooleanExtra(EXTRA_USE_FRONT_CAMERA, false) ?: false
+        virtualCamStreamer?.stop()
+        lateinit var streamer: dev.coval.app.media.AndroidVirtualCamStreamer
+        streamer = dev.coval.app.media.AndroidVirtualCamStreamer(
+            context = this,
+            peerId = peerId,
+            useFrontCamera = useFront,
+            enableMic = enableMic,
+            onStopped = {
+                if (virtualCamStreamer === streamer) {
+                    virtualCamStreamer = null
+                    AndroidMediaSessionHub.setVirtualCamActive(false)
+                    stopSelf()
+                }
+            }
+        )
+        virtualCamStreamer = streamer
+        val ok = streamer.start()
+        AndroidMediaSessionHub.setVirtualCamActive(ok)
+        if (!ok) {
+            virtualCamStreamer = null
+            stopSelf()
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -111,6 +149,9 @@ class MediaCastForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        virtualCamStreamer?.stop()
+        virtualCamStreamer = null
+        AndroidMediaSessionHub.setVirtualCamActive(false)
         dev.coval.app.media.CvmdMediaTransport.stopOutbound()
         castEngine?.stop()
         castEngine = null
