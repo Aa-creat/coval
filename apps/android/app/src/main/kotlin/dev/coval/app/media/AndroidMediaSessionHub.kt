@@ -238,6 +238,34 @@ object AndroidMediaSessionHub {
         sessions.values.forEach { it.inputGuard.checkTimeoutAndRelease(nowMs) }
     }
 
+    fun buildInputEnvelope(
+        kind: String,
+        code: Int = 0,
+        down: Boolean = false,
+        dx: Float = 0f,
+        dy: Float = 0f,
+        x: Float = 0f,
+        y: Float = 0f
+    ): String {
+        val payload = JSONObject().apply {
+            put("kind", kind)
+            if (code != 0) put("code", code)
+            if (down) put("down", true)
+            if (dx != 0f) put("dx", dx.toDouble())
+            if (dy != 0f) put("dy", dy.toDouble())
+            if (x != 0f) put("x", x.toDouble())
+            if (y != 0f) put("y", y.toDouble())
+            put("seq", SystemClock.elapsedRealtimeNanos())
+        }
+        return JSONObject().apply {
+            put("v", 5)
+            put("id", "inp-${SystemClock.elapsedRealtimeNanos()}")
+            put("monoMs", SystemClock.elapsedRealtime())
+            put("type", "input_event")
+            put("payload", payload)
+        }.toString()
+    }
+
     fun buildSignalEnvelope(signal: RtcSignalPayload): String {
         val payload = JSONObject().apply {
             put("sessionId", signal.sessionId)

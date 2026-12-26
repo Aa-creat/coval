@@ -73,26 +73,38 @@ public sealed class Phase3MediaSessionHub
 
         PeerMediaState state = _peers.GetOrAdd(peerId, _ => new PeerMediaState());
         bool released = false;
+        int[] keysBefore = [];
+        int[] btnsBefore = [];
         switch (evt.Kind)
         {
             case "heartbeat":
                 state.InputGuard.OnHeartbeat(nowMonoMs);
                 break;
             case "key_down":
+                keysBefore = [.. state.InputGuard.PressedKeys];
+                btnsBefore = [.. state.InputGuard.PressedButtons];
                 released = state.InputGuard.OnKeyState(evt.Code, true, nowMonoMs);
                 break;
             case "key_up":
+                keysBefore = [.. state.InputGuard.PressedKeys];
+                btnsBefore = [.. state.InputGuard.PressedButtons];
                 released = state.InputGuard.OnKeyState(evt.Code, false, nowMonoMs);
                 break;
             case "mouse_btn":
                 state.InputGuard.OnMouseButton(evt.Code, evt.Down, nowMonoMs);
                 break;
             case "release_all":
+                keysBefore = [.. state.InputGuard.PressedKeys];
+                btnsBefore = [.. state.InputGuard.PressedButtons];
                 state.InputGuard.ReleaseAll();
                 released = true;
                 break;
         }
 
+        if (released && (keysBefore.Length > 0 || btnsBefore.Length > 0))
+        {
+            DeadmanReleased?.Invoke(peerId, keysBefore, btnsBefore);
+        }
         RemoteInputReceived?.Invoke(peerId, evt);
         return released;
     }

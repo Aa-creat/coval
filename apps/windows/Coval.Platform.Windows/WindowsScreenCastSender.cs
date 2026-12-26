@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Coval.Core.Media;
@@ -38,9 +39,12 @@ public sealed partial class WindowsScreenCastSender : IDisposable
     private readonly int _fps;
     private readonly Action<string>? _onStatus;
     private readonly Action? _onStopped;
+    private readonly bool _enableAudio;
+    private readonly ConcurrentQueue<CvmdVideoFrame> _audioQueue = new();
 
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
+    private WindowsAudioLoopbackCapture? _audioCapture;
     private nint _encHandle;
     private int _maxLongEdge;
     private int _bitrateBps;
@@ -61,7 +65,8 @@ public sealed partial class WindowsScreenCastSender : IDisposable
         int fps = 60,
         int initialBitrateBps = 10_000_000,
         Action<string>? onStatus = null,
-        Action? onStopped = null)
+        Action? onStopped = null,
+        bool enableAudio = true)
     {
         _peerId = peerId;
         _host = host;
@@ -73,6 +78,7 @@ public sealed partial class WindowsScreenCastSender : IDisposable
         _bitrateBps = Math.Clamp(initialBitrateBps, 1_500_000, 50_000_000);
         _onStatus = onStatus;
         _onStopped = onStopped;
+        _enableAudio = enableAudio;
     }
 
     public void Start()
@@ -140,12 +146,29 @@ public sealed partial class WindowsScreenCastSender : IDisposable
             string codecName = codecFlag == CvmdStreamProtocol.CodecAv1 ? "AV1" : codecFlag == CvmdStreamProtocol.CodecHevc ? "HEVC" : "H.264";
             _onStatus?.Invoke($"正在共享电脑屏幕 · {codecName} · {w}×{h}");
 
+            if (_enableAudio)
+            {
+                _audioCapture = new WindowsAudioLoopbackCapture((pcm, sr, ch, monoUs) =>
+                {
+                    while (_audioQueue.Count >= 16) _audioQueue.TryDequeue(out _);
+                    _audioQueue.Enqueue(CvmdStreamProtocol.CreateAudioPcmFrame(sr, ch, monoUs, pcm));
+                });
+                _audioCapture.Start();
+            }
+
             byte[] frameBuf = new byte[4 * 1024 * 1024];
             long frameIntervalTicks = Stopwatch.Frequency / _fps;
             long nextTick = Stopwatch.GetTimestamp();
 
             while (!ct.IsCancellationRequested)
             {
+                int drainedAudio = 0;
+                while (drainedAudio < 4 && _audioQueue.TryDequeue(out CvmdVideoFrame audioFrame))
+                {
+                    await CvmdStreamProtocol.WriteFrameAsync(transport.RawStream, audioFrame, ct).ConfigureAwait(false);
+                    drainedAudio++;
+                }
+
                 int len = coval_enc_capture_frame(enc, frameBuf, frameBuf.Length, out int flags, out int fw, out int fh);
                 if (len > 0)
                 {
@@ -177,6 +200,9 @@ public sealed partial class WindowsScreenCastSender : IDisposable
         }
         finally
         {
+            _audioCapture?.Dispose();
+            _audioCapture = null;
+            while (_audioQueue.TryDequeue(out _)) { }
             Volatile.Write(ref _encHandle, 0);
             if (enc != 0) { try { coval_enc_destroy(enc); } catch { } }
             _running = false;
