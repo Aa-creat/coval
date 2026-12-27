@@ -200,6 +200,8 @@ private fun CastWindowContent(
         RemoteInputOverlay(
             peerId = peerId,
             enabled = remoteControlEnabled && !showSettings,
+            videoWidth = streamW,
+            videoHeight = streamH,
             modifier = Modifier.fillMaxSize()
         )
 

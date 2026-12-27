@@ -249,10 +249,20 @@ object AndroidMediaSessionHub {
         val nowMs = SystemClock.elapsedRealtime()
         when (payload.optString("kind")) {
             "heartbeat" -> rt.inputGuard.onHeartbeat(nowMs)
-            "key_down" -> rt.inputGuard.onKeyState(payload.optInt("code"), true, nowMs)
+            "key_down" -> {
+                rt.inputGuard.onKeyState(payload.optInt("code"), true, nowMs)
+                dev.coval.app.service.CovalAccessibilityService.onRemoteInput(payload)
+            }
             "key_up" -> rt.inputGuard.onKeyState(payload.optInt("code"), false, nowMs)
-            "mouse_btn" -> rt.inputGuard.onMouseButton(payload.optInt("code"), payload.optBoolean("down"), nowMs)
-            "release_all" -> rt.inputGuard.releaseAll()
+            "mouse_btn" -> {
+                rt.inputGuard.onMouseButton(payload.optInt("code"), payload.optBoolean("down"), nowMs)
+                dev.coval.app.service.CovalAccessibilityService.onRemoteInput(payload)
+            }
+            "mouse_abs", "mouse_wheel" -> dev.coval.app.service.CovalAccessibilityService.onRemoteInput(payload)
+            "release_all" -> {
+                rt.inputGuard.releaseAll()
+                dev.coval.app.service.CovalAccessibilityService.onRemoteInput(payload)
+            }
         }
     }
 

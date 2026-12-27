@@ -31,6 +31,7 @@ internal sealed partial class WindowsScreenCastWindow
     private readonly DispatcherQueue _dispatcher;
 
     private Window? _window;
+    private Grid? _rootGrid;
     private MediaPlayer? _player;
     private MediaPlayerElement? _playerElement;
     private TextBlock? _metaText;
@@ -113,16 +114,18 @@ internal sealed partial class WindowsScreenCastWindow
         });
     }
 
+    private MediaPlayerElement CreatePlayerElement() =>
+        new() { AreTransportControlsEnabled = false, AutoPlay = true, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch };
+
     private void OpenPlaceholderWindowOnUi()
     {
         if (_window is not null) { _window.Activate(); return; }
-        var root = new Grid
-        {
-            RequestedTheme = ElementTheme.Dark,
-            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 14, 17, 23))
-        };
-        _playerElement = new MediaPlayerElement { AreTransportControlsEnabled = false, AutoPlay = true, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch };
+        var root = new Grid { RequestedTheme = ElementTheme.Dark, Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 14, 17, 23)) };
+        _rootGrid = root;
+        _playerElement = CreatePlayerElement();
         root.Children.Add(_playerElement);
+        var inputHitLayer = new Border { Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0)), HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch };
+        root.Children.Add(inputHitLayer);
         _errorBanner = new TextBlock { Text = $"正在接收「{_peerName}」画面…", FontSize = 13, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(220, 226, 232, 240)), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(28) };
         root.Children.Add(_errorBanner);
         _edgeHandleBtn = new Button { Content = new FontIcon { Glyph = "\uE76C", FontSize = 14 }, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0), Padding = new Thickness(6, 16, 6, 16), CornerRadius = new CornerRadius(6, 14, 14, 6), Background = new SolidColorBrush(Windows.UI.Color.FromArgb(200, 30, 36, 46)), Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(245, 248, 250, 252)) };
@@ -134,6 +137,7 @@ internal sealed partial class WindowsScreenCastWindow
         _floatingDrawer = BuildFloatingDrawer();
         root.Children.Add(_floatingDrawer);
         var win = new Window { Title = $"屏幕共享 · {_peerName}", Content = root };
+        WinCastInputForwarder.Attach(win, inputHitLayer, _hub, _peerId, () => (_streamWidth, _streamHeight));
         ResizeToMonitorSpace(win, 1080, 2400);
         win.Closed += (_, _) => CloseInternal();
         _window = win;
@@ -147,23 +151,11 @@ internal sealed partial class WindowsScreenCastWindow
         var topRow = new Grid();
         topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var title = new TextBlock
-        {
-            Text = _peerName,
-            FontSize = 16,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            VerticalAlignment = VerticalAlignment.Center,
-            TextTrimming = TextTrimming.CharacterEllipsis
-        };
+        var title = new TextBlock { Text = _peerName, FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
         Grid.SetColumn(title, 0);
         topRow.Children.Add(title);
 
-        var collapseBtn = new Button
-        {
-            Content = new FontIcon { Glyph = "\uE76B", FontSize = 14 },
-            Padding = new Thickness(8, 6, 8, 6),
-            CornerRadius = new CornerRadius(8)
-        };
+        var collapseBtn = new Button { Content = new FontIcon { Glyph = "\uE76B", FontSize = 14 }, Padding = new Thickness(8, 6, 8, 6), CornerRadius = new CornerRadius(8) };
         collapseBtn.Click += (_, _) => SetDrawerOpen(false);
         Grid.SetColumn(collapseBtn, 1);
         topRow.Children.Add(collapseBtn);
@@ -309,7 +301,13 @@ internal sealed partial class WindowsScreenCastWindow
         {
             try { if (_streamSource is not null) _streamSource.SampleRequested -= OnSampleRequested; } catch { }
             try { _playerElement.SetMediaPlayer(null); _player?.Pause(); if (_player is not null) _player.Source = null; _player?.Dispose(); } catch { }
-        _player = null; _streamSource = null; while (_queue.TryDequeue(out _)) { } _gotFirstKeyframe = false; _startSwTicks = -1; _lastPtsUs = -1;
+            _player = null; _streamSource = null; while (_queue.TryDequeue(out _)) { } _gotFirstKeyframe = false; _startSwTicks = -1; _lastPtsUs = -1;
+            if (_rootGrid is not null)
+            {
+                _rootGrid.Children.Remove(_playerElement);
+                _playerElement = CreatePlayerElement();
+                _rootGrid.Children.Insert(0, _playerElement);
+            }
         }
         _pipelineStarted = true;
         _streamWidth = (int)w; _streamHeight = (int)h; _codecFlag = codecFlag;
@@ -442,6 +440,6 @@ internal sealed partial class WindowsScreenCastWindow
         try { _frameSignal.Release(); } catch { }
         try { if (_streamSource is not null) _streamSource.SampleRequested -= OnSampleRequested; } catch { }
         try { _playerElement?.SetMediaPlayer(null); _player?.Pause(); if (_player is not null) _player.Source = null; _player?.Dispose(); } catch { }
-        _player = null; _playerElement = null; _metaText = null; _errorBanner = null; _streamSource = null; _window = null;
+        _player = null; _playerElement = null; _rootGrid = null; _metaText = null; _errorBanner = null; _streamSource = null; _window = null;
     }
 }
