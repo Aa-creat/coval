@@ -5,6 +5,7 @@ import android.os.SystemClock
 import dev.coval.app.network.LivePeerRegistry
 import dev.coval.app.network.PendingSasPrompt
 import dev.coval.app.security.AndroidIdentityStore
+import dev.coval.app.security.AndroidTrustStore
 import dev.coval.app.vfs.CvdtDataClientPool
 import dev.coval.core.session.BlackBoxLogger
 import dev.coval.core.session.ReconnectStateMachine
@@ -100,6 +101,7 @@ object UsbHandshakeRunner {
     fun disconnectPeer(peerDeviceId: String) {
         userDisconnectedPeers.add(peerDeviceId)
         dev.coval.app.network.WanAutoDialCoordinator.closeRelay(peerDeviceId)
+        CvdtDataClientPool.unregisterEndpoint(peerDeviceId)
         val outbound = activeClients.remove(peerDeviceId)
         executor.execute {
             outbound?.let { client ->
@@ -153,6 +155,8 @@ object UsbHandshakeRunner {
                 host = host,
                 port = port,
                 keyManagers = identity.keyManagers,
+                isRevoked = { id -> AndroidTrustStore.isRevoked(id) },
+                expectedRemoteDeviceId = expectedPeerId,
                 timeoutMs = CONNECT_HANDSHAKE_TIMEOUT_MS
             )
             liveRef = client
@@ -218,8 +222,9 @@ object UsbHandshakeRunner {
                     error("Did not receive $expectedType")
                 }
 
+                val isPeerTrusted = isAlreadyTrusted && AndroidTrustStore.isTrusted(peerId)
                 var derivedSas: String? = null
-                if (!isAlreadyTrusted) {
+                if (!isPeerTrusted) {
                     val sasInit = SasPairingInitiator(identity.spkiFingerprint, live.peer.remoteSpkiFingerprint)
                     live.sendControlJson(envelope("sas_commit", JSONObject().put("commitHex", sasInit.commitHex)))
                     val replyNonceEnv = receiveExpectedType("sas_reply_nonce")
@@ -258,7 +263,7 @@ object UsbHandshakeRunner {
                 val firstRttMs = SystemClock.elapsedRealtime() - firstPingMono
                 val handshakeMs = SystemClock.elapsedRealtime() - startMono
 
-                if (isAlreadyTrusted) {
+                if (isPeerTrusted) {
                     dev.coval.app.network.WanAutoDialCoordinator.closeRelay(peerId)
                     AndroidSynergyHub.refreshTrustedPeerMetadata(peerId, hostName, platform, host, port)
                     lastSummary = "已连接「$hostName」"
@@ -272,8 +277,8 @@ object UsbHandshakeRunner {
                 blackBox.log(
                     monoMs = SystemClock.elapsedRealtime(),
                     level = "info",
-                    subsystem = if (isAlreadyTrusted) "session" else "pairing",
-                    event = if (isAlreadyTrusted) "live_${channelTag}_reconnect_ok" else "live_${channelTag}_mtls_sas_ok",
+                    subsystem = if (isPeerTrusted) "session" else "pairing",
+                    event = if (isPeerTrusted) "live_${channelTag}_reconnect_ok" else "live_${channelTag}_mtls_sas_ok",
                     peerDeviceId = peerId,
                     details = mapOf(
                         "channel" to channelTag,
@@ -295,10 +300,17 @@ object UsbHandshakeRunner {
                 }
                 val hbStop = if (platform == "android" || platform == "tablet") LinkHeartbeat.start(live) else null
                 val synergySender: (String) -> Unit = { json -> live.sendControlJson(json) }
-                AndroidSynergyHub.registerSender(peerId, synergySender)
                 val salt = if (bootId <= remoteBootId) "$bootId:$remoteBootId" else "$remoteBootId:$bootId"
                 val cvdtCreds = CvdtProtocol.deriveSessionCredentials(identity.spkiFingerprint, live.peer.remoteSpkiFingerprint, salt)
-                CvdtDataClientPool.registerEndpoint(peerId, host, port, cvdtCreds)
+                var synergyRegistered = false
+                fun ensureTrustedSynergyRegistered() {
+                    if (!synergyRegistered && AndroidTrustStore.isTrusted(peerId)) {
+                        synergyRegistered = true
+                        AndroidSynergyHub.registerSender(peerId, synergySender)
+                        CvdtDataClientPool.registerEndpoint(peerId, host, port, cvdtCreds)
+                    }
+                }
+                if (isPeerTrusted) ensureTrustedSynergyRegistered()
                 var pongSeq = 0L
                 try {
                 while (activeClients[peerId] === live) {
@@ -313,6 +325,7 @@ object UsbHandshakeRunner {
                                     envelope("pong", JSONObject().put("origin", "android"), replyTo = pingId)
                                 )
                             }
+                            ensureTrustedSynergyRegistered()
                             pongSeq++
                             blackBox.log(
                                 monoMs = SystemClock.elapsedRealtime(),
@@ -324,6 +337,7 @@ object UsbHandshakeRunner {
                             )
                         }
                         "pong" -> {
+                            ensureTrustedSynergyRegistered()
                             blackBox.log(
                                 monoMs = SystemClock.elapsedRealtime(),
                                 level = "info",
@@ -336,13 +350,22 @@ object UsbHandshakeRunner {
                             userDisconnectedPeers.add(peerId)
                             break
                         }
-                        else -> AndroidSynergyHub.handleIncomingControl(peerId, hostName, env, synergySender)
+                        else -> {
+                            if (AndroidTrustStore.isTrusted(peerId)) {
+                                ensureTrustedSynergyRegistered()
+                                AndroidSynergyHub.handleIncomingControl(peerId, hostName, env, synergySender)
+                            }
+                        }
                     }
                 }
                 } finally {
                     hbStop?.set(true)
                     AndroidSynergyHub.unregisterSender(peerId, synergySender)
-                    if (activeClients.remove(peerId, live) && !AndroidPeerServer.hasActiveInbound(peerId) && !dev.coval.app.network.WanAutoDialCoordinator.isWanConnected(peerId)) {
+                    val removedActive = activeClients.remove(peerId, live)
+                    if (removedActive && !AndroidPeerServer.hasActiveInbound(peerId)) {
+                        CvdtDataClientPool.unregisterEndpoint(peerId)
+                    }
+                    if (removedActive && !AndroidPeerServer.hasActiveInbound(peerId) && !dev.coval.app.network.WanAutoDialCoordinator.isWanConnected(peerId)) {
                         LivePeerRegistry.markDisconnected(peerId)
                     }
                 }

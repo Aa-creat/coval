@@ -12,13 +12,12 @@ data class TrustedPeer(
     val controlPort: Int
 )
 
-object AndroidTrustStore {
-    private const val PREFS_NAME = "coval_trusted_peers"
-    private const val KEY_PEERS = "peers_json"
-
-    fun loadAll(context: Context): List<TrustedPeer> {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val raw = prefs.getString(KEY_PEERS, null) ?: return emptyList()
+/**
+ * Pure in-memory trust & revocation state codec shared by [AndroidTrustStore] and JVM unit tests.
+ */
+internal object TrustStoreCodec {
+    fun parsePeers(raw: String?): List<TrustedPeer> {
+        if (raw.isNullOrBlank()) return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
             buildList {
@@ -41,20 +40,7 @@ object AndroidTrustStore {
         }.getOrDefault(emptyList())
     }
 
-    fun isTrusted(context: Context, deviceId: String): Boolean =
-        loadAll(context).any { it.deviceId == deviceId }
-
-    fun saveOrUpdate(context: Context, peer: TrustedPeer) {
-        val current = loadAll(context).filterNot { it.deviceId == peer.deviceId } + peer
-        persist(context, current)
-    }
-
-    fun remove(context: Context, deviceId: String) {
-        val updated = loadAll(context).filterNot { it.deviceId == deviceId }
-        persist(context, updated)
-    }
-
-    private fun persist(context: Context, peers: List<TrustedPeer>) {
+    fun serializePeers(peers: List<TrustedPeer>): String {
         val arr = JSONArray()
         peers.forEach { p ->
             arr.put(
@@ -67,9 +53,100 @@ object AndroidTrustStore {
                 }
             )
         }
+        return arr.toString()
+    }
+
+    fun parseRevoked(raw: String?): Set<String> {
+        if (raw.isNullOrBlank()) return emptySet()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildSet {
+                for (i in 0 until arr.length()) {
+                    val id = arr.optString(i, "")
+                    if (id.length == 64) add(id)
+                }
+            }
+        }.getOrDefault(emptySet())
+    }
+
+    fun serializeRevoked(revoked: Set<String>): String {
+        val arr = JSONArray()
+        revoked.sorted().forEach { arr.put(it) }
+        return arr.toString()
+    }
+}
+
+object AndroidTrustStore {
+    private const val PREFS_NAME = "coval_trusted_peers"
+    private const val KEY_PEERS = "peers_json"
+    private const val KEY_REVOKED = "revoked_ids_json"
+
+    @Volatile
+    private var appContext: Context? = null
+
+    fun init(context: Context) {
+        appContext = context.applicationContext
+    }
+
+    fun loadAll(context: Context): List<TrustedPeer> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return TrustStoreCodec.parsePeers(prefs.getString(KEY_PEERS, null))
+    }
+
+    fun loadRevoked(context: Context): Set<String> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return TrustStoreCodec.parseRevoked(prefs.getString(KEY_REVOKED, null))
+    }
+
+    fun isTrusted(context: Context, deviceId: String): Boolean =
+        !isRevoked(context, deviceId) && loadAll(context).any { it.deviceId == deviceId }
+
+    fun isTrusted(deviceId: String): Boolean =
+        appContext?.let { isTrusted(it, deviceId) } == true
+
+    fun isRevoked(context: Context, deviceId: String): Boolean =
+        loadRevoked(context).contains(deviceId)
+
+    fun isRevoked(deviceId: String): Boolean =
+        appContext?.let { isRevoked(it, deviceId) } ?: true
+
+    fun saveOrUpdate(context: Context, peer: TrustedPeer) {
+        check(!isRevoked(context, peer.deviceId)) { "Peer ${peer.deviceId} is revoked." }
+        val current = loadAll(context).filterNot { it.deviceId == peer.deviceId } + peer
+        persistPeers(context, current)
+    }
+
+    fun remove(context: Context, deviceId: String) {
+        val updated = loadAll(context).filterNot { it.deviceId == deviceId }
+        persistPeers(context, updated)
+    }
+
+    fun revoke(context: Context, deviceId: String) {
+        val updatedPeers = loadAll(context).filterNot { it.deviceId == deviceId }
+        val updatedRevoked = loadRevoked(context) + deviceId
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putString(KEY_PEERS, arr.toString())
+            .putString(KEY_PEERS, TrustStoreCodec.serializePeers(updatedPeers))
+            .putString(KEY_REVOKED, TrustStoreCodec.serializeRevoked(updatedRevoked))
+            .apply()
+    }
+
+    fun clearRevoked(context: Context, deviceId: String) {
+        val updated = loadRevoked(context) - deviceId
+        persistRevoked(context, updated)
+    }
+
+    private fun persistPeers(context: Context, peers: List<TrustedPeer>) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_PEERS, TrustStoreCodec.serializePeers(peers))
+            .apply()
+    }
+
+    private fun persistRevoked(context: Context, revoked: Set<String>) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_REVOKED, TrustStoreCodec.serializeRevoked(revoked))
             .apply()
     }
 }
