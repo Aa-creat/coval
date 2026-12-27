@@ -433,5 +433,8 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
     public ValueTask SendMediaSignalAsync(string peerId, RtcSignalPayload signal) =>
         new(TrySendPeerControlAsync(peerId, MediaHub.BuildSignalEnvelope(signal, MonotonicClock.NowMs()), CancellationToken.None));
 
+    public ValueTask SendInputEventAsync(string peerId, InputEventPayload input) =>
+        new(TrySendPeerControlAsync(peerId, MediaHub.BuildInputEnvelope(input, MonotonicClock.NowMs()), CancellationToken.None));
+
     public void Dispose() { Phase3MediaUiHelper.DetachRuntime(); foreach (var cts in _pendingUnmounts.Values) { try { cts.Cancel(); cts.Dispose(); } catch { } } _pendingUnmounts.Clear(); if (_clipboardHooked) { Clipboard.ContentChanged -= OnLocalClipboardChanged; Clipboard.HistoryChanged -= OnLocalClipboardHistoryChanged; _clipboardHooked = false; } _winFspHost.Dispose(); _cvdtPool.Dispose(); }
 }

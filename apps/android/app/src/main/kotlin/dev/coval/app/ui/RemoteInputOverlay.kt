@@ -14,6 +14,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
@@ -30,8 +32,12 @@ import kotlinx.coroutines.delay
 fun RemoteInputOverlay(
     peerId: String,
     enabled: Boolean,
+    videoWidth: Int = 0,
+    videoHeight: Int = 0,
     modifier: Modifier = Modifier
 ) {
+    val latestVideoW by rememberUpdatedState(videoWidth)
+    val latestVideoH by rememberUpdatedState(videoHeight)
     LaunchedEffect(peerId, enabled) {
         if (!enabled) return@LaunchedEffect
         while (true) {
@@ -64,8 +70,23 @@ fun RemoteInputOverlay(
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val w = size.width.coerceAtLeast(1).toFloat()
                     val h = size.height.coerceAtLeast(1).toFloat()
-                    fun toAbsX(px: Float): Float = ((px / w).coerceIn(0f, 1f) * 65535f)
-                    fun toAbsY(py: Float): Float = ((py / h).coerceIn(0f, 1f) * 65535f)
+                    val availRatio = w / h
+                    val vw = latestVideoW
+                    val vh = latestVideoH
+                    val videoRatio = if (vw > 0 && vh > 0) (vw.toFloat() / vh.toFloat()).coerceIn(0.38f, 2.6f) else availRatio
+                    val videoW: Float
+                    val videoH: Float
+                    if (videoRatio > availRatio) {
+                        videoW = w
+                        videoH = (w / videoRatio).coerceAtLeast(1f)
+                    } else {
+                        videoH = h
+                        videoW = (h * videoRatio).coerceAtLeast(1f)
+                    }
+                    val offsetX = (w - videoW) * 0.5f
+                    val offsetY = (h - videoH) * 0.5f
+                    fun toAbsX(px: Float): Float = (((px - offsetX) / videoW).coerceIn(0f, 1f) * 65535f)
+                    fun toAbsY(py: Float): Float = (((py - offsetY) / videoH).coerceIn(0f, 1f) * 65535f)
 
                     var leftDownSent = false
                     var lastTwoFingerY = Float.NaN

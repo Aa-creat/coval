@@ -9,6 +9,8 @@ import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,6 +60,9 @@ fun countGrantedPermissions(context: Context): Pair<Int, Int> {
         isAllFilesAccessGranted(),
         isNotificationPermissionGranted(context),
         isBluetoothPermissionsGranted(context),
+        isCameraPermissionGranted(context),
+        isRecordAudioPermissionGranted(context),
+        isAccessibilityServiceEnabled(context),
         isBatteryOptimizationIgnored(context),
         isNotificationListenerEnabled(context)
     )
@@ -75,6 +80,9 @@ fun PermissionsSubPage(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var refreshTick by remember { mutableIntStateOf(0) }
+    val runtimePermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { refreshTick++ }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -112,6 +120,33 @@ fun PermissionsSubPage(
                 granted = isBluetoothPermissionsGranted(context),
                 actionLabel = "前往设置",
                 onAction = { onOpenAppBackgroundSettings() }
+            ),
+            PermissionStatusItem(
+                title = "相机权限（手机虚拟摄像头）",
+                description = "用于将本机前置/后置摄像头作为电脑的实时虚拟摄像头",
+                granted = isCameraPermissionGranted(context),
+                actionLabel = "前往授权",
+                onAction = {
+                    if (isCameraPermissionGranted(context)) onOpenAppBackgroundSettings()
+                    else runtimePermLauncher.launch(Manifest.permission.CAMERA)
+                }
+            ),
+            PermissionStatusItem(
+                title = "麦克风权限（投屏伴音与虚拟麦克风）",
+                description = "用于投屏同步本机系统声音，以及向电脑传输实时语音",
+                granted = isRecordAudioPermissionGranted(context),
+                actionLabel = "前往授权",
+                onAction = {
+                    if (isRecordAudioPermissionGranted(context)) onOpenAppBackgroundSettings()
+                    else runtimePermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            ),
+            PermissionStatusItem(
+                title = "无障碍服务（跨屏反控）",
+                description = "用于允许电脑或已配对设备通过鼠标/触控反向操作本机屏幕",
+                granted = isAccessibilityServiceEnabled(context),
+                actionLabel = "前往开启",
+                onAction = { openAccessibilitySettings(context) }
             ),
             PermissionStatusItem(
                 title = "忽略电池优化",
@@ -231,6 +266,18 @@ private fun isBluetoothPermissionsGranted(context: Context): Boolean {
     return btOk && p2pOk && lanOk
 }
 
+private fun isCameraPermissionGranted(context: Context): Boolean =
+    ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+private fun isRecordAudioPermissionGranted(context: Context): Boolean =
+    ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+private fun isAccessibilityServiceEnabled(context: Context): Boolean {
+    if (dev.coval.app.service.CovalAccessibilityService.isRunning()) return true
+    val flat = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+    return flat.contains(context.packageName)
+}
+
 private fun isBatteryOptimizationIgnored(context: Context): Boolean =
     context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true
 
@@ -255,4 +302,8 @@ private fun openAppNotificationSettings(context: Context) {
 
 private fun openNotificationListenerSettings(context: Context) {
     runCatching { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+}
+
+private fun openAccessibilitySettings(context: Context) {
+    runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
 }

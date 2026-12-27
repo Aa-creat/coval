@@ -2,4 +2,5 @@
 <resources>
     <string name="app_name">Coval</string>
     <string name="ime_name">Coval 跨屏输入键盘</string>
+    <string name="accessibility_service_desc">允许已配对的电脑或设备在投屏时反向点击与滑动本机屏幕</string>
 </resources>
