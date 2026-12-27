@@ -187,6 +187,7 @@ class AndroidScreenCastEngine(
                 var emitAu: Triple<Int, ByteArray, Long>? = null
                 var emitW = 0
                 var emitH = 0
+                var emitEpoch = 0
                 val keepGoing = codecRwLock.read {
                     val enc = codec ?: return@read false
                     val idx = runCatching { enc.dequeueOutputBuffer(info, 5_000L) }.getOrDefault(-1)
@@ -210,6 +211,7 @@ class AndroidScreenCastEngine(
                                     emitAu = Triple(flags, bytes, SystemClock.elapsedRealtimeNanos() / 1000L)
                                     emitW = width
                                     emitH = height
+                                    emitEpoch = streamEpoch.get() and 0xFF
                                 }
                             }
                         }
@@ -221,9 +223,8 @@ class AndroidScreenCastEngine(
                 if (!keepGoing) break
                 emitAu?.let { (flags, bytes, captureUs) ->
                     onEncodedAccessUnit?.invoke(flags, emitW, emitH, captureUs, bytes)
-                    val epoch = streamEpoch.get() and 0xFF
                     val fid = frameSeq.getAndIncrement()
-                    val frags = MediaFragmenter.fragment(epoch, fid, flags, captureUs, bytes)
+                    val frags = MediaFragmenter.fragment(emitEpoch, fid, flags, captureUs, bytes)
                     frags.forEach(onFragmentReady)
                 }
             }
