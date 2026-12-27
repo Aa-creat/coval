@@ -1,11 +1,21 @@
 package dev.coval.app
 
 import android.content.pm.ServiceInfo
+import dev.coval.app.security.AndroidTrustStore
 import dev.coval.app.service.MediaFgsTypePolicy
 import dev.coval.app.usb.UsbCallerUidGuard
+import dev.coval.app.vfs.CvdtDataClientPool
+import dev.coval.app.vfs.CvdtDataServer
+import dev.coval.core.transport.CvdtHandshakeStatus
+import dev.coval.core.transport.CvdtProtocol
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 
 class AppComplianceGuardsTest {
     @Test
@@ -42,5 +52,34 @@ class AppComplianceGuardsTest {
         assertThrows(IllegalArgumentException::class.java) {
             MediaFgsTypePolicy.computeDynamicTypeMask(false, false, false)
         }
+    }
+
+    @Test
+    fun androidTrustStoreFailsClosedWithoutContext() {
+        val sampleId = "a".repeat(64)
+        assertFalse(AndroidTrustStore.isTrusted(sampleId))
+        org.junit.Assert.assertTrue(AndroidTrustStore.isRevoked(sampleId))
+    }
+
+    @Test
+    fun cvdtServerRejectsUnregisteredPeerAndUnregisterClearsSession() {
+        val peerId = "b".repeat(64)
+        val fpA = ByteArray(32) { 0x11 }
+        val fpB = ByteArray(32) { 0x22 }
+        val creds = CvdtProtocol.deriveSessionCredentials(fpA, fpB, "bootA:bootB")
+
+        val handshakeRest = ByteArray(CvdtProtocol.HANDSHAKE_BYTES - 4).apply {
+            this[0] = CvdtProtocol.PROTO_VERSION
+            System.arraycopy(creds.sessionId16, 0, this, 1, 16)
+            System.arraycopy(creds.poolToken32, 0, this, 17, 32)
+        }
+        val out = ByteArrayOutputStream()
+        CvdtDataServer.handleConnection(peerId, ByteArrayInputStream(handshakeRest), out)
+        assertEquals(CvdtHandshakeStatus.ERR_STALE_SESSION, out.toByteArray()[0])
+
+        CvdtDataClientPool.registerEndpoint(peerId, "192.168.1.50", 47820, creds)
+        assertNotNull(CvdtDataServer.getSession(peerId))
+        CvdtDataClientPool.unregisterEndpoint(peerId)
+        assertNull(CvdtDataServer.getSession(peerId))
     }
 }

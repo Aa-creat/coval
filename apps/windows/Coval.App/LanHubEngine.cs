@@ -101,6 +101,7 @@ internal sealed class LanHubEngine : IDisposable
     public void OnPeerRevoked(string deviceId, string displayName)
     {
         lock (_userDisconnectedPeers) { _userDisconnectedPeers.Add(deviceId); }
+        WanAutoDialCoordinator.CloseWanSession(deviceId);
         _ = CloseActivePeerLinkAsync(deviceId, sendDisconnectFrame: true);
         _synergyHub.ForceUnmountPeer(deviceId);
         SetStatus($"已取消与「{displayName}」的配对");
@@ -227,11 +228,13 @@ internal sealed class LanHubEngine : IDisposable
                 string streamKind = await transport.PeekStreamKindAsync(connCts.Token);
                 if (streamKind == "CVDT")
                 {
+                    if (!_trustStore.IsTrusted(transport.PeerDeviceId)) return;
                     await _synergyHub.HandleIncomingCvdtStreamAsync(transport, connCts.Token);
                     return;
                 }
                 if (streamKind == "CVMD")
                 {
+                    if (!_trustStore.IsTrusted(transport.PeerDeviceId)) return;
                     string? dispName = _trustStore.ListTrusted().FirstOrDefault(p => p.DeviceId == transport.PeerDeviceId)?.DisplayName;
                     await Phase3MediaUiHelper.HandleIncomingCvmdStreamAsync(_synergyHub, transport, dispName, connCts.Token);
                     return;
@@ -241,8 +244,6 @@ internal sealed class LanHubEngine : IDisposable
                 string peerId = transport.PeerDeviceId;
                 connectedPeerId = peerId;
                 connectedPeerName = peerName;
-                RememberPeerEndpoint(peerId, transport.RemoteHostAddress, DefaultControlPort);
-                _synergyHub.RegisterCvdtSession(peerId, transport, _sessionMgr.BootId, session.Descriptor.RemoteBootId, DefaultControlPort);
 
                 if (_trustStore.IsTrusted(peerId))
                 {
@@ -254,7 +255,7 @@ internal sealed class LanHubEngine : IDisposable
                 }
 
                 Task? heartbeatTask = null;
-                await RunControlLoopAsync(transport, peerId, peerName, session.RemoteManifest.Platform, myToken, allowSas: true, startHeartbeatImmediately: false, connCts, () => heartbeatTask ??= RunActiveHeartbeatSenderAsync(transport, connCts.Token), async () => { if (heartbeatTask is not null) { try { await heartbeatTask; } catch { } } });
+                await RunControlLoopAsync(transport, peerId, peerName, session.RemoteManifest.Platform, transport.RemoteHostAddress, DefaultControlPort, session.Descriptor.RemoteBootId, myToken, allowSas: true, startHeartbeatImmediately: false, connCts, () => heartbeatTask ??= RunActiveHeartbeatSenderAsync(transport, connCts.Token), async () => { if (heartbeatTask is not null) { try { await heartbeatTask; } catch { } } });
             }
         }
         catch { }
@@ -322,8 +323,6 @@ internal sealed class LanHubEngine : IDisposable
                 string peerName = session.RemoteManifest.DeviceName;
                 connectedPeerId = peerId;
                 connectedPeerName = peerName;
-                RememberPeerEndpoint(peerId, host, port);
-                _synergyHub.RegisterCvdtSession(peerId, transport, _sessionMgr.BootId, session.Descriptor.RemoteBootId, port);
 
                 if (!_trustStore.IsTrusted(peerId))
                 {
@@ -344,7 +343,7 @@ internal sealed class LanHubEngine : IDisposable
                 long now = MonotonicClock.NowMs();
                 await transport.SendControlAsync(new ControlEnvelope(5, $"pc-ping-{now}", null, now, "ping", firstPing.RootElement.Clone()), connCts.Token);
                 Task heartbeatTask = RunActiveHeartbeatSenderAsync(transport, connCts.Token);
-                await RunControlLoopAsync(transport, peerId, peerName, session.RemoteManifest.Platform, myToken, allowSas: false, startHeartbeatImmediately: true, connCts, () => heartbeatTask, async () => { try { await heartbeatTask; } catch { } });
+                await RunControlLoopAsync(transport, peerId, peerName, session.RemoteManifest.Platform, host, port, session.Descriptor.RemoteBootId, myToken, allowSas: false, startHeartbeatImmediately: true, connCts, () => heartbeatTask, async () => { try { await heartbeatTask; } catch { } });
             }
         }
         catch (Exception ex) { if (connectedPeerId is null) SetStatus($"未能连接到 {host}（{ex.GetType().Name}）"); }
@@ -356,7 +355,8 @@ internal sealed class LanHubEngine : IDisposable
     }
 
     private async Task RunControlLoopAsync(
-        LanTlsSessionTransport transport, string peerId, string peerName, string peerPlatform, long myToken,
+        LanTlsSessionTransport transport, string peerId, string peerName, string peerPlatform,
+        string remoteHost, int remotePort, string remoteBootId, long myToken,
         bool allowSas, bool startHeartbeatImmediately, CancellationTokenSource connCts,
         Func<Task> ensureHeartbeat, Func<Task> awaitHeartbeat)
     {
@@ -364,7 +364,13 @@ internal sealed class LanHubEngine : IDisposable
         bool synergyRegistered = false;
         void EnsureTrustedSynergy()
         {
-            if (!synergyRegistered && _trustStore.IsTrusted(peerId)) { synergyRegistered = true; _synergyHub.RegisterTransport(peerId, peerName, peerPlatform, transport); }
+            if (!synergyRegistered && _trustStore.IsTrusted(peerId))
+            {
+                synergyRegistered = true;
+                RememberPeerEndpoint(peerId, remoteHost, remotePort);
+                _synergyHub.RegisterCvdtSession(peerId, transport, _sessionMgr.BootId, remoteBootId, remotePort);
+                _synergyHub.RegisterTransport(peerId, peerName, peerPlatform, transport);
+            }
         }
         EnsureTrustedSynergy();
         try
