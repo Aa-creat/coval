@@ -162,6 +162,7 @@ class MainActivity : ComponentActivity() {
                 pendingCastTargetPeerId = reqPeer
                 pullCastProjectionLauncher.launch(mgr.createScreenCaptureIntent())
             }
+            dev.coval.app.ui.RemoteVcamRequestEffect()
 
             LaunchedEffect(Unit) {
                 if (!hasNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

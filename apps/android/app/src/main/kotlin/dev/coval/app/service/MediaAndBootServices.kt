@@ -53,9 +53,14 @@ class MediaCastForegroundService : Service() {
         private const val CHANNEL_ID = "coval_media_channel"
         private const val NOTIFICATION_ID = 1002
         const val ACTION_STOP = "dev.coval.app.action.STOP_MEDIA_CAST"
+        const val EXTRA_STOP_TARGET = "stop_target"
+        const val STOP_TARGET_ALL = "all"
+        const val STOP_TARGET_CAST = "screen_cast"
+        const val STOP_TARGET_VCAM = "virtual_cam"
         const val EXTRA_HAS_PROJECTION = "has_projection"
         const val EXTRA_HAS_CAMERA = "has_camera"
         const val EXTRA_HAS_MIC = "has_mic"
+        const val EXTRA_USE_FRONT_CAMERA = "use_front_camera"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
         const val EXTRA_PEER_ID = "peer_id"
@@ -66,11 +71,25 @@ class MediaCastForegroundService : Service() {
     }
 
     private var castEngine: AndroidScreenCastEngine? = null
+    private var virtualCamStreamer: dev.coval.app.media.AndroidVirtualCamStreamer? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            AndroidMediaSessionHub.stopActiveCast()
-            stopSelf()
+            val target = intent.getStringExtra(EXTRA_STOP_TARGET) ?: STOP_TARGET_ALL
+            if (target == STOP_TARGET_VCAM || target == STOP_TARGET_ALL) {
+                virtualCamStreamer?.stop()
+                virtualCamStreamer = null
+                AndroidMediaSessionHub.setVirtualCamActive(false)
+            }
+            if (target == STOP_TARGET_CAST || target == STOP_TARGET_ALL) {
+                castEngine?.stop()
+                castEngine = null
+                AndroidMediaSessionHub.stopActiveCast()
+                dev.coval.app.media.CvmdMediaTransport.stopOutbound(dev.coval.app.media.CvmdMediaTransport.OWNER_SCREEN_CAST)
+            }
+            if (castEngine == null && virtualCamStreamer == null) {
+                stopSelf()
+            }
             return START_NOT_STICKY
         }
 
@@ -79,7 +98,11 @@ class MediaCastForegroundService : Service() {
         val hasMic = intent?.getBooleanExtra(EXTRA_HAS_MIC, false) ?: false
 
         val mask = runCatching {
-            MediaFgsTypePolicy.computeDynamicTypeMask(hasProjection, hasCamera, hasMic)
+            MediaFgsTypePolicy.computeDynamicTypeMask(
+                hasActiveMediaProjectionToken = hasProjection || castEngine != null,
+                isCameraStreamingAndGranted = hasCamera || virtualCamStreamer != null,
+                isMicStreamingAndGranted = hasMic
+            )
         }.getOrElse {
             stopSelf()
             return START_NOT_STICKY
@@ -100,8 +123,41 @@ class MediaCastForegroundService : Service() {
 
         if (hasProjection) {
             startScreenProjectionIfProvided(intent)
+        } else if (hasCamera) {
+            startVirtualCameraIfProvided(intent, hasMic)
         }
         return START_NOT_STICKY
+    }
+
+    private fun startVirtualCameraIfProvided(intent: Intent?, enableMic: Boolean) {
+        val peerId = intent?.getStringExtra(EXTRA_PEER_ID).orEmpty()
+        if (peerId.isBlank()) {
+            stopSelf()
+            return
+        }
+        val useFront = intent?.getBooleanExtra(EXTRA_USE_FRONT_CAMERA, false) ?: false
+        virtualCamStreamer?.stop()
+        lateinit var streamer: dev.coval.app.media.AndroidVirtualCamStreamer
+        streamer = dev.coval.app.media.AndroidVirtualCamStreamer(
+            context = this,
+            peerId = peerId,
+            useFrontCamera = useFront,
+            enableMic = enableMic,
+            onStopped = {
+                if (virtualCamStreamer === streamer) {
+                    virtualCamStreamer = null
+                    AndroidMediaSessionHub.setVirtualCamActive(false)
+                    if (castEngine == null) stopSelf()
+                }
+            }
+        )
+        virtualCamStreamer = streamer
+        val ok = streamer.start()
+        AndroidMediaSessionHub.setVirtualCamActive(ok)
+        if (!ok) {
+            virtualCamStreamer = null
+            if (castEngine == null) stopSelf()
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -111,6 +167,9 @@ class MediaCastForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        virtualCamStreamer?.stop()
+        virtualCamStreamer = null
+        AndroidMediaSessionHub.setVirtualCamActive(false)
         dev.coval.app.media.CvmdMediaTransport.stopOutbound()
         castEngine?.stop()
         castEngine = null
@@ -143,7 +202,11 @@ class MediaCastForegroundService : Service() {
         // Stop any previous cast cleanly BEFORE opening the new outbound CVMD transport!
         castEngine = null
         AndroidMediaSessionHub.stopActiveCast()
-        dev.coval.app.media.CvmdMediaTransport.startOutbound(this, peerId)
+        dev.coval.app.media.CvmdMediaTransport.startOutbound(
+            this,
+            peerId,
+            dev.coval.app.media.CvmdMediaTransport.OWNER_SCREEN_CAST
+        )
         lateinit var engine: AndroidScreenCastEngine
         engine = AndroidScreenCastEngine(
             projection = projection,
@@ -160,8 +223,8 @@ class MediaCastForegroundService : Service() {
             onStopped = {
                 if (castEngine === engine) {
                     castEngine = null
-                    dev.coval.app.media.CvmdMediaTransport.stopOutbound()
-                    stopSelf()
+                    dev.coval.app.media.CvmdMediaTransport.stopOutbound(dev.coval.app.media.CvmdMediaTransport.OWNER_SCREEN_CAST)
+                    if (virtualCamStreamer == null) stopSelf()
                 }
             }
         )

@@ -71,13 +71,7 @@ internal static class Phase3MediaUiHelper
         var dq = hub.UiDispatcher;
         if (dq is null) { LogDiag("Incoming CVMD aborted: UiDispatcher is null"); return; }
 
-        var viewer = ActiveViewers.AddOrUpdate(
-            peerId,
-            _ => new WindowsScreenCastWindow(hub, peerId, titleName, dq),
-            (_, old) => old.IsClosed ? new WindowsScreenCastWindow(hub, peerId, titleName, dq) : old);
-        viewer.OpenPlaceholderWindow();
-        hub.TriggerUiRefresh();
-
+        WindowsScreenCastWindow? viewer = null;
         int lastW = 0, lastH = 0;
         byte lastCodec = 0xFF;
         using var audioPlayer = new WindowsAudioPlaybackEngine { IsMuted = _incomingAudioMuted };
@@ -92,6 +86,26 @@ internal static class Phase3MediaUiHelper
                     audioPlayer.IsMuted = _incomingAudioMuted;
                     audioPlayer.EnqueuePcm16(frame.Value.Payload, frame.Value.Width, frame.Value.Height);
                     continue;
+                }
+                if (CvmdStreamProtocol.IsVirtualCamFrame(frame.Value.Flags))
+                {
+                    VirtualCamSessionController.IngestNv12Frame(
+                        peerId, frame.Value.Width, frame.Value.Height, frame.Value.CaptureMonoUs, frame.Value.Payload, hub);
+                    continue;
+                }
+                if (CvmdStreamProtocol.IsVirtualMicFrame(frame.Value.Flags))
+                {
+                    VirtualCamSessionController.IngestMicPcm(peerId, frame.Value.Width, frame.Value.Height, frame.Value.Payload);
+                    continue;
+                }
+                if (viewer is null)
+                {
+                    viewer = ActiveViewers.AddOrUpdate(
+                        peerId,
+                        _ => new WindowsScreenCastWindow(hub, peerId, titleName, dq),
+                        (_, old) => old.IsClosed ? new WindowsScreenCastWindow(hub, peerId, titleName, dq) : old);
+                    viewer.OpenPlaceholderWindow();
+                    hub.TriggerUiRefresh();
                 }
                 if (frame.Value.Width > 0 && frame.Value.Height > 0)
                 {
@@ -116,6 +130,7 @@ internal static class Phase3MediaUiHelper
         finally
         {
             if (ActiveViewers.TryRemove(peerId, out var w)) w.Close();
+            VirtualCamSessionController.OnPeerStreamEnded(peerId, hub);
             hub.TriggerUiRefresh();
         }
     }
@@ -302,6 +317,19 @@ internal static class Phase3MediaUiHelper
             actions.Add(stopBtn);
         }
 
+        bool vcamForPeer = VirtualCamSessionController.IsActive && VirtualCamSessionController.ActivePeerId == targetPeer.DeviceId;
+        var vcamBtn = new Button
+        {
+            Content = vcamForPeer ? "停止虚拟摄像头" : $"使用「{targetPeer.DisplayName}」摄像头",
+            CornerRadius = new CornerRadius(8)
+        };
+        vcamBtn.Click += async (_, _) =>
+        {
+            if (vcamForPeer) await VirtualCamSessionController.StopAsync(hub);
+            else await VirtualCamSessionController.StartFromPeerAsync(hub, targetPeer.DeviceId, targetPeer.DisplayName);
+        };
+        actions.Add(vcamBtn);
+
         var muteBtn = new Button
         {
             Content = _incomingAudioMuted ? "投屏声音：已静音" : "投屏声音：已开启",
@@ -311,6 +339,10 @@ internal static class Phase3MediaUiHelper
         actions.Add(muteBtn);
 
         panel.Children.Add(UiLayoutHelpers.CreateFlowGroup(actions, maxPerRow: 2));
+        if (VirtualCamSessionController.IsActive)
+        {
+            panel.Children.Add(new TextBlock { Text = VirtualCamSessionController.StatusText, Opacity = 0.78, FontSize = 12, TextWrapping = TextWrapping.Wrap });
+        }
         return AppLocalState.WrapFluentCard(panel);
     }
 

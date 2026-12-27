@@ -27,7 +27,21 @@ object AndroidMediaSessionHub {
     val activeSession: StateFlow<ActiveMediaSessionState?> = _activeSession.asStateFlow()
     private val _pendingCastRequestPeerId = MutableStateFlow<String?>(null)
     val pendingCastRequestPeerId: StateFlow<String?> = _pendingCastRequestPeerId.asStateFlow()
+    private val _isVirtualCamActive = MutableStateFlow(false)
+    val isVirtualCamActive: StateFlow<Boolean> = _isVirtualCamActive.asStateFlow()
+    private val _pendingVcamRequestPeerId = MutableStateFlow<String?>(null)
+    val pendingVcamRequestPeerId: StateFlow<String?> = _pendingVcamRequestPeerId.asStateFlow()
+    private val _vcamStopTick = MutableStateFlow(0L)
+    val vcamStopTick: StateFlow<Long> = _vcamStopTick.asStateFlow()
     val wanBackoff = WanBackoffScheduler()
+
+    fun setVirtualCamActive(active: Boolean) {
+        _isVirtualCamActive.value = active
+    }
+
+    fun consumePendingVcamRequest() {
+        _pendingVcamRequestPeerId.value = null
+    }
 
     fun consumePendingCastRequest() {
         _pendingCastRequestPeerId.value = null
@@ -139,6 +153,14 @@ object AndroidMediaSessionHub {
         when (kind) {
             "cast_request" -> {
                 _pendingCastRequestPeerId.value = peerId
+            }
+            "vcam_start" -> {
+                _pendingVcamRequestPeerId.value = peerId
+            }
+            "vcam_stop" -> {
+                _pendingVcamRequestPeerId.value = null
+                _isVirtualCamActive.value = false
+                _vcamStopTick.value = _vcamStopTick.value + 1L
             }
             "offer" -> {
                 val sdp = payload.optString("sdp")

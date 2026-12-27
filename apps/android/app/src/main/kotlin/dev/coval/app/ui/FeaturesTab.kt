@@ -261,11 +261,15 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
                                             cast.peerId,
                                             AndroidMediaSessionHub.buildSignalEnvelope(dev.coval.core.media.RtcSignalPayload(cast.sessionId, "stop"))
                                         )
-                                        dev.coval.app.media.CvmdMediaTransport.stopOutbound()
+                                        dev.coval.app.media.CvmdMediaTransport.stopOutbound(dev.coval.app.media.CvmdMediaTransport.OWNER_SCREEN_CAST)
                                         AndroidMediaSessionHub.stopActiveCast()
                                         context.startService(
                                             Intent(context, dev.coval.app.service.MediaCastForegroundService::class.java).apply {
                                                 action = dev.coval.app.service.MediaCastForegroundService.ACTION_STOP
+                                                putExtra(
+                                                    dev.coval.app.service.MediaCastForegroundService.EXTRA_STOP_TARGET,
+                                                    dev.coval.app.service.MediaCastForegroundService.STOP_TARGET_CAST
+                                                )
                                             }
                                         )
                                         feedbackBanner = "已停止向「$targetName」共享屏幕"
