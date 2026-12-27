@@ -3,6 +3,7 @@ package dev.coval.app.media
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.ImageFormat
+import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
@@ -83,7 +84,20 @@ class AndroidVirtualCamStreamer(
 
         CvmdMediaTransport.startOutbound(context, peerId, CvmdMediaTransport.OWNER_VIRTUAL_CAM)
         if (enableMic) startMicLoop()
+        openCameraWithRetry(cm, camId, reader, handler, attempt = 0)
+        return true
+    }
 
+    @SuppressLint("MissingPermission")
+    private fun openCameraWithRetry(
+        cm: CameraManager,
+        camId: String,
+        reader: ImageReader,
+        handler: Handler,
+        attempt: Int
+    ) {
+        if (!running.get()) return
+        android.util.Log.i("CovalVCam", "openCamera id=$camId front=$useFrontCamera attempt=$attempt")
         runCatching {
             cm.openCamera(camId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
@@ -102,14 +116,29 @@ class AndroidVirtualCamStreamer(
 
                 override fun onError(camera: CameraDevice, error: Int) {
                     camera.close()
-                    stop()
+                    android.util.Log.w("CovalVCam", "openCamera onError=$error attempt=$attempt")
+                    if (running.get() && attempt < 3 &&
+                        (error == ERROR_CAMERA_IN_USE || error == ERROR_MAX_CAMERAS_IN_USE)
+                    ) {
+                        handler.postDelayed({ openCameraWithRetry(cm, camId, reader, handler, attempt + 1) }, 250L)
+                    } else {
+                        stop()
+                    }
                 }
             }, handler)
-        }.onFailure {
-            stop()
-            return false
+        }.onFailure { err ->
+            android.util.Log.w("CovalVCam", "openCamera throw ${err.javaClass.simpleName} attempt=$attempt")
+            val transient = err is CameraAccessException && (
+                err.reason == CameraAccessException.CAMERA_IN_USE ||
+                    err.reason == CameraAccessException.MAX_CAMERAS_IN_USE ||
+                    err.reason == CameraAccessException.CAMERA_DISCONNECTED
+                )
+            if (transient && running.get() && attempt < 3) {
+                handler.postDelayed({ openCameraWithRetry(cm, camId, reader, handler, attempt + 1) }, 250L)
+            } else {
+                stop()
+            }
         }
-        return true
     }
 
     @Suppress("DEPRECATION")
@@ -126,6 +155,10 @@ class AndroidVirtualCamStreamer(
                     runCatching {
                         val req = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                             addTarget(surface)
+                            set(android.hardware.camera2.CaptureRequest.CONTROL_MODE, android.hardware.camera2.CaptureRequest.CONTROL_MODE_AUTO)
+                            set(android.hardware.camera2.CaptureRequest.CONTROL_AE_MODE, android.hardware.camera2.CaptureRequest.CONTROL_AE_MODE_ON)
+                            set(android.hardware.camera2.CaptureRequest.CONTROL_AWB_MODE, android.hardware.camera2.CaptureRequest.CONTROL_AWB_MODE_AUTO)
+                            set(android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE, android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
                         }.build()
                         session.setRepeatingRequest(req, null, handler)
                     }

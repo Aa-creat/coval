@@ -32,6 +32,8 @@ internal static class Phase3MediaUiHelper
         catch { }
     }
 
+    public static bool IsIncomingAudioMuted => _incomingAudioMuted;
+
     public static bool HasActiveViewer(string peerId) =>
         ActiveViewers.ContainsKey(peerId);
 
@@ -236,28 +238,127 @@ internal static class Phase3MediaUiHelper
         }
     }
 
+    public static Border BuildGlobalCastCard(
+        Phase2SynergyHub hub,
+        IReadOnlyList<TrustedPeerRecord> onlinePeers,
+        Action onOpenMore)
+    {
+        var castPanel = new StackPanel { Spacing = 10 };
+        var castHeader = new Grid { ColumnSpacing = 8 };
+        castHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        castHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        titleRow.Children.Add(new FontIcon { Glyph = "\uE7F4", FontSize = 18 });
+        titleRow.Children.Add(new TextBlock { Text = "屏幕共享与虚拟外设", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        Grid.SetColumn(titleRow, 0);
+        castHeader.Children.Add(titleRow);
+
+        var headerActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var muteBtn = new Button
+        {
+            Content = _incomingAudioMuted ? "声音：静音" : "声音：开启",
+            FontSize = 12,
+            Padding = new Thickness(10, 4, 10, 4),
+            CornerRadius = new CornerRadius(8)
+        };
+        muteBtn.Click += (_, _) => { _incomingAudioMuted = !_incomingAudioMuted; hub.TriggerUiRefresh(); };
+        headerActions.Children.Add(muteBtn);
+
+        var moreBtn = new Button { Content = "更多设置", FontSize = 12, Padding = new Thickness(10, 4, 10, 4), CornerRadius = new CornerRadius(8) };
+        moreBtn.Click += (_, _) => onOpenMore();
+        headerActions.Children.Add(moreBtn);
+        Grid.SetColumn(headerActions, 1);
+        castHeader.Children.Add(headerActions);
+        castPanel.Children.Add(castHeader);
+
+        if (GetActiveSenderTarget(hub) is { } castingTo)
+        {
+            var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+            bar.Children.Add(new TextBlock { Text = $"● 正在向「{castingTo.PeerName}」提供屏幕画面", FontSize = 12, Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 34, 197, 94)), VerticalAlignment = VerticalAlignment.Center });
+            var stopBtn = new Button { Content = "停止共享", FontSize = 12, Padding = new Thickness(10, 4, 10, 4), CornerRadius = new CornerRadius(8) };
+            stopBtn.Click += (_, _) => StopActiveSender(hub);
+            bar.Children.Add(stopBtn);
+            castPanel.Children.Add(bar);
+        }
+
+        if (onlinePeers.Count == 0)
+        {
+            castPanel.Children.Add(new TextBlock { Text = "连接设备后，可在此一键查看屏幕、开启投屏声音同步或使用手机虚拟摄像头。", FontSize = 12, Opacity = 0.68, TextWrapping = TextWrapping.Wrap });
+        }
+        else
+        {
+            foreach (TrustedPeerRecord p in onlinePeers)
+            {
+                TrustedPeerRecord cap = p;
+                var peerRow = new Grid { ColumnSpacing = 8 };
+                peerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                peerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+                bool active = HasActiveViewer(cap.DeviceId);
+                Button castBtn = AppLocalState.CreatePrimaryButton(string.Empty);
+                castBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
+                castBtn.Content = new TextBlock
+                {
+                    Text = active ? $"打开「{cap.DisplayName}」窗口" : $"查看「{cap.DisplayName}」屏幕",
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                };
+                castBtn.Click += async (_, _) =>
+                {
+                    try
+                    {
+                        if (HasActiveViewer(cap.DeviceId)) FocusViewer(cap.DeviceId);
+                        else await hub.SendMediaSignalAsync(cap.DeviceId, new RtcSignalPayload($"pull-{Environment.TickCount64:x}", "cast_request"));
+                    }
+                    catch (Exception ex) { LogDiag($"castBtn EX: {ex.Message}"); }
+                };
+                Grid.SetColumn(castBtn, 0);
+                peerRow.Children.Add(castBtn);
+
+                bool vcamForPeer = VirtualCamSessionController.IsActive && VirtualCamSessionController.ActivePeerId == cap.DeviceId;
+                var vcamBtn = new Button
+                {
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    CornerRadius = new CornerRadius(8),
+                    Content = new TextBlock
+                    {
+                        Text = vcamForPeer ? $"停止「{cap.DisplayName}」摄像头" : $"使用「{cap.DisplayName}」摄像头",
+                        TextTrimming = TextTrimming.CharacterEllipsis
+                    }
+                };
+                vcamBtn.Click += async (_, _) =>
+                {
+                    try
+                    {
+                        if (vcamForPeer) await VirtualCamSessionController.StopAsync(hub);
+                        else await VirtualCamSessionController.StartFromPeerAsync(hub, cap.DeviceId, cap.DisplayName);
+                    }
+                    catch (Exception ex) { LogDiag($"vcamBtn EX: {ex.Message}"); }
+                };
+                Grid.SetColumn(vcamBtn, 1);
+                peerRow.Children.Add(vcamBtn);
+                castPanel.Children.Add(peerRow);
+            }
+        }
+
+        if (VirtualCamSessionController.IsActive)
+        {
+            castPanel.Children.Add(new TextBlock { Text = VirtualCamSessionController.StatusText, FontSize = 12, Opacity = 0.78, TextWrapping = TextWrapping.Wrap });
+        }
+        return AppLocalState.WrapFluentCard(castPanel);
+    }
+
     public static Border BuildMediaSection(Phase2SynergyHub hub, TrustedPeerRecord? activePeer)
     {
         var panel = new StackPanel { Spacing = 10 };
         var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         header.Children.Add(new FontIcon { Glyph = "\uE7F4", FontSize = 18 });
-        header.Children.Add(new TextBlock
-        {
-            Text = "屏幕共享",
-            FontSize = 16,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            VerticalAlignment = VerticalAlignment.Center
-        });
+        header.Children.Add(new TextBlock { Text = "屏幕共享", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
         panel.Children.Add(header);
 
         if (activePeer is null)
         {
-            panel.Children.Add(new TextBlock
-            {
-                Text = "连接已配对设备后，可将电脑屏幕共享到手机/平板，或接收对端屏幕画面。",
-                Opacity = 0.68,
-                TextWrapping = TextWrapping.Wrap
-            });
+            panel.Children.Add(new TextBlock { Text = "连接已配对设备后，可将电脑屏幕共享到手机/平板，或接收对端屏幕画面。", Opacity = 0.68, TextWrapping = TextWrapping.Wrap });
             return AppLocalState.WrapFluentCard(panel);
         }
 
@@ -275,8 +376,7 @@ internal static class Phase3MediaUiHelper
         var resRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         foreach (var (edge, label) in new[] { (0, "原生 1:1"), (1920, "1080p"), (1280, "720p") })
         {
-            bool sel = _selectedMaxEdge == edge;
-            Button rb = sel ? AppLocalState.CreatePrimaryButton(label) : new Button { Content = label, CornerRadius = new CornerRadius(8) };
+            Button rb = _selectedMaxEdge == edge ? AppLocalState.CreatePrimaryButton(label) : new Button { Content = label, CornerRadius = new CornerRadius(8) };
             int capEdge = edge;
             rb.Click += (_, _) => { _selectedMaxEdge = capEdge; hub.TriggerUiRefresh(); };
             resRow.Children.Add(rb);
@@ -318,41 +418,23 @@ internal static class Phase3MediaUiHelper
         }
 
         bool vcamForPeer = VirtualCamSessionController.IsActive && VirtualCamSessionController.ActivePeerId == targetPeer.DeviceId;
-        var vcamBtn = new Button
-        {
-            Content = vcamForPeer ? "停止虚拟摄像头" : $"使用「{targetPeer.DisplayName}」摄像头",
-            CornerRadius = new CornerRadius(8)
-        };
-        vcamBtn.Click += async (_, _) =>
-        {
-            if (vcamForPeer) await VirtualCamSessionController.StopAsync(hub);
-            else await VirtualCamSessionController.StartFromPeerAsync(hub, targetPeer.DeviceId, targetPeer.DisplayName);
-        };
+        var vcamBtn = new Button { Content = vcamForPeer ? "停止虚拟摄像头" : $"使用「{targetPeer.DisplayName}」摄像头", CornerRadius = new CornerRadius(8) };
+        vcamBtn.Click += async (_, _) => { if (vcamForPeer) await VirtualCamSessionController.StopAsync(hub); else await VirtualCamSessionController.StartFromPeerAsync(hub, targetPeer.DeviceId, targetPeer.DisplayName); };
         actions.Add(vcamBtn);
 
-        var muteBtn = new Button
-        {
-            Content = _incomingAudioMuted ? "投屏声音：已静音" : "投屏声音：已开启",
-            CornerRadius = new CornerRadius(8)
-        };
+        var muteBtn = new Button { Content = _incomingAudioMuted ? "投屏声音：已静音" : "投屏声音：已开启", CornerRadius = new CornerRadius(8) };
         muteBtn.Click += (_, _) => { _incomingAudioMuted = !_incomingAudioMuted; hub.TriggerUiRefresh(); };
         actions.Add(muteBtn);
 
         panel.Children.Add(UiLayoutHelpers.CreateFlowGroup(actions, maxPerRow: 2));
         if (VirtualCamSessionController.IsActive)
-        {
             panel.Children.Add(new TextBlock { Text = VirtualCamSessionController.StatusText, Opacity = 0.78, FontSize = 12, TextWrapping = TextWrapping.Wrap });
-        }
         return AppLocalState.WrapFluentCard(panel);
     }
 
     private static async Task RunDeadmanLoopAsync(Phase2SynergyHub hub, PeriodicTimer timer, CancellationToken ct)
     {
-        try
-        {
-            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
-                hub.MediaHub.TickDeadmanGuards(Environment.TickCount64);
-        }
+        try { while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false)) hub.MediaHub.TickDeadmanGuards(Environment.TickCount64); }
         catch (OperationCanceledException) { }
     }
 }

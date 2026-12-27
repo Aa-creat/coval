@@ -87,6 +87,8 @@ object AndroidSynergyHub {
         }
     }
 
+    fun getAppContext(): Context? = appContext
+
     fun registerSender(peerId: String, sender: (String) -> Unit) {
         activeSenders[peerId] = sender
         _onlinePeerIds.value = activeSenders.keys.toSet()

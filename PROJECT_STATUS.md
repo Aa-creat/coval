@@ -45,7 +45,7 @@
 ### 本机验收命令
 - **Windows 单测、原生 DLL、裁剪发布与冒烟**：
   ```pwsh
-  cmd /c 'call "D:\Program Files\Microsoft Visual Studio\18\Insiders\VC\Auxiliary\Build\vcvars64.bat" && "D:\Program Files\Microsoft Visual Studio\18\Insiders\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" --build apps/windows/build-native'
+  cmd /c 'call "D:\Program Files\Microsoft Visual Studio\18\Insiders\VC\Auxiliary\Build\vcvars64.bat" && "D:\Program Files\Microsoft Visual Studio\18\Insiders\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" --build apps/windows/build-native --clean-first'
   & "C:\Program Files\dotnet\dotnet.exe" test apps/windows/Coval.Core.Tests/Coval.Core.Tests.csproj
   & "C:\Program Files\dotnet\dotnet.exe" publish apps/windows/Coval.App/Coval.App.csproj -c Release -r win-x64 -p:Platform=x64 -p:TrimmerSingleWarn=false
   & apps/windows/Coval.App/bin/x64/Release/net10.0-windows10.0.22621.0/win-x64/publish/Coval.App.exe --ci-smoke-test
@@ -80,7 +80,14 @@
 
 - **2026-12-27（Phase 3 全量 PR 按架构层级合入、双端验收部署与文档脱敏）**：
   - **按层级顺序合入全部 7 个 Open PR 至 `main`**：安全底座 PR #13（TrustStore 门禁与吊销 fail-closed）→ WinFsp 底座 PR #14（原生回调保护与 FCB 句柄隔离）→ 连接层 PR #6（跨网 WSS 中继与 BLE 门铃稳定性）→ 媒体核心层 PR #8（并发/JNI 锁/分片重组加固）→ Windows 硬编采集层 PR #7（DXGI Desktop Duplication + GPU NV12 零拷贝）→ 投屏音频与反控层 PR #9 → 手机虚拟摄像头与麦克风 PR #10，全部冲突均逐一干净合并；
-  - **全量编译与真机部署验收**：全仓 179 个受控业务源码文件均 `<= 450` 行（0 违规）；Windows 3 个 `/MT` 原生 DLL 编通、`Coval.Core.Tests` **40/40**、`PublishTrimmed` + `--ci-smoke-test` 退出码 `0` 并拉起桌面端核验存活；Android `testDebugUnitTest assembleDebug` 全绿并经 OpenScreen mDNS 无线 ADB 覆盖安装拉起；
+  - **补齐权限管理、反控、虚拟摄像头预览与横竖屏稳定修复（真机 ADB E2E 全通）**：
+    - 在 Android [PermissionsSubPage.kt](apps/android/app/src/main/kotlin/dev/coval/app/ui/PermissionsSubPage.kt) 补齐「相机」「麦克风（投屏伴音与虚拟麦克风）」「无障碍服务（跨屏反控）」状态与一键授权，新增 [CovalAccessibilityService.kt](apps/android/app/src/main/kotlin/dev/coval/app/service/CovalAccessibilityService.kt) 实现跨屏点击/拖拽/滚轮/返回；
+    - Windows [WinCastInputForwarder.cs](apps/windows/Coval.App/WinCastInputForwarder.cs) 改用纯 Win32 `GetCursorPos` + `ScreenToClient` + `GetClientRect` + `GetAsyncKeyState`，根治 WinAppSDK 2.7 `PublishTrimmed` 裁剪 `PointerPointProperties`/`GetCurrentPoint` 导致的 `0xc000027b` 闪退；
+    - Windows [Phase3MediaUiHelper.cs](apps/windows/Coval.App/Phase3MediaUiHelper.cs) 首页改为按设备 2 列等宽行布局杜绝按钮溢出；新增 [VirtualCamPreviewWindow.cs](apps/windows/Coval.App/VirtualCamPreviewWindow.cs) 实时预览手机前置/后置摄像头并支持后台自动响应 `vcam_start`（[AndroidVirtualCamStreamer.kt](apps/android/app/src/main/kotlin/dev/coval/app/media/AndroidVirtualCamStreamer.kt) 补齐自动曝光/对焦/白平衡）；
+    - Windows [DxgiCapture.h](apps/windows/Coval.ScreenEnc/DxgiCapture.h) / [DxgiCapture.cpp](apps/windows/Coval.ScreenEnc/DxgiCapture.cpp) 将 NV12 环形池从 3 槽扩至 8 槽并在 `VideoProcessorBlt` 后立即 `_context->Flush()`，随后全量清编 `Coval.ScreenEnc.dll`（`--clean-first` 解决中文 MSVC `/showIncludes` 增量构建漏编 `ScreenEnc.cpp.obj` 引发的 ABI 错位与绿屏压扁）；Android [AndroidVideoDecoderView.kt](apps/android/app/src/main/kotlin/dev/coval/app/ui/AndroidVideoDecoderView.kt) 与 [CvmdMediaTransport.kt](apps/android/app/src/main/kotlin/dev/coval/app/media/CvmdMediaTransport.kt) 修复 `feedBufferLocked` 未先 drain 输出致 5ms 超时静默丢 P 帧、`KEY_MAX_INPUT_SIZE` 截断及过期 IDR 回放断链导致的偶发花屏；
+    - Android [RemoteInputOverlay.kt](apps/android/app/src/main/kotlin/dev/coval/app/ui/RemoteInputOverlay.kt) 与 [ScreenCastWindowActivity.kt](apps/android/app/src/main/kotlin/dev/coval/app/ScreenCastWindowActivity.kt) 按实际居中视频画面比例扣除上下/左右黑边偏移，实现 16:10 平板与 20:9 手机触控反控与电脑画面 1:1 点对点对齐；
+    - Android [AndroidScreenCastEngine.kt](apps/android/app/src/main/kotlin/dev/coval/app/media/AndroidScreenCastEngine.kt) 监听 `onCapturedContentResize` 并按 `surface=null → resize → newSurf` 复用 `VirtualDisplay`（API 34+ 停用 `onConfigurationChanged` 双源打架），真机 E2E 实测连续 4 次横竖屏切换无断流、`CovalA11y: dispatchTap` 鼠标反控命中、前置虚拟摄像头 300+ 帧并发推流且全程 0 崩溃；
+  - **全量编译与真机部署验收**：全仓 179 个受控业务源码文件均 `<= 450` 行（0 违规）；Windows 3 个 `/MT` 原生 DLL 编通、`Coval.Core.Tests` **40/40**、`PublishTrimmed` + `--ci-smoke-test` 退出码 `0` 并拉起桌面端核验存活；Android `testDebugUnitTest assembleDebug` 全绿并完成双机无线 ADB 覆盖安装拉起；
   - **分支清理与隐私脱敏**：清理已合入的 9 个旧本地分支，移除文档与占位文案中的个人设备型号、内网 IP 与本机绝对路径。
 - **2026-12-26（Windows 发送端 DXGI Desktop Duplication 零拷贝硬编升级 — `feat/win-dxgi-screen-capture`）**：
   - **DXGI 零拷贝采集与 GPU 色彩转换**：新增 [DxgiCapture.h](apps/windows/Coval.ScreenEnc/DxgiCapture.h) / [DxgiCapture.cpp](apps/windows/Coval.ScreenEnc/DxgiCapture.cpp)，采用 `IDXGIOutputDuplication` 零拷贝采集桌面纹理，经 `ID3D11VideoProcessor` 在 GPU 端完成缩放与 BGRA→NV12 转换并写入 3 缓冲 NV12 环形池；通过 `IMFDXGIDeviceManager`（`MFT_MESSAGE_SET_D3D_MANAGER` + `MFCreateDXGISurfaceBuffer`）零拷贝直喂硬件 AV1/HEVC/H.264 MFT；支持 `DXGI_ERROR_ACCESS_LOST`（切分辨率/锁屏/UAC）400ms 防抖自动重建、`DXGI_ERROR_WAIT_TIMEOUT` 复用最近帧零黑屏，以及非 D3D11/软编 MFT 的 Staging NV12 回退和抽离至 [GdiFallback.h](apps/windows/Coval.ScreenEnc/GdiFallback.h) 的 GDI `BitBlt` 兜底回退；

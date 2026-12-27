@@ -50,6 +50,8 @@ class BootCompletedReceiver : BroadcastReceiver() {
 
 class MediaCastForegroundService : Service() {
     companion object {
+        @Volatile var isRunning: Boolean = false
+            private set
         private const val CHANNEL_ID = "coval_media_channel"
         private const val NOTIFICATION_ID = 1002
         const val ACTION_STOP = "dev.coval.app.action.STOP_MEDIA_CAST"
@@ -119,7 +121,20 @@ class MediaCastForegroundService : Service() {
             .setOngoing(true)
             .build()
 
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, mask)
+        try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, mask)
+            isRunning = true
+        } catch (ex: RuntimeException) {
+            val isFgsDenied = ex is SecurityException ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && ex is android.app.ForegroundServiceStartNotAllowedException)
+            if (!isFgsDenied) throw ex
+            if (hasCamera) {
+                val peerId = intent?.getStringExtra(EXTRA_PEER_ID)
+                if (!peerId.isNullOrBlank()) AndroidMediaSessionHub.setPendingVcamRequest(peerId)
+            }
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
         if (hasProjection) {
             startScreenProjectionIfProvided(intent)
@@ -162,11 +177,16 @@ class MediaCastForegroundService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        val (rw, rh) = AndroidScreenCastEngine.getRealDisplaySize(this)
-        castEngine?.resize(rw, rh)
+        // On API 34+, MediaProjection.Callback.onCapturedContentResize is the authoritative resize source;
+        // calling resize() here as well fights with it and causes portrait/landscape flip-flop stutter.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val (rw, rh) = AndroidScreenCastEngine.getRealDisplaySize(this)
+            castEngine?.resize(rw, rh)
+        }
     }
 
     override fun onDestroy() {
+        isRunning = false
         virtualCamStreamer?.stop()
         virtualCamStreamer = null
         AndroidMediaSessionHub.setVirtualCamActive(false)
