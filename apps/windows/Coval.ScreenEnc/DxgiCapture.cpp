@@ -83,8 +83,8 @@ bool DxgiDesktopCapture::CreateDuplication() {
     _srcH = h;
     _desktopFmt = fmt;
 
-    if (!EnsureDesktopTexture(_srcW, _srcH, _desktopFmt)) return false;
-    if (dimsChanged && _outW > 0 && _outH > 0) {
+    if ((dimsChanged || !_desktopTex) && !EnsureDesktopTexture(_srcW, _srcH, _desktopFmt)) return false;
+    if ((dimsChanged || !_inputView) && _outW > 0 && _outH > 0) {
         EnsureVideoProcessor();
     }
     return true;

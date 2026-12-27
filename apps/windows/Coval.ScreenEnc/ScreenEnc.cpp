@@ -346,6 +346,7 @@ __declspec(dllexport) int __cdecl coval_enc_capture_frame(
     if (FAILED(inHr) && inHr != MF_E_NOTACCEPTING) {
         // Fallback to CPU staging NV12 if a vendor MFT rejects DXGI surface input at runtime.
         if (dxgiOk && ctx->mftUsesD3d && ctx->dxgi.CopyNv12ToCpu(nv12Tex.Get(), ctx->nv12)) {
+            ctx->encoder->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
             ctx->mftUsesD3d = false;
             ComPtr<IMFSample> cpuSample;
             if (CreateCpuNv12Sample(ctx->nv12, sampleTime, dur, cpuSample)) {
