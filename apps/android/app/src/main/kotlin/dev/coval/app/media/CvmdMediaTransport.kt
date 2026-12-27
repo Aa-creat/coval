@@ -51,6 +51,7 @@ object CvmdMediaTransport {
     private val audioListeners = CopyOnWriteArrayList<(CvmdVideoFrame) -> Unit>()
     private val lastCsdByPeer = ConcurrentHashMap<String, CvmdVideoFrame>()
     private val lastIdrByPeer = ConcurrentHashMap<String, CvmdVideoFrame>()
+    private val idrHasLaterPFrame = ConcurrentHashMap<String, Boolean>()
     private val _activeIncomingPeers = MutableStateFlow<Set<String>>(emptySet())
     val activeIncomingPeers: StateFlow<Set<String>> = _activeIncomingPeers.asStateFlow()
     private val sendQueue = LinkedBlockingQueue<CvmdVideoFrame>(64)
@@ -64,7 +65,11 @@ object CvmdMediaTransport {
     fun addFrameListener(listener: (CvmdVideoFrame) -> Unit) {
         frameListeners.addIfAbsent(listener)
         lastCsdByPeer.values.forEach { csd -> runCatching { listener(csd) } }
-        lastIdrByPeer.values.forEach { idr -> runCatching { listener(idr) } }
+        lastIdrByPeer.forEach { (peerId, idr) ->
+            if (idrHasLaterPFrame[peerId] != true) {
+                runCatching { listener(idr) }
+            }
+        }
     }
 
     fun removeFrameListener(listener: (CvmdVideoFrame) -> Unit) {
@@ -154,7 +159,10 @@ object CvmdMediaTransport {
             return
         }
         if (isVirtualCamOrMic(flags)) {
-            if (sendQueue.remainingCapacity() > 6) sendQueue.offer(frame)
+            if ((flags and FLAG_VIRTUAL_CAM_NV12) != 0 && sendQueue.size >= 3) {
+                sendQueue.removeIf { (it.flags and FLAG_VIRTUAL_CAM_NV12) != 0 }
+            }
+            if (sendQueue.remainingCapacity() > 2) sendQueue.offer(frame)
             return
         }
         val isCsd = (flags and MediaFragmentFlags.CODEC_CSD) != 0
@@ -224,6 +232,9 @@ object CvmdMediaTransport {
                 }
                 if ((flags and MediaFragmentFlags.KEYFRAME_IDR) != 0) {
                     lastIdrByPeer[peerId] = frame
+                    idrHasLaterPFrame[peerId] = false
+                } else if ((flags and MediaFragmentFlags.CODEC_CSD) == 0) {
+                    idrHasLaterPFrame[peerId] = true
                 }
                 frameListeners.forEach { runCatching { it(frame) } }
             }
@@ -231,6 +242,7 @@ object CvmdMediaTransport {
         } finally {
             lastCsdByPeer.remove(peerId)
             lastIdrByPeer.remove(peerId)
+            idrHasLaterPFrame.remove(peerId)
             _activeIncomingPeers.value = _activeIncomingPeers.value - peerId
             if (incomingPeerId == peerId) incomingPeerId = null
         }

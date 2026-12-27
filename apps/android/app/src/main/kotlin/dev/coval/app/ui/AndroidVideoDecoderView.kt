@@ -151,20 +151,27 @@ private class TextureMultiCodecDecoder {
     private var configuredH = 0
     private var lastCsd: ByteArray? = null
     private var pendingIdr: CvmdVideoFrame? = null
+    private var skippedSincePendingIdr = false
     private var gotKeyframe = false
 
     fun attachSurface(s: Surface) = synchronized(lock) {
         surface?.release()
         surface = s
         pendingIdr?.let { idr ->
+            val staleChain = skippedSincePendingIdr
             pendingIdr = null
+            skippedSincePendingIdr = false
             submitFrameLocked(idr)
+            // If P-frames were skipped while surface was unavailable, keep the rendered IDR on screen
+            // but wait for the next live IDR before decoding P-frames so we never corrupt the reference chain.
+            if (staleChain) gotKeyframe = false
         }
     }
 
     fun detachSurface() = synchronized(lock) {
         releaseCodecLocked()
         pendingIdr = null
+        skippedSincePendingIdr = false
         gotKeyframe = false
         surface?.release()
         surface = null
@@ -178,9 +185,16 @@ private class TextureMultiCodecDecoder {
         val isCsd = (frame.flags and MediaFragmentFlags.CODEC_CSD) != 0
         val isKey = (frame.flags and MediaFragmentFlags.KEYFRAME_IDR) != 0
         if (isCsd) lastCsd = frame.payload
-        if (isKey) pendingIdr = frame
+        if (isKey) {
+            pendingIdr = frame
+            skippedSincePendingIdr = false
+        }
 
-        val s = surface ?: return
+        val s = surface
+        if (s == null) {
+            if (!isCsd && !isKey && pendingIdr != null) skippedSincePendingIdr = true
+            return
+        }
         if (isCsd && codec == null) return
 
         val mime = AndroidScreenCastEngine.mimeForCodecFlag(frame.flags)
@@ -190,6 +204,7 @@ private class TextureMultiCodecDecoder {
             releaseCodecLocked()
             runCatching {
                 val fmt = MediaFormat.createVideoFormat(mime, w, h).apply {
+                    setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(w * h, 1024 * 1024))
                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
                         setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
                     }
@@ -218,18 +233,33 @@ private class TextureMultiCodecDecoder {
             gotKeyframe = true
         }
         val codecFlags = if (isCsd) MediaCodec.BUFFER_FLAG_CODEC_CONFIG else 0
-        feedBufferLocked(dec, frame.payload, frame.captureMonoUs, codecFlags)
+        val queued = feedBufferLocked(dec, frame.payload, frame.captureMonoUs, codecFlags)
+        if (!queued && !isCsd) {
+            // Never continue decoding P-frames after a dropped/truncated frame; wait for next clean IDR.
+            gotKeyframe = false
+        }
         drainOutputsLocked(dec)
     }
 
-    private fun feedBufferLocked(dec: MediaCodec, data: ByteArray, ptsUs: Long, flags: Int) {
-        val inIdx = runCatching { dec.dequeueInputBuffer(5_000L) }.getOrDefault(-1)
-        if (inIdx < 0) return
-        val buf = dec.getInputBuffer(inIdx) ?: return
+    private fun feedBufferLocked(dec: MediaCodec, data: ByteArray, ptsUs: Long, flags: Int): Boolean {
+        var inIdx = -1
+        for (attempt in 0 until 4) {
+            drainOutputsLocked(dec)
+            inIdx = runCatching { dec.dequeueInputBuffer(15_000L) }.getOrDefault(-1)
+            if (inIdx >= 0) break
+        }
+        if (inIdx < 0) return false
+        val buf = dec.getInputBuffer(inIdx) ?: return false
         buf.clear()
-        val copyLen = minOf(data.size, buf.remaining())
-        buf.put(data, 0, copyLen)
-        runCatching { dec.queueInputBuffer(inIdx, 0, copyLen, ptsUs, flags) }
+        if (data.size > buf.remaining()) {
+            runCatching { dec.queueInputBuffer(inIdx, 0, 0, ptsUs, 0) }
+            return false
+        }
+        buf.put(data, 0, data.size)
+        return runCatching {
+            dec.queueInputBuffer(inIdx, 0, data.size, ptsUs, flags)
+            true
+        }.getOrDefault(false)
     }
 
     private fun drainOutputsLocked(dec: MediaCodec) {
@@ -243,6 +273,7 @@ private class TextureMultiCodecDecoder {
     fun release() = synchronized(lock) {
         releaseCodecLocked()
         pendingIdr = null
+        skippedSincePendingIdr = false
         lastCsd = null
         gotKeyframe = false
         surface?.release()

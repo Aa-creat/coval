@@ -11,7 +11,7 @@
 
 class DxgiDesktopCapture {
 public:
-    static constexpr int kNv12PoolSize = 3;
+    static constexpr int kNv12PoolSize = 8;
 
     bool Init(int* outSrcW, int* outSrcH);
     bool ConfigureOutput(int outW, int outH);

@@ -250,6 +250,7 @@ bool DxgiDesktopCapture::CaptureToNv12(ComPtr<ID3D11Texture2D>& outNv12Tex) {
 
     hr = _videoContext->VideoProcessorBlt(_vp.Get(), _nv12Views[idx].Get(), 0, 1, &stream);
     if (FAILED(hr)) return false;
+    _context->Flush();
 
     outNv12Tex = _nv12Pool[idx];
     return true;
