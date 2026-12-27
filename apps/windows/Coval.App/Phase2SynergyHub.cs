@@ -199,7 +199,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
         if (action == "dismiss") { lock (_clipLock) { _notifications.RemoveAll(n => n.PeerId == peerId && n.Key == key); } _dispatcher?.TryEnqueue(() => StateChanged?.Invoke()); }
         JsonElement elem = JsonSerializer.SerializeToElement(new NotificationActionPayload(key, action, replyText), Phase2JsonContext.Default.NotificationActionPayload);
         long now = MonotonicClock.NowMs();
-        try { await t.SendControlAsync(new ControlEnvelope(5, $"na-{now}-{Random.Shared.Next(1000, 9999)}", null, now, "notification_action", elem), CancellationToken.None).ConfigureAwait(false); } catch { }
+        try { await t.SendControlAsync(new ControlEnvelope(5, $"na-{now}-{Random.Shared.Next(1000, 9999)}", null, now, "notification_action", elem), CancellationToken.None).ConfigureAwait(false); } catch (Exception ex) { Debug.WriteLine($"[SynergyHub] SendNotificationAction failed: {ex.Message}"); }
     }
 
     private void HandleIncomingClipboard(string peerId, string peerName, JsonElement payload)
@@ -215,7 +215,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
                 byte[]? imgBytes = await ClipboardBlobHelper.ReadRemoteBlobAsync(this, peerId, msg.BlobPath, msg.BlobSize).ConfigureAwait(false);
                 if (imgBytes is not { Length: > 0 }) return;
                 bool isNew = RecordClipAndCheckNew(Convert.ToHexStringLower(SHA256.HashData(imgBytes)), srcName, "[图片]", imgBytes);
-                _dispatcher?.TryEnqueue(async () => { try { if (isNew && !msg.HistorySync) { _suppressLocalClipEchoUntilMonoMs = Environment.TickCount64 + 1500; await ClipboardBlobHelper.SetWindowsClipboardImageAsync(imgBytes); } StateChanged?.Invoke(); } catch { } });
+                _dispatcher?.TryEnqueue(async () => { try { if (isNew && !msg.HistorySync) { _suppressLocalClipEchoUntilMonoMs = Environment.TickCount64 + 1500; await ClipboardBlobHelper.SetWindowsClipboardImageAsync(imgBytes); } StateChanged?.Invoke(); } catch (Exception ex) { Debug.WriteLine($"[SynergyHub] SetClipboardImage failed: {ex.Message}"); } });
             });
             return;
         }
@@ -226,22 +226,22 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
                 byte[] imgBytes = Convert.FromBase64String(msg.ImageB64);
                 if (imgBytes.Length == 0 || imgBytes.Length > ClipboardBlobHelper.MaxOffloadImageBytes) return;
                 bool isNew = RecordClipAndCheckNew(Convert.ToHexStringLower(SHA256.HashData(imgBytes)), srcName, "[图片]", imgBytes);
-                _dispatcher?.TryEnqueue(async () => { try { if (isNew && !msg.HistorySync) { _suppressLocalClipEchoUntilMonoMs = Environment.TickCount64 + 1500; await ClipboardBlobHelper.SetWindowsClipboardImageAsync(imgBytes); } StateChanged?.Invoke(); } catch { } });
+                _dispatcher?.TryEnqueue(async () => { try { if (isNew && !msg.HistorySync) { _suppressLocalClipEchoUntilMonoMs = Environment.TickCount64 + 1500; await ClipboardBlobHelper.SetWindowsClipboardImageAsync(imgBytes); } StateChanged?.Invoke(); } catch (Exception ex) { Debug.WriteLine($"[SynergyHub] SetClipboardImage failed: {ex.Message}"); } });
             }
-            catch { }
+            catch (Exception ex) { Debug.WriteLine($"[SynergyHub] DecodeClipboardImage failed: {ex.Message}"); }
             return;
         }
         if (ClipboardGuard.ShouldBlockSensitive(msg.Text, msg.IsSensitive) || !ClipboardGuard.IsWithinInlineLimit(msg.Text)) return;
         bool isNewText = RecordClipAndCheckNew(ClipboardGuard.ComputeSha256Hex(msg.Text.Replace("\r\n", "\n")), srcName, msg.Text);
         _dispatcher?.TryEnqueue(() =>
         {
-            if (isNewText && !msg.HistorySync) { try { var pkg = new DataPackage(); pkg.SetText(msg.Text); Clipboard.SetContent(pkg); } catch { } }
+            if (isNewText && !msg.HistorySync) { try { var pkg = new DataPackage(); pkg.SetText(msg.Text); Clipboard.SetContent(pkg); } catch (Exception ex) { Debug.WriteLine($"[SynergyHub] SetClipboardText failed: {ex.Message}"); } }
             StateChanged?.Invoke();
         });
     }
 
-    private async void OnLocalClipboardChanged(object? sender, object e) { if (Environment.TickCount64 < _suppressLocalClipEchoUntilMonoMs) return; try { await CaptureLocalClipboardAsync(null, true); } catch { } }
-    private async void OnLocalClipboardHistoryChanged(object? sender, ClipboardHistoryChangedEventArgs e) { try { await LoadWindowsClipboardHistoryAsync(); } catch { } }
+    private async void OnLocalClipboardChanged(object? sender, object e) { if (Environment.TickCount64 < _suppressLocalClipEchoUntilMonoMs) return; try { await CaptureLocalClipboardAsync(null, true); } catch (Exception ex) { Debug.WriteLine($"[SynergyHub] OnLocalClipboardChanged failed: {ex.Message}"); } }
+    private async void OnLocalClipboardHistoryChanged(object? sender, ClipboardHistoryChangedEventArgs e) { try { await LoadWindowsClipboardHistoryAsync(); } catch (Exception ex) { Debug.WriteLine($"[SynergyHub] OnLocalClipboardHistoryChanged failed: {ex.Message}"); } }
     private async Task LoadWindowsClipboardHistoryAsync()
     {
         try
@@ -251,11 +251,11 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
             foreach (ClipboardHistoryItem hi in res.Items.Reverse()) await RecordDataPackageViewAsync(hi.Content, Environment.MachineName, targetTransport: null, broadcastAll: false);
             StateChanged?.Invoke();
         }
-        catch { }
+        catch (Exception ex) { Debug.WriteLine($"[SynergyHub] LoadWindowsClipboardHistory failed: {ex.Message}"); }
     }
     private async Task CaptureLocalClipboardAsync(LanTlsSessionTransport? targetTransport, bool broadcastAll)
     {
-        try { await RecordDataPackageViewAsync(Clipboard.GetContent(), Environment.MachineName, targetTransport, broadcastAll); StateChanged?.Invoke(); } catch { }
+        try { await RecordDataPackageViewAsync(Clipboard.GetContent(), Environment.MachineName, targetTransport, broadcastAll); StateChanged?.Invoke(); } catch (Exception ex) { Debug.WriteLine($"[SynergyHub] CaptureLocalClipboard failed: {ex.Message}"); }
     }
 
     private async Task RecordDataPackageViewAsync(DataPackageView view, string srcName, LanTlsSessionTransport? targetTransport, bool broadcastAll)
@@ -307,7 +307,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
     {
         if (_activeTransports.IsEmpty) return;
         foreach (LanTlsSessionTransport t in _activeTransports.Values)
-            if (t.IsConnected) { try { await SendClipPayloadAsync(t, payload).ConfigureAwait(false); } catch { } }
+            if (t.IsConnected) { try { await SendClipPayloadAsync(t, payload).ConfigureAwait(false); } catch (Exception ex) { Debug.WriteLine($"[SynergyHub] BroadcastClipPayload failed: {ex.Message}"); } }
     }
 
     public Task BroadcastClipboardAsync(string text, string? precomputedHash = null) =>
