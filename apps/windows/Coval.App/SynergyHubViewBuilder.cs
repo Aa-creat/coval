@@ -29,7 +29,7 @@ internal static class SynergyHubViewBuilder
     {
         string peers = string.Join(",", trustedPeers.Where(p => isOnline(p.DeviceId)).Select(p => $"{p.DeviceId}:{hub.GetMountPoint(p.DeviceId)}:{Phase3MediaUiHelper.HasActiveViewer(p.DeviceId)}"));
         string senderId = Phase3MediaUiHelper.GetActiveSenderTarget(hub)?.PeerId ?? "";
-        return $"{_activePage}|{_selectedPeerId}|{_allPhotosLimit}|{senderId}|{peers}";
+        return $"{_activePage}|{_selectedPeerId}|{_allPhotosLimit}|{senderId}|{VirtualCamSessionController.IsActive}|{VirtualCamSessionController.ActivePeerId}|{Phase3MediaUiHelper.IsIncomingAudioMuted}|{peers}";
     }
 
     public static ScrollViewer Build(
@@ -122,41 +122,7 @@ internal static class SynergyHubViewBuilder
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        var castPanel = new StackPanel { Spacing = 10 };
-        var castHeader = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        castHeader.Children.Add(new FontIcon { Glyph = "\uE7F4", FontSize = 18 });
-        castHeader.Children.Add(new TextBlock { Text = "屏幕共享（所有设备）", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        castPanel.Children.Add(castHeader);
-        if (Phase3MediaUiHelper.GetActiveSenderTarget(hub) is { } castingTo)
-        {
-            var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-            bar.Children.Add(new TextBlock { Text = $"● 正在向「{castingTo.PeerName}」提供屏幕画面", FontSize = 12, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 34, 197, 94)), VerticalAlignment = VerticalAlignment.Center });
-            var stopBtn = new Button { Content = "停止共享", FontSize = 12, Padding = new Thickness(10, 4, 10, 4), CornerRadius = new CornerRadius(8) };
-            stopBtn.Click += (_, _) => Phase3MediaUiHelper.StopActiveSender(hub);
-            bar.Children.Add(stopBtn); castPanel.Children.Add(bar);
-        }
-        if (onlinePeers.Count == 0)
-        {
-            castPanel.Children.Add(new TextBlock { Text = "连接设备后，可在此一键查看任意在线设备的屏幕。", FontSize = 12, Opacity = 0.68 });
-        }
-        else
-        {
-            var btns = new List<UIElement>();
-            foreach (TrustedPeerRecord p in onlinePeers)
-            {
-                TrustedPeerRecord cap = p;
-                bool active = Phase3MediaUiHelper.HasActiveViewer(cap.DeviceId);
-                Button b = AppLocalState.CreatePrimaryButton(active ? $"打开「{cap.DisplayName}」窗口" : $"查看「{cap.DisplayName}」屏幕");
-                b.Click += async (_, _) =>
-                {
-                    if (Phase3MediaUiHelper.HasActiveViewer(cap.DeviceId)) Phase3MediaUiHelper.FocusViewer(cap.DeviceId);
-                    else await hub.SendMediaSignalAsync(cap.DeviceId, new Coval.Core.Protocol.RtcSignalPayload($"pull-{Environment.TickCount64:x}", "cast_request"));
-                };
-                btns.Add(b);
-            }
-            castPanel.Children.Add(UiLayoutHelpers.CreateFlowGroup(btns, maxPerRow: 3));
-        }
-        Border castCard = AppLocalState.WrapFluentCard(castPanel);
+        Border castCard = Phase3MediaUiHelper.BuildGlobalCastCard(hub, onlinePeers, () => { _activePage = WinSecondaryPage.ScreenCast; hub.TriggerUiRefresh(); });
         Grid.SetColumn(castCard, 0);
         row.Children.Add(castCard);
 

@@ -13,6 +13,7 @@ internal static class VirtualCamSessionController
 {
     private static readonly object Sync = new();
     private static VirtualCamHost? _host;
+    private static VirtualCamPreviewWindow? _preview;
     private static string? _activePeerId;
     private static long _publishedFrames;
     private static long _publishedMicPackets;
@@ -37,41 +38,69 @@ internal static class VirtualCamSessionController
 
     public static async Task StartFromPeerAsync(Phase2SynergyHub hub, string peerId, string peerName)
     {
-        lock (Sync)
+        try
         {
-            _host?.Dispose();
-            _host = new VirtualCamHost();
-            _host.CreateReadyPipe();
-            _activePeerId = peerId;
-            _publishedFrames = 0;
-            _publishedMicPackets = 0;
-            _lastWidth = 0;
-            _lastHeight = 0;
-            _statusText = $"已请求「{peerName}」开启手机虚拟摄像头与麦克风…";
+            VirtualCamPreviewWindow? oldPreview;
+            lock (Sync)
+            {
+                oldPreview = _preview;
+                _preview = null;
+                _host?.Dispose();
+                _host = new VirtualCamHost();
+                _host.CreateReadyPipe();
+                _activePeerId = peerId;
+                _publishedFrames = 0;
+                _publishedMicPackets = 0;
+                _lastWidth = 0;
+                _lastHeight = 0;
+                _statusText = $"已请求「{peerName}」开启手机虚拟摄像头与麦克风…";
+                if (hub.UiDispatcher is { } dq)
+                {
+                    _preview = new VirtualCamPreviewWindow(dq, peerName, () => _ = StopAsync(hub), useFront =>
+                        _ = hub.SendMediaSignalAsync(peerId, new RtcSignalPayload($"vcam-{Environment.TickCount64:x}", "vcam_start", WindowId: useFront ? "front" : "back")));
+                }
+            }
+            oldPreview?.Close();
+            Phase3MediaUiHelper.LogDiag($"VCam StartFromPeer peer={peerName} ({peerId[..Math.Min(8, peerId.Length)]})");
+            hub.TriggerUiRefresh();
+            await hub.SendMediaSignalAsync(
+                peerId,
+                new RtcSignalPayload($"vcam-{Environment.TickCount64:x}", "vcam_start", WindowId: "front")).ConfigureAwait(false);
         }
-        hub.TriggerUiRefresh();
-        await hub.SendMediaSignalAsync(
-            peerId,
-            new RtcSignalPayload($"vcam-{Environment.TickCount64:x}", "vcam_start")).ConfigureAwait(false);
+        catch (Exception ex)
+        {
+            Phase3MediaUiHelper.LogDiag($"VCam StartFromPeer EX: {ex.GetType().Name}: {ex.Message}");
+        }
     }
 
     public static async Task StopAsync(Phase2SynergyHub hub)
     {
-        string? peerId;
-        lock (Sync)
+        try
         {
-            peerId = _activePeerId;
-            _activePeerId = null;
-            _host?.Dispose();
-            _host = null;
-            _statusText = "虚拟摄像头已停止";
+            string? peerId;
+            VirtualCamPreviewWindow? oldPreview;
+            lock (Sync)
+            {
+                peerId = _activePeerId;
+                _activePeerId = null;
+                oldPreview = _preview;
+                _preview = null;
+                _host?.Dispose();
+                _host = null;
+                _statusText = "虚拟摄像头已停止";
+            }
+            oldPreview?.Close();
+            hub.TriggerUiRefresh();
+            if (!string.IsNullOrWhiteSpace(peerId))
+            {
+                await hub.SendMediaSignalAsync(
+                    peerId,
+                    new RtcSignalPayload($"vcam-stop-{Environment.TickCount64:x}", "vcam_stop")).ConfigureAwait(false);
+            }
         }
-        hub.TriggerUiRefresh();
-        if (!string.IsNullOrWhiteSpace(peerId))
+        catch (Exception ex)
         {
-            await hub.SendMediaSignalAsync(
-                peerId,
-                new RtcSignalPayload($"vcam-stop-{Environment.TickCount64:x}", "vcam_stop")).ConfigureAwait(false);
+            Phase3MediaUiHelper.LogDiag($"VCam Stop EX: {ex.GetType().Name}: {ex.Message}");
         }
     }
 
@@ -82,6 +111,7 @@ internal static class VirtualCamSessionController
         if (nv12.Length != expected) return;
 
         bool shouldRefresh = false;
+        VirtualCamPreviewWindow? preview;
         lock (Sync)
         {
             if (_host is null)
@@ -91,6 +121,12 @@ internal static class VirtualCamSessionController
                 _activePeerId = peerId;
                 shouldRefresh = true;
             }
+            if (_preview is null && hub.UiDispatcher is { } dq)
+            {
+                string pName = hub.TrustStore.ListTrusted().FirstOrDefault(p => p.DeviceId == peerId)?.DisplayName ?? peerId[..Math.Min(8, peerId.Length)];
+                _preview = new VirtualCamPreviewWindow(dq, pName, () => _ = StopAsync(hub));
+            }
+            preview = _preview;
             if (!_host.OpenOrCreateLocalRing(width, height)) return;
             if (_host.TryPublishNv12Frame(nv12, width, height, captureMonoUs))
             {
@@ -101,12 +137,14 @@ internal static class VirtualCamSessionController
                     _lastHeight = height;
                     string modeLabel = _host.IsGlobalFrameServerAttached
                         ? "已接入系统虚拟摄像头（Global 环）"
-                        : "本地环回缓冲模式（未附着 FrameServer）";
-                    _statusText = $"虚拟摄像头运行中 · {modeLabel} · {width}×{height}（已写入 {_publishedFrames} 帧，已接收麦克风音频 {_publishedMicPackets} 包，暂未路由至系统虚拟麦克风设备）";
+                        : "本地实时预览 + 共享环模式";
+                    _statusText = $"虚拟摄像头运行中 · {modeLabel} · {width}×{height}（已接收 {_publishedFrames} 帧，麦克风 {_publishedMicPackets} 包）";
+                    Phase3MediaUiHelper.LogDiag($"VCam frame #{_publishedFrames} {width}x{height} mic={_publishedMicPackets}");
                     shouldRefresh = true;
                 }
             }
         }
+        preview?.RenderNv12(nv12, width, height);
         if (shouldRefresh) hub.TriggerUiRefresh();
     }
 
@@ -124,17 +162,21 @@ internal static class VirtualCamSessionController
     public static void OnPeerStreamEnded(string peerId, Phase2SynergyHub hub)
     {
         bool changed = false;
+        VirtualCamPreviewWindow? oldPreview = null;
         lock (Sync)
         {
             if (_activePeerId == peerId)
             {
                 _activePeerId = null;
+                oldPreview = _preview;
+                _preview = null;
                 _host?.Dispose();
                 _host = null;
                 _statusText = "虚拟摄像头流已结束";
                 changed = true;
             }
         }
+        oldPreview?.Close();
         if (changed) hub.TriggerUiRefresh();
     }
 }

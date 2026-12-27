@@ -162,8 +162,12 @@ class MediaCastForegroundService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        val (rw, rh) = AndroidScreenCastEngine.getRealDisplaySize(this)
-        castEngine?.resize(rw, rh)
+        // On API 34+, MediaProjection.Callback.onCapturedContentResize is the authoritative resize source;
+        // calling resize() here as well fights with it and causes portrait/landscape flip-flop stutter.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val (rw, rh) = AndroidScreenCastEngine.getRealDisplaySize(this)
+            castEngine?.resize(rw, rh)
+        }
     }
 
     override fun onDestroy() {

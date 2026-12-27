@@ -155,12 +155,47 @@ object AndroidMediaSessionHub {
                 _pendingCastRequestPeerId.value = peerId
             }
             "vcam_start" -> {
-                _pendingVcamRequestPeerId.value = peerId
+                val useFront = payload.optString("windowId", "front") != "back"
+                val ctx = dev.coval.app.service.AndroidSynergyHub.getAppContext()
+                val camGranted = ctx != null && androidx.core.content.ContextCompat.checkSelfPermission(
+                    ctx,
+                    android.Manifest.permission.CAMERA
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (ctx != null && camGranted) {
+                    val micGranted = androidx.core.content.ContextCompat.checkSelfPermission(
+                        ctx,
+                        android.Manifest.permission.RECORD_AUDIO
+                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    val svcIntent = android.content.Intent(ctx, dev.coval.app.service.MediaCastForegroundService::class.java).apply {
+                        putExtra(dev.coval.app.service.MediaCastForegroundService.EXTRA_HAS_CAMERA, true)
+                        putExtra(dev.coval.app.service.MediaCastForegroundService.EXTRA_HAS_MIC, micGranted)
+                        putExtra(dev.coval.app.service.MediaCastForegroundService.EXTRA_USE_FRONT_CAMERA, useFront)
+                        putExtra(dev.coval.app.service.MediaCastForegroundService.EXTRA_PEER_ID, peerId)
+                    }
+                    runCatching { androidx.core.content.ContextCompat.startForegroundService(ctx, svcIntent) }
+                        .onFailure { _pendingVcamRequestPeerId.value = peerId }
+                } else {
+                    _pendingVcamRequestPeerId.value = peerId
+                }
             }
             "vcam_stop" -> {
                 _pendingVcamRequestPeerId.value = null
                 _isVirtualCamActive.value = false
                 _vcamStopTick.value = _vcamStopTick.value + 1L
+                val ctx = dev.coval.app.service.AndroidSynergyHub.getAppContext()
+                if (ctx != null) {
+                    runCatching {
+                        ctx.startService(
+                            android.content.Intent(ctx, dev.coval.app.service.MediaCastForegroundService::class.java).apply {
+                                action = dev.coval.app.service.MediaCastForegroundService.ACTION_STOP
+                                putExtra(
+                                    dev.coval.app.service.MediaCastForegroundService.EXTRA_STOP_TARGET,
+                                    dev.coval.app.service.MediaCastForegroundService.STOP_TARGET_VCAM
+                                )
+                            }
+                        )
+                    }
+                }
             }
             "offer" -> {
                 val sdp = payload.optString("sdp")
