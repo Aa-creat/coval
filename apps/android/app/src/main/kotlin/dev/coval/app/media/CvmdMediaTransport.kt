@@ -37,6 +37,9 @@ object CvmdMediaTransport {
     private const val MAX_FRAME_BYTES = 4 * 1024 * 1024
     const val FLAG_VIRTUAL_CAM_NV12 = 0x40
     const val FLAG_VIRTUAL_MIC_PCM = 0x04
+    const val OWNER_SCREEN_CAST = "screen_cast"
+    const val OWNER_VIRTUAL_CAM = "virtual_cam"
+    const val OWNER_ALL = "all"
 
     fun isVirtualCamOrMic(flags: Int): Boolean =
         (flags and (FLAG_VIRTUAL_CAM_NV12 or FLAG_VIRTUAL_MIC_PCM)) != 0
@@ -47,6 +50,8 @@ object CvmdMediaTransport {
     private val _activeIncomingPeers = MutableStateFlow<Set<String>>(emptySet())
     val activeIncomingPeers: StateFlow<Set<String>> = _activeIncomingPeers.asStateFlow()
     private val sendQueue = LinkedBlockingQueue<CvmdVideoFrame>(64)
+    private val outboundLock = Any()
+    private val outboundOwners = ConcurrentHashMap.newKeySet<String>()
     private val senderRunning = AtomicBoolean(false)
     @Volatile private var senderThread: Thread? = null
     @Volatile private var targetPeerId: String? = null
@@ -64,60 +69,67 @@ object CvmdMediaTransport {
 
     fun getIncomingPeerId(): String? = incomingPeerId
 
-    fun startOutbound(context: Context, peerId: String) {
-        stopOutbound()
-        val cvdtEp = dev.coval.app.vfs.CvdtDataClientPool.getEndpoint(peerId)
-        val live = dev.coval.app.network.LivePeerRegistry.snapshot().firstOrNull { it.deviceId == peerId }
-        val trusted = AndroidTrustStore.loadAll(context).firstOrNull { it.deviceId == peerId }
-        val host = cvdtEp?.first?.takeIf { it.isNotBlank() }
-            ?: live?.hostAddress?.takeIf { it.isNotBlank() }
-            ?: trusted?.lastHostAddress.orEmpty()
-        val port = cvdtEp?.second?.takeIf { it > 0 }
-            ?: live?.controlPort?.takeIf { it > 0 }
-            ?: trusted?.controlPort?.takeIf { it > 0 }
-            ?: 47820
-        if (host.isBlank()) {
-            android.util.Log.w("CovalCvmd", "startOutbound aborted: no host for peer=$peerId")
-            return
-        }
-        android.util.Log.i("CovalCvmd", "startOutbound connecting to $host:$port for peer=$peerId")
-        targetPeerId = peerId
-        sendQueue.clear()
-        if (!senderRunning.compareAndSet(false, true)) return
-
-        senderThread = Thread({
-            var client: LanTlsClient? = null
-            var dos: DataOutputStream? = null
-            try {
-                val identity = AndroidIdentityStore.loadOrCreate()
-                client = LanTlsClient.connect(host, port, identity.keyManagers, timeoutMs = 5_000)
-                client.setReadTimeout(0)
-                dos = DataOutputStream(client.rawOutputStream)
-                dos.write(MAGIC)
-                dos.flush()
-                android.util.Log.i("CovalCvmd", "startOutbound connected to $host:$port")
-
-                while (senderRunning.get()) {
-                    val frame = sendQueue.take()
-                    if (!senderRunning.get()) break
-                    dos.writeInt(frame.payload.size)
-                    dos.writeByte(frame.flags)
-                    dos.writeShort(frame.width.coerceIn(0, 65535))
-                    dos.writeShort(frame.height.coerceIn(0, 65535))
-                    dos.writeLong(frame.captureMonoUs)
-                    if (frame.payload.isNotEmpty()) {
-                        dos.write(frame.payload)
-                    }
-                    dos.flush()
-                }
-            } catch (t: Throwable) {
-                android.util.Log.w("CovalCvmd", "startOutbound error ($host:$port): ${t.javaClass.simpleName}: ${t.message}")
-            } finally {
-                runCatching { dos?.close() }
-                runCatching { client?.close() }
-                senderRunning.set(false)
+    fun startOutbound(context: Context, peerId: String, owner: String = OWNER_SCREEN_CAST) {
+        synchronized(outboundLock) {
+            outboundOwners.add(owner)
+            if (senderRunning.get() && targetPeerId == peerId) {
+                return
             }
-        }, "CovalCvmdSend").apply { isDaemon = true; start() }
+            stopOutboundLocked(clearOwners = false)
+            val cvdtEp = dev.coval.app.vfs.CvdtDataClientPool.getEndpoint(peerId)
+            val live = dev.coval.app.network.LivePeerRegistry.snapshot().firstOrNull { it.deviceId == peerId }
+            val trusted = AndroidTrustStore.loadAll(context).firstOrNull { it.deviceId == peerId }
+            val host = cvdtEp?.first?.takeIf { it.isNotBlank() }
+                ?: live?.hostAddress?.takeIf { it.isNotBlank() }
+                ?: trusted?.lastHostAddress.orEmpty()
+            val port = cvdtEp?.second?.takeIf { it > 0 }
+                ?: live?.controlPort?.takeIf { it > 0 }
+                ?: trusted?.controlPort?.takeIf { it > 0 }
+                ?: 47820
+            if (host.isBlank()) {
+                outboundOwners.remove(owner)
+                android.util.Log.w("CovalCvmd", "startOutbound aborted: no host for peer=$peerId")
+                return
+            }
+            android.util.Log.i("CovalCvmd", "startOutbound connecting to $host:$port for peer=$peerId owner=$owner")
+            targetPeerId = peerId
+            sendQueue.clear()
+            if (!senderRunning.compareAndSet(false, true)) return
+
+            senderThread = Thread({
+                var client: LanTlsClient? = null
+                var dos: DataOutputStream? = null
+                try {
+                    val identity = AndroidIdentityStore.loadOrCreate()
+                    client = LanTlsClient.connect(host, port, identity.keyManagers, timeoutMs = 5_000)
+                    client.setReadTimeout(0)
+                    dos = DataOutputStream(client.rawOutputStream)
+                    dos.write(MAGIC)
+                    dos.flush()
+                    android.util.Log.i("CovalCvmd", "startOutbound connected to $host:$port")
+
+                    while (senderRunning.get()) {
+                        val frame = sendQueue.take()
+                        if (!senderRunning.get()) break
+                        dos.writeInt(frame.payload.size)
+                        dos.writeByte(frame.flags)
+                        dos.writeShort(frame.width.coerceIn(0, 65535))
+                        dos.writeShort(frame.height.coerceIn(0, 65535))
+                        dos.writeLong(frame.captureMonoUs)
+                        if (frame.payload.isNotEmpty()) {
+                            dos.write(frame.payload)
+                        }
+                        dos.flush()
+                    }
+                } catch (t: Throwable) {
+                    android.util.Log.w("CovalCvmd", "startOutbound error ($host:$port): ${t.javaClass.simpleName}: ${t.message}")
+                } finally {
+                    runCatching { dos?.close() }
+                    runCatching { client?.close() }
+                    senderRunning.set(false)
+                }
+            }, "CovalCvmdSend").apply { isDaemon = true; start() }
+        }
     }
 
     fun enqueueFrame(peerId: String, flags: Int, width: Int, height: Int, captureMonoUs: Long, payload: ByteArray) {
@@ -145,7 +157,21 @@ object CvmdMediaTransport {
         sendQueue.offer(frame)
     }
 
-    fun stopOutbound() {
+    fun stopOutbound(owner: String? = null) {
+        synchronized(outboundLock) {
+            if (owner == null || owner == OWNER_ALL) {
+                stopOutboundLocked(clearOwners = true)
+            } else {
+                outboundOwners.remove(owner)
+                if (outboundOwners.isEmpty()) {
+                    stopOutboundLocked(clearOwners = false)
+                }
+            }
+        }
+    }
+
+    private fun stopOutboundLocked(clearOwners: Boolean) {
+        if (clearOwners) outboundOwners.clear()
         senderRunning.set(false)
         targetPeerId = null
         sendQueue.clear()

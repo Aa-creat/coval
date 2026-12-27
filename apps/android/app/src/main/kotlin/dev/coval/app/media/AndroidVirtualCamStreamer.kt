@@ -81,7 +81,7 @@ class AndroidVirtualCamStreamer(
             }
         }, handler)
 
-        CvmdMediaTransport.startOutbound(context, peerId)
+        CvmdMediaTransport.startOutbound(context, peerId, CvmdMediaTransport.OWNER_VIRTUAL_CAM)
         if (enableMic) startMicLoop()
 
         runCatching {
@@ -194,7 +194,7 @@ class AndroidVirtualCamStreamer(
         runCatching { bgThread?.quitSafely() }
         bgThread = null
         bgHandler = null
-        CvmdMediaTransport.stopOutbound()
+        CvmdMediaTransport.stopOutbound(CvmdMediaTransport.OWNER_VIRTUAL_CAM)
         onStopped()
     }
 

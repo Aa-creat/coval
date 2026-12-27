@@ -93,6 +93,8 @@ public sealed partial class VirtualCamHost : IDisposable
         }
     }
 
+    public bool IsGlobalFrameServerAttached { get; private set; }
+
     public bool OpenSharedRingForWrite(int width, int height)
     {
         if (_mapView != 0) return true;
@@ -111,6 +113,7 @@ public sealed partial class VirtualCamHost : IDisposable
         _mapSizeBytes = totalBytes;
         _mappedWidth = width;
         _mappedHeight = height;
+        IsGlobalFrameServerAttached = true;
         return true;
     }
 
@@ -139,6 +142,7 @@ public sealed partial class VirtualCamHost : IDisposable
         _mappedWidth = width;
         _mappedHeight = height;
         _frameSeq = 0;
+        IsGlobalFrameServerAttached = false;
         return true;
     }
 
@@ -153,6 +157,7 @@ public sealed partial class VirtualCamHost : IDisposable
 
     private void CloseMappingOnly()
     {
+        IsGlobalFrameServerAttached = false;
         if (_mapView != 0)
         {
             UnmapViewOfFile(_mapView);

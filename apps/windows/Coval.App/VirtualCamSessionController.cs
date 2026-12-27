@@ -99,7 +99,10 @@ internal static class VirtualCamSessionController
                 {
                     _lastWidth = width;
                     _lastHeight = height;
-                    _statusText = $"虚拟摄像头运行中 · {width}×{height}（已写入 {_publishedFrames} 帧，麦克风 {_publishedMicPackets} 包）";
+                    string modeLabel = _host.IsGlobalFrameServerAttached
+                        ? "已接入系统虚拟摄像头（Global 环）"
+                        : "本地环回缓冲模式（未附着 FrameServer）";
+                    _statusText = $"虚拟摄像头运行中 · {modeLabel} · {width}×{height}（已写入 {_publishedFrames} 帧，已接收麦克风音频 {_publishedMicPackets} 包，暂未路由至系统虚拟麦克风设备）";
                     shouldRefresh = true;
                 }
             }
@@ -109,7 +112,8 @@ internal static class VirtualCamSessionController
 
     public static void IngestMicPcm(string peerId, int sampleRate, int channels, ReadOnlySpan<byte> pcm16)
     {
-        if (pcm16.Length < 4) return;
+        if (sampleRate < 8_000 || sampleRate > 192_000 || channels < 1 || channels > 2) return;
+        if (pcm16.Length < 4 || (pcm16.Length & 1) != 0) return;
         lock (Sync)
         {
             if (_activePeerId is null) _activePeerId = peerId;

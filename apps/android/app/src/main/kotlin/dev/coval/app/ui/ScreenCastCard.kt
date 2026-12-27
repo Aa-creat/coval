@@ -187,6 +187,7 @@ internal fun ScreenCastSecondaryPage(
                                 )
                                 context.startService(Intent(context, MediaCastForegroundService::class.java).apply {
                                     action = MediaCastForegroundService.ACTION_STOP
+                                    putExtra(MediaCastForegroundService.EXTRA_STOP_TARGET, MediaCastForegroundService.STOP_TARGET_CAST)
                                 })
                                 onFeedback("已停止向「${activePeer.deviceName}」共享本机屏幕")
                             },
@@ -204,6 +205,7 @@ internal fun ScreenCastSecondaryPage(
                                 onClick = {
                                     context.startService(Intent(context, MediaCastForegroundService::class.java).apply {
                                         action = MediaCastForegroundService.ACTION_STOP
+                                        putExtra(MediaCastForegroundService.EXTRA_STOP_TARGET, MediaCastForegroundService.STOP_TARGET_VCAM)
                                     })
                                     onFeedback("已停止手机虚拟摄像头与麦克风")
                                 },
