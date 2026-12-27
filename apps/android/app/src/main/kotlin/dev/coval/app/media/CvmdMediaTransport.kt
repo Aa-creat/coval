@@ -154,7 +154,10 @@ object CvmdMediaTransport {
             return
         }
         if (isVirtualCamOrMic(flags)) {
-            if (sendQueue.remainingCapacity() > 6) sendQueue.offer(frame)
+            if ((flags and FLAG_VIRTUAL_CAM_NV12) != 0 && sendQueue.size >= 3) {
+                sendQueue.removeIf { (it.flags and FLAG_VIRTUAL_CAM_NV12) != 0 }
+            }
+            if (sendQueue.remainingCapacity() > 2) sendQueue.offer(frame)
             return
         }
         val isCsd = (flags and MediaFragmentFlags.CODEC_CSD) != 0
@@ -224,6 +227,8 @@ object CvmdMediaTransport {
                 }
                 if ((flags and MediaFragmentFlags.KEYFRAME_IDR) != 0) {
                     lastIdrByPeer[peerId] = frame
+                } else if ((flags and MediaFragmentFlags.CODEC_CSD) == 0) {
+                    lastIdrByPeer.remove(peerId)
                 }
                 frameListeners.forEach { runCatching { it(frame) } }
             }

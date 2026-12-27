@@ -56,6 +56,10 @@ class AndroidScreenCastEngine(
     private var callbackThread: HandlerThread? = null
 
     private val projectionCallback = object : MediaProjection.Callback() {
+        override fun onCapturedContentResize(width: Int, height: Int) {
+            if (width > 0 && height > 0) resize(width, height)
+        }
+
         override fun onStop() {
             stop()
         }
@@ -100,6 +104,9 @@ class AndroidScreenCastEngine(
             val oldCodec = codec
             val oldSurf = inputSurface
             val (newCodec, newSurf) = createAndStartEncoder(w, h, currentBitrateBps)
+            // On Android 14/15/16, releasing & calling projection.createVirtualDisplay() again revokes the token.
+            // Detach surface first -> resize VirtualDisplay -> attach new Surface so SurfaceFlinger resets viewport cleanly.
+            virtualDisplay?.surface = null
             virtualDisplay?.resize(w, h, densityDpi)
             virtualDisplay?.surface = newSurf
             codec = newCodec
