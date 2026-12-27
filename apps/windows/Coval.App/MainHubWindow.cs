@@ -321,7 +321,7 @@ public sealed class MainHubWindow : Window
         if (_navView.XamlRoot is null) return;
         _lanEngine.SetStrangerDiscoveryActive(true);
         var nearbyBox = new StackPanel { Spacing = 8 };
-        var manualBox = new TextBox { PlaceholderText = "或手动输入局域网地址（如 10.165.29.80）" };
+        var manualBox = new TextBox { PlaceholderText = "或手动输入局域网地址（如 192.168.1.100）" };
         var dialog = new ContentDialog
         {
             Title = "添加设备",

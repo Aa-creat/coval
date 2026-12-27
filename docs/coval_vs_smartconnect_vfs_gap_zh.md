@@ -31,24 +31,24 @@
 以下问题均为本轮读取源码直接定位，建议按顺序优先修补：
 
 1. **写入无缓冲、同步 RTT 放大（性能头号杀手）**
-   - 位置：[WinFspDeviceVolume.cs](file:///d:/Users/0/Downloads/project/coval/apps/windows/Coval.Capabilities/WinFspDeviceVolume.cs#L283-L298)
+   - 位置：[WinFspDeviceVolume.cs](../apps/windows/Coval.Capabilities/WinFspDeviceVolume.cs#L283-L298)
    - 现状：每次 `OnWrite` 都直接 `WriteAsync(...).GetAwaiter().GetResult()` 同步阻塞等远端回包；当应用以 4 KiB / 64 KiB 粒度写入大文件时，吞吐直接被局域网 RTT 锁死。
 2. **块尺寸偏小且仅纯内存缓存（16 MiB / 8 MiB）**
-   - 位置：[CvdtProtocol.cs](file:///d:/Users/0/Downloads/project/coval/apps/windows/Coval.Core/Vfs/CvdtProtocol.cs#L61-L65)、[CvdtDataClientPool.cs](file:///d:/Users/0/Downloads/project/coval/apps/windows/Coval.Capabilities/CvdtDataClientPool.cs#L19)、[CvdtDataClientPool.kt](file:///d:/Users/0/Downloads/project/coval/apps/android/app/src/main/kotlin/dev/coval/app/vfs/CvdtDataClientPool.kt#L35)
+   - 位置：[CvdtProtocol.cs](../apps/windows/Coval.Core/Vfs/CvdtProtocol.cs#L61-L65)、[CvdtDataClientPool.cs](../apps/windows/Coval.Capabilities/CvdtDataClientPool.cs#L19)、[CvdtDataClientPool.kt](../apps/android/app/src/main/kotlin/dev/coval/app/vfs/CvdtDataClientPool.kt#L35)
    - 现状：LAN 单块仅 `256 KiB`（Smart Connect Android 为 `512 KiB`，Win `max_read/write` 为 `4 MiB`）；没有磁盘 LRU 缓存，大视频拖动/图片重复预览会频繁逐出重拉。此外 `CvdtDataClientPool.kt` 类注释仍写 `4 MiB`，实际常量已是 `32 * 256 KiB = 8 MiB`。
 3. **缺少远端文件变更主动推送 + `_dirCache` 无上限且固定 3s**
-   - 位置：[WinFspDeviceVolume.cs](file:///d:/Users/0/Downloads/project/coval/apps/windows/Coval.Capabilities/WinFspDeviceVolume.cs#L11-L17)
+   - 位置：[WinFspDeviceVolume.cs](../apps/windows/Coval.Capabilities/WinFspDeviceVolume.cs#L11-L17)
    - 现状：`_dirCache` 没有 LRU/容量上限，手机上拍照或新建文件后 PC 依赖 3s 过期被动发现；浏览深层大目录时每 3s 就会重新全量枚举。
 4. **缺少专用缩略图直读与批量删除通道**
    - 现状：资源管理器开启“大图标”预览远端照片时，必须通过普通 `READ_REQ` 拉取原图文件（动辄 3–10 MB），而 Smart Connect 用 `nfs_pread_thumb` 直接拉取缩略图并缓存。
 5. **Android 端 `queryDocument` 存在同步回退风险**
-   - 位置：[CovalDocumentsProvider.kt](file:///d:/Users/0/Downloads/project/coval/apps/android/app/src/main/kotlin/dev/coval/app/vfs/CovalDocumentsProvider.kt#L113-L140)
+   - 位置：[CovalDocumentsProvider.kt](../apps/android/app/src/main/kotlin/dev/coval/app/vfs/CovalDocumentsProvider.kt#L113-L140)
    - 现状：缓存未命中时用 `!displayName.contains('.')` 猜是否目录，对于无后缀文件或带点目录会误判。
 6. **`OnCreate` / `OnRename` 漏标隐藏属性**
-   - 位置：[WinFspDeviceVolume.cs](file:///d:/Users/0/Downloads/project/coval/apps/windows/Coval.Capabilities/WinFspDeviceVolume.cs#L226-L234)
+   - 位置：[WinFspDeviceVolume.cs](../apps/windows/Coval.Capabilities/WinFspDeviceVolume.cs#L226-L234)
    - 现状：`OnOpen`/`OnGetFileInfo` 会对 `.` 开头条目加 `FILE_ATTRIBUTE_HIDDEN`，但 `OnCreate` 返回的 `FillFileInfo` 未传 `IsHiddenDotName(winPath)`；`OnRename` 也未刷新原/新路径的隐藏状态语义。
 7. **`OnCanDelete` 提前置位 `DeleteOnClose = true`**
-   - 位置：[WinFspDeviceVolume.cs](file:///d:/Users/0/Downloads/project/coval/apps/windows/Coval.Capabilities/WinFspDeviceVolume.cs#L331-L332)
+   - 位置：[WinFspDeviceVolume.cs](../apps/windows/Coval.Capabilities/WinFspDeviceVolume.cs#L331-L332)
    - 现状：`OnCanDelete` 直接把 `ctx.DeleteOnClose = true`，严格 NT 语义下 `CanDelete` 仅做可行性检查，`SetDelete` 才打标、`Cleanup(FspCleanupDelete)` 才真正删除（需核对 `AGENTS.md` 红线：“`SetDelete` 仅打标、`Cleanup(FspCleanupDelete)` 才删远端”）。
 8. **块缓存不支持部分命中 Gap 补读**
    - 现状：遇到跨块/部分有效数据时，目前以整块为粒度请求，无法像 Smart Connect 那样只拉缺失区间 `[first_miss, gap_len]`。
