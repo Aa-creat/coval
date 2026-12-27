@@ -57,7 +57,13 @@ public sealed class Phase3MediaSessionHub
                 state.Abr.UpdateBitrate(0, sig.SrttMs ?? 0.0, minRttMs, pliTriggered: false);
                 break;
             case "stop":
-                _peers.TryRemove(peerId, out _);
+                if (_peers.TryRemove(peerId, out PeerMediaState? removed) && removed.InputGuard.IsActive)
+                {
+                    int[] keysBefore = [.. removed.InputGuard.PressedKeys];
+                    int[] btnsBefore = [.. removed.InputGuard.PressedButtons];
+                    removed.InputGuard.ReleaseAll();
+                    DeadmanReleased?.Invoke(peerId, keysBefore, btnsBefore);
+                }
                 if (_peers.IsEmpty) WanBackoff.SetMediaActive(false);
                 break;
         }
@@ -73,28 +79,44 @@ public sealed class Phase3MediaSessionHub
 
         PeerMediaState state = _peers.GetOrAdd(peerId, _ => new PeerMediaState());
         bool released = false;
+        int[] keysBefore = [];
+        int[] btnsBefore = [];
         switch (evt.Kind)
         {
             case "heartbeat":
                 state.InputGuard.OnHeartbeat(nowMonoMs);
                 break;
             case "key_down":
+                keysBefore = [.. state.InputGuard.PressedKeys];
+                btnsBefore = [.. state.InputGuard.PressedButtons];
                 released = state.InputGuard.OnKeyState(evt.Code, true, nowMonoMs);
                 break;
             case "key_up":
+                keysBefore = [.. state.InputGuard.PressedKeys];
+                btnsBefore = [.. state.InputGuard.PressedButtons];
                 released = state.InputGuard.OnKeyState(evt.Code, false, nowMonoMs);
                 break;
             case "mouse_btn":
                 state.InputGuard.OnMouseButton(evt.Code, evt.Down, nowMonoMs);
                 break;
             case "release_all":
+                keysBefore = [.. state.InputGuard.PressedKeys];
+                btnsBefore = [.. state.InputGuard.PressedButtons];
                 state.InputGuard.ReleaseAll();
                 released = true;
                 break;
         }
 
+        if (released)
+        {
+            if (keysBefore.Length > 0 || btnsBefore.Length > 0)
+            {
+                DeadmanReleased?.Invoke(peerId, keysBefore, btnsBefore);
+            }
+            return true;
+        }
         RemoteInputReceived?.Invoke(peerId, evt);
-        return released;
+        return false;
     }
 
     public ReassembleResult IngestMediaPacket(string peerId, ReadOnlySpan<byte> packet, long nowMonoMs, double srttMs)

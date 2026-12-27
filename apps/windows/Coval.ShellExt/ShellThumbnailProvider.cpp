@@ -60,7 +60,7 @@ public:
         *phbmp = nullptr;
         *pdwAlpha = WTSAT_UNKNOWN;
         if (!m_item) return E_UNEXPECTED;
-        // Phase 2 wires CfGetPlaceholderInfo(FileIdentity) -> NamedPipe HIGH-priority 15 KB thumbnail fetch.
+        // Legacy Cloud Files sync-root thumbnail stub (frozen; Phase 2+ VFS uses WinFsp drives directly).
         return WTS_E_FAILEDEXTRACTION;
     }
 

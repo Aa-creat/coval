@@ -49,6 +49,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -63,11 +64,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.coval.app.media.AndroidAudioPlayer
 import dev.coval.app.media.AndroidMediaSessionHub
 import dev.coval.app.media.AndroidScreenCastEngine
 import dev.coval.app.media.CvmdMediaTransport
 import dev.coval.app.service.AndroidSynergyHub
 import dev.coval.app.ui.AndroidVideoDecoderView
+import dev.coval.app.ui.RemoteControlQuickActions
+import dev.coval.app.ui.RemoteInputOverlay
 import dev.coval.app.ui.theme.CovalTheme
 import dev.coval.app.ui.theme.CovalThemeStore
 import dev.coval.core.media.RtcSignalPayload
@@ -146,6 +150,17 @@ private fun CastWindowContent(
     var selectedMaxEdge by remember { mutableIntStateOf(0) }
     var bitrateMbps by remember { mutableFloatStateOf(6.0f) }
     var bitrateInitialized by remember { mutableStateOf(false) }
+    var audioMuted by remember { mutableStateOf(false) }
+    var remoteControlEnabled by remember { mutableStateOf(false) }
+
+    val audioPlayer = remember(peerId) { AndroidAudioPlayer(peerId) }
+    DisposableEffect(audioPlayer) {
+        audioPlayer.start()
+        onDispose { audioPlayer.release() }
+    }
+    LaunchedEffect(audioMuted) {
+        audioPlayer.muted = audioMuted
+    }
 
     LaunchedEffect(activeIncoming) {
         if (peerId in activeIncoming) {
@@ -180,6 +195,12 @@ private fun CastWindowContent(
                     bitrateInitialized = true
                 }
             }
+        )
+
+        RemoteInputOverlay(
+            peerId = peerId,
+            enabled = remoteControlEnabled && !showSettings,
+            modifier = Modifier.fillMaxSize()
         )
 
         // Left-edge '>' floating handle when settings overlay is collapsed
@@ -264,6 +285,14 @@ private fun CastWindowContent(
                         text = if (streamW > 0 && streamH > 0) "实时流：$codecLabel · ${streamW}×${streamH}" else "正在等待画面…",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary
+                    )
+
+                    RemoteControlQuickActions(
+                        peerId = peerId,
+                        remoteControlEnabled = remoteControlEnabled,
+                        onToggleRemoteControl = { remoteControlEnabled = it },
+                        audioMuted = audioMuted,
+                        onToggleAudioMuted = { audioMuted = it }
                     )
 
                     Text("分辨率", style = MaterialTheme.typography.labelLarge)

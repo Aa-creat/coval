@@ -49,69 +49,84 @@ struct ScopedJniEnv {
     }
 };
 
+struct CbSnapshot {
+    jobject target = nullptr;
+    jmethodID mid = nullptr;
+};
+
+CbSnapshot SnapshotCb(JNIEnv* env, jmethodID& midSlot) {
+    std::lock_guard<std::mutex> lk(g_cbMutex);
+    if (!g_cbTarget || !midSlot) return {};
+    return { env->NewLocalRef(g_cbTarget), midSlot };
+}
+
 void OnLocalDescCb(int pc, const char* sdp, const char* type, void* /*ptr*/) {
     ScopedJniEnv j;
     if (!j.env) return;
-    std::lock_guard<std::mutex> lk(g_cbMutex);
-    if (!g_cbTarget || !g_midOnLocalDesc) return;
+    auto cb = SnapshotCb(j.env, g_midOnLocalDesc);
+    if (!cb.target) return;
     jstring jsdp = j.env->NewStringUTF(sdp ? sdp : "");
     jstring jtype = j.env->NewStringUTF(type ? type : "");
-    j.env->CallVoidMethod(g_cbTarget, g_midOnLocalDesc, pc, jsdp, jtype);
+    j.env->CallVoidMethod(cb.target, cb.mid, pc, jsdp, jtype);
     j.env->DeleteLocalRef(jsdp);
     j.env->DeleteLocalRef(jtype);
+    j.env->DeleteLocalRef(cb.target);
 }
 
 void OnLocalCandCb(int pc, const char* cand, const char* mid, void* /*ptr*/) {
     ScopedJniEnv j;
     if (!j.env) return;
-    std::lock_guard<std::mutex> lk(g_cbMutex);
-    if (!g_cbTarget || !g_midOnLocalCand) return;
+    auto cb = SnapshotCb(j.env, g_midOnLocalCand);
+    if (!cb.target) return;
     jstring jcand = j.env->NewStringUTF(cand ? cand : "");
     jstring jmid = j.env->NewStringUTF(mid ? mid : "");
-    j.env->CallVoidMethod(g_cbTarget, g_midOnLocalCand, pc, jcand, jmid);
+    j.env->CallVoidMethod(cb.target, cb.mid, pc, jcand, jmid);
     j.env->DeleteLocalRef(jcand);
     j.env->DeleteLocalRef(jmid);
+    j.env->DeleteLocalRef(cb.target);
 }
 
 void OnStateChangeCb(int pc, rtcState state, void* /*ptr*/) {
     ScopedJniEnv j;
     if (!j.env) return;
-    std::lock_guard<std::mutex> lk(g_cbMutex);
-    if (!g_cbTarget || !g_midOnState) return;
-    j.env->CallVoidMethod(g_cbTarget, g_midOnState, pc, static_cast<jint>(state));
+    auto cb = SnapshotCb(j.env, g_midOnState);
+    if (!cb.target) return;
+    j.env->CallVoidMethod(cb.target, cb.mid, pc, static_cast<jint>(state));
+    j.env->DeleteLocalRef(cb.target);
 }
 
 void OnDcOpenCb(int dc, void* /*ptr*/) {
     ScopedJniEnv j;
     if (!j.env) return;
-    std::lock_guard<std::mutex> lk(g_cbMutex);
-    if (!g_cbTarget || !g_midOnDcOpen) return;
-    j.env->CallVoidMethod(g_cbTarget, g_midOnDcOpen, dc);
+    auto cb = SnapshotCb(j.env, g_midOnDcOpen);
+    if (!cb.target) return;
+    j.env->CallVoidMethod(cb.target, cb.mid, dc);
+    j.env->DeleteLocalRef(cb.target);
 }
 
 void OnDcClosedCb(int dc, void* /*ptr*/) {
     ScopedJniEnv j;
     if (!j.env) return;
-    std::lock_guard<std::mutex> lk(g_cbMutex);
-    if (!g_cbTarget || !g_midOnDcClosed) return;
-    j.env->CallVoidMethod(g_cbTarget, g_midOnDcClosed, dc);
+    auto cb = SnapshotCb(j.env, g_midOnDcClosed);
+    if (!cb.target) return;
+    j.env->CallVoidMethod(cb.target, cb.mid, dc);
+    j.env->DeleteLocalRef(cb.target);
 }
 
 void OnDcMsgCb(int dc, const char* message, int size, void* /*ptr*/) {
     if (!message || size == 0) return;
     ScopedJniEnv j;
     if (!j.env) return;
+    auto cb = SnapshotCb(j.env, g_midOnDcMsg);
+    if (!cb.target) return;
     int len = size < 0 ? static_cast<int>(std::char_traits<char>::length(message)) : size;
     jbyteArray arr = j.env->NewByteArray(len);
-    if (!arr) return;
-    j.env->SetByteArrayRegion(arr, 0, len, reinterpret_cast<const jbyte*>(message));
-    {
-        std::lock_guard<std::mutex> lk(g_cbMutex);
-        if (g_cbTarget && g_midOnDcMsg) {
-            j.env->CallVoidMethod(g_cbTarget, g_midOnDcMsg, dc, arr, static_cast<jboolean>(size >= 0));
-        }
+    if (arr) {
+        j.env->SetByteArrayRegion(arr, 0, len, reinterpret_cast<const jbyte*>(message));
+        j.env->CallVoidMethod(cb.target, cb.mid, dc, arr, static_cast<jboolean>(size >= 0));
+        j.env->DeleteLocalRef(arr);
     }
-    j.env->DeleteLocalRef(arr);
+    j.env->DeleteLocalRef(cb.target);
 }
 
 void OnDataChannelCb(int pc, int dc, void* /*ptr*/) {
@@ -122,11 +137,12 @@ void OnDataChannelCb(int pc, int dc, void* /*ptr*/) {
     rtcGetDataChannelLabel(dc, labelBuf, sizeof(labelBuf));
     ScopedJniEnv j;
     if (!j.env) return;
-    std::lock_guard<std::mutex> lk(g_cbMutex);
-    if (!g_cbTarget || !g_midOnDc) return;
+    auto cb = SnapshotCb(j.env, g_midOnDc);
+    if (!cb.target) return;
     jstring jlbl = j.env->NewStringUTF(labelBuf);
-    j.env->CallVoidMethod(g_cbTarget, g_midOnDc, pc, dc, jlbl);
+    j.env->CallVoidMethod(cb.target, cb.mid, pc, dc, jlbl);
     j.env->DeleteLocalRef(jlbl);
+    j.env->DeleteLocalRef(cb.target);
 }
 
 std::string ExtractIpLiteral(const struct sockaddr* addr) {

@@ -35,16 +35,20 @@ data class CvmdVideoFrame(
 object CvmdMediaTransport {
     private val MAGIC = byteArrayOf('C'.code.toByte(), 'V'.code.toByte(), 'M'.code.toByte(), 'D'.code.toByte())
     private const val MAX_FRAME_BYTES = 4 * 1024 * 1024
+    const val FLAG_AUDIO_PCM = 0x80
     const val FLAG_VIRTUAL_CAM_NV12 = 0x40
     const val FLAG_VIRTUAL_MIC_PCM = 0x04
     const val OWNER_SCREEN_CAST = "screen_cast"
     const val OWNER_VIRTUAL_CAM = "virtual_cam"
     const val OWNER_ALL = "all"
 
+    fun isAudioFrame(flags: Int): Boolean = (flags and FLAG_AUDIO_PCM) != 0
+
     fun isVirtualCamOrMic(flags: Int): Boolean =
         (flags and (FLAG_VIRTUAL_CAM_NV12 or FLAG_VIRTUAL_MIC_PCM)) != 0
 
     private val frameListeners = CopyOnWriteArrayList<(CvmdVideoFrame) -> Unit>()
+    private val audioListeners = CopyOnWriteArrayList<(CvmdVideoFrame) -> Unit>()
     private val lastCsdByPeer = ConcurrentHashMap<String, CvmdVideoFrame>()
     private val lastIdrByPeer = ConcurrentHashMap<String, CvmdVideoFrame>()
     private val _activeIncomingPeers = MutableStateFlow<Set<String>>(emptySet())
@@ -65,6 +69,14 @@ object CvmdMediaTransport {
 
     fun removeFrameListener(listener: (CvmdVideoFrame) -> Unit) {
         frameListeners.remove(listener)
+    }
+
+    fun addAudioListener(listener: (CvmdVideoFrame) -> Unit) {
+        audioListeners.addIfAbsent(listener)
+    }
+
+    fun removeAudioListener(listener: (CvmdVideoFrame) -> Unit) {
+        audioListeners.remove(listener)
     }
 
     fun getIncomingPeerId(): String? = incomingPeerId
@@ -135,6 +147,12 @@ object CvmdMediaTransport {
     fun enqueueFrame(peerId: String, flags: Int, width: Int, height: Int, captureMonoUs: Long, payload: ByteArray) {
         if (!senderRunning.get() || targetPeerId != peerId) return
         val frame = CvmdVideoFrame(peerId, flags, width, height, captureMonoUs, payload)
+        if (isAudioFrame(flags)) {
+            if (sendQueue.remainingCapacity() > 8) {
+                sendQueue.offer(frame)
+            }
+            return
+        }
         if (isVirtualCamOrMic(flags)) {
             if (sendQueue.remainingCapacity() > 6) sendQueue.offer(frame)
             return
@@ -197,6 +215,10 @@ object CvmdMediaTransport {
                 val payload = if (len > 0) ByteArray(len) else ByteArray(0)
                 if (len > 0 && !CvdtProtocol.readExact(dis, payload)) break
                 val frame = CvmdVideoFrame(peerId, flags, width, height, captureUs, payload)
+                if (isAudioFrame(flags)) {
+                    audioListeners.forEach { runCatching { it(frame) } }
+                    continue
+                }
                 if ((flags and MediaFragmentFlags.CODEC_CSD) != 0) {
                     lastCsdByPeer[peerId] = frame
                 }

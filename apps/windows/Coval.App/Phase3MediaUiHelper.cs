@@ -16,6 +16,7 @@ internal static class Phase3MediaUiHelper
     private static WindowsScreenCastSender? _activeSender;
     private static string? _senderStatus;
     private static int _selectedMaxEdge = 0; // 0=原生, 1920=1080p, 1280=720p
+    private static volatile bool _incomingAudioMuted;
     private static PeriodicTimer? _deadmanTimer;
     private static CancellationTokenSource? _deadmanCts;
     private static int _runtimeAttached;
@@ -73,12 +74,19 @@ internal static class Phase3MediaUiHelper
         WindowsScreenCastWindow? viewer = null;
         int lastW = 0, lastH = 0;
         byte lastCodec = 0xFF;
+        using var audioPlayer = new WindowsAudioPlaybackEngine { IsMuted = _incomingAudioMuted };
         try
         {
             while (!ct.IsCancellationRequested)
             {
                 CvmdVideoFrame? frame = await CvmdStreamProtocol.ReadFrameAsync(transport.RawStream, ct).ConfigureAwait(false);
                 if (frame is null) break;
+                if (CvmdStreamProtocol.IsAudioFrame(frame.Value.Flags))
+                {
+                    audioPlayer.IsMuted = _incomingAudioMuted;
+                    audioPlayer.EnqueuePcm16(frame.Value.Payload, frame.Value.Width, frame.Value.Height);
+                    continue;
+                }
                 if (CvmdStreamProtocol.IsVirtualCamFrame(frame.Value.Flags))
                 {
                     VirtualCamSessionController.IngestNv12Frame(
@@ -321,6 +329,14 @@ internal static class Phase3MediaUiHelper
             else await VirtualCamSessionController.StartFromPeerAsync(hub, targetPeer.DeviceId, targetPeer.DisplayName);
         };
         actions.Add(vcamBtn);
+
+        var muteBtn = new Button
+        {
+            Content = _incomingAudioMuted ? "投屏声音：已静音" : "投屏声音：已开启",
+            CornerRadius = new CornerRadius(8)
+        };
+        muteBtn.Click += (_, _) => { _incomingAudioMuted = !_incomingAudioMuted; hub.TriggerUiRefresh(); };
+        actions.Add(muteBtn);
 
         panel.Children.Add(UiLayoutHelpers.CreateFlowGroup(actions, maxPerRow: 2));
         if (VirtualCamSessionController.IsActive)

@@ -60,12 +60,15 @@
   ```
 
 ### 下一步待办（Phase 3 收尾与演进路线）
-1. **Windows 发送端采集/硬编终极优化**：将 `Coval.ScreenEnc.dll` 的桌面采集从 GDI `BitBlt` 升级为 **DXGI Desktop Duplication**（零拷贝纹理直通硬件 AV1/HEVC/H.264 MFT），把 4K/60fps 延迟与 CPU 占用降到最低。
+1. **Windows 发送端采集/硬编终极优化**（已完成）：`Coval.ScreenEnc.dll` 已升级为 **DXGI Desktop Duplication + D3D11 VideoProcessor GPU NV12 3-buffer 零拷贝直通硬件 AV1/HEVC/H.264 MFT**（保留 GDI `BitBlt` 兜底回退）。
 2. **无共享局域网自动直连双轨**（解决“蓝牙能看到但不在同一局域网”）：
    - **近场无网直连**：通过 BLE GATT 交换凭证后自动拉起 **Wi-Fi Direct（`WifiP2pManager`）/ 临时热点**建立高速直连；
    - **跨网 P2P / 中继**：在 Windows 接入真实 `datachannel.dll`（核对 `RtcSctpSettings` ABI），打通 `WanWebRtcSession` + 自托管 `SignalBoxDO`（ICE/STUN/TURN）跨网互联与 32 KiB 退让。
-3. **投屏声音同步 & 跨屏键鼠反控**：接通双端 Opus 音频采集与 WASAPI/AudioTrack 播放（含 `±0.3%` 晶振微重采样）；在投屏窗口绑定坐标映射与键鼠反控 UI（含 `Ctrl+Alt+Esc` 与 800ms 熔断）。
-4. **手机虚拟摄像头 & 麦克风**（`feat/phase3-virtual-camera-mic` 已落地待验收）：
+3. **投屏声音同步 & 跨屏键鼠反控**（已落地待实机验收）：
+   - 同端口 `"CVMD"` 扩展 `FlagAudioPcm (0x80)` 音频帧复用（48 kHz 立体声 PCM16，视频解码器自动跳过不影响画质）；
+   - Windows 新增零反射 WASAPI 系统声音环回采集 [WindowsAudioLoopbackCapture.cs](apps/windows/Coval.Platform.Windows/WindowsAudioLoopbackCapture.cs) 与带 `AudioDriftResampler`（`±0.3%` 晶振漂移微重采样）的 `waveOut` 播放引擎 [WindowsAudioPlaybackEngine.cs](apps/windows/Coval.Platform.Windows/WindowsAudioPlaybackEngine.cs)，接入 `WindowsScreenCastSender` 与 `Phase3MediaUiHelper`（含静音开关）；
+   - Android 新增低延迟 `AudioTrack` 播放器 [AndroidAudioPlayer.kt](apps/android/app/src/main/kotlin/dev/coval/app/media/AndroidAudioPlayer.kt)、升级 [AndroidAudioCaptureEngine.kt](apps/android/app/src/main/kotlin/dev/coval/app/media/AndroidAudioCaptureEngine.kt) 支持 Android 10+ `AudioPlaybackCaptureConfiguration` 投屏伴音与 CVMD PCM16 回调，新增 [RemoteInputOverlay.kt](apps/android/app/src/main/kotlin/dev/coval/app/ui/RemoteInputOverlay.kt) 在 [ScreenCastWindowActivity.kt](apps/android/app/src/main/kotlin/dev/coval/app/ScreenCastWindowActivity.kt) 提供触控绝对坐标映射（`mouse_abs`/`mouse_btn`/`mouse_wheel`）、250ms 死人开关保活心跳、`release_all` 紧急释放、右键与 `Esc` 快捷操作，并修复 `Phase3MediaSessionHub` 收到 `release_all` / 熔断时同步触发 `DeadmanReleased` 释放卡键。
+4. **手机虚拟摄像头 & 麦克风**（已落地待实机验收）：
    - 同端口 `"CVMD"` 扩展 `FlagVirtualCamNv12 (0x40)` 与 `FlagVirtualMicPcm (0x04)`；
    - Android 新增零外部依赖 Camera2 `ImageReader` YUV_420_888→NV12 + 48 kHz 单声道麦克风推流器 [AndroidVirtualCamStreamer.kt](apps/android/app/src/main/kotlin/dev/coval/app/media/AndroidVirtualCamStreamer.kt)，接入动态 `camera|microphone` FGS 掩码与 [ScreenCastCard.kt](apps/android/app/src/main/kotlin/dev/coval/app/ui/ScreenCastCard.kt) 前/后置切换与启停按钮；
    - Windows 升级 [VirtualCamHost.cs](apps/windows/Coval.Platform.Windows/VirtualCamHost.cs) 并新增 [VirtualCamSessionController.cs](apps/windows/Coval.App/VirtualCamSessionController.cs)，在 [Phase3MediaUiHelper.cs](apps/windows/Coval.App/Phase3MediaUiHelper.cs) 将入站 NV12 帧直接写入三槽共享内存环供 `Coval.VirtualCamSource.dll` 消费并提供一键开关。
@@ -75,6 +78,22 @@
 
 ## 5. 最近会话摘要（详细归档见 [docs/PROJECT_HISTORY.md](docs/PROJECT_HISTORY.md)）
 
+- **2026-12-26（Windows 发送端 DXGI Desktop Duplication 零拷贝硬编升级 — `feat/win-dxgi-screen-capture`）**：
+  - **DXGI 零拷贝采集与 GPU 色彩转换**：新增 [DxgiCapture.h](apps/windows/Coval.ScreenEnc/DxgiCapture.h) / [DxgiCapture.cpp](apps/windows/Coval.ScreenEnc/DxgiCapture.cpp)，采用 `IDXGIOutputDuplication` 零拷贝采集桌面纹理，经 `ID3D11VideoProcessor` 在 GPU 端完成缩放与 BGRA→NV12 转换并写入 3 缓冲 NV12 环形池；通过 `IMFDXGIDeviceManager`（`MFT_MESSAGE_SET_D3D_MANAGER` + `MFCreateDXGISurfaceBuffer`）零拷贝直喂硬件 AV1/HEVC/H.264 MFT；支持 `DXGI_ERROR_ACCESS_LOST`（切分辨率/锁屏/UAC）400ms 防抖自动重建、`DXGI_ERROR_WAIT_TIMEOUT` 复用最近帧零黑屏，以及非 D3D11/软编 MFT 的 Staging NV12 回退和抽离至 [GdiFallback.h](apps/windows/Coval.ScreenEnc/GdiFallback.h) 的 GDI `BitBlt` 兜底回退；
+  - **清理 PR #4/#5 遗留 C++/C# 审查项**：[ScreenEnc.cpp](apps/windows/Coval.ScreenEnc/ScreenEnc.cpp) 改用 `ScopedComInit` RAII 保证 COM 初始化/反初始化同线程配对、补齐 `ProcessInput` 返回值校验与运行时 DXGI→CPU Staging 回退、`ProcessOutput` 驱动分配样本用 `ComPtr::Attach` 托管杜绝 COM 泄漏；[WindowsScreenCastSender.cs](apps/windows/Coval.Platform.Windows/WindowsScreenCastSender.cs) 引入 `ReaderWriterLockSlim` 保护 `_encHandle` 生命周期，消除 `UpdateBitrate`/`ReconfigureResolution` 与 `coval_enc_destroy` 的原生 UAF 竞态；
+  - **L1/L2 验证**：MSVC `/MT` 零警告编通 `Coval.ScreenEnc.dll`，本机实测 1080p AV1 硬编 14 帧（386ms、含关键帧）+ 原地热切换 1280×720 AV1 + 动态改码率 9 帧全通并无崩溃释放；全仓业务文件 `<= 450` 行（0 违规），`Coval.Core.Tests` 30/30、`PublishTrimmed` 零警告 + `--ci-smoke-test` 退出码 `0`。
+- **2026-12-26（WAN 跨网与 BLE 发现连接稳定性集中修复 — `fix/wan-and-ble-stability`）**：
+  - **跨网中继 6 项根因修复**：
+    1. **Windows 跨网消息全链路接通**：[Phase2SynergyHub.cs](apps/windows/Coval.App/Phase2SynergyHub.cs) 新增 `_wanSenders`（`RegisterWanSender` / `UnregisterWanSender` / `TrySendPeerControlAsync`）并将 `HandleIncomingControlAsync` 抽象为统一发送委托，[WanAutoDialCoordinator.cs](apps/windows/Coval.App/WanAutoDialCoordinator.cs) 建连注册、断连反注册并将非心跳控制帧路由至 `Phase2SynergyHub`，剪贴板/通知/VFS/媒体信令在无 LAN 时自动走 WSS 中继；
+    2. **修复 Windows WSS 0ms 空转假超时**：`ConnectWssRelayAsync` 中当接收循环提前关闭导致 `peerReadyTcs` 以 `false` 完成时立即跳出重探循环，避免 8 次无间隔空转误报 `did not reply within 12s`，同时新增按 peer 粒度的 `PeerDialLocks` 防并发互踩，并消除接收循环空 `catch` 补齐关闭状态与异常日志；
+    3. **修复 LAN 自动回切死锁与后台保底重连**：[LanHubEngine.cs](apps/windows/Coval.App/LanHubEngine.cs) 新增 `HasActiveLanLink` 替代 `IsPeerConnected` 供 `TryAutoDialTrustedPeer` 判断（跨网在线时回到同 Wi-Fi 可自动切回 LAN），新增 20s `StartWanGuardLoop` 后台重连未在线受信任设备，且 `OnNetworkAddressChanged` 立即调用 `WanAutoDialCoordinator.CloseAllWanSessions()` 清理死网卡上的旧 WSS；
+    4. **修复 Android WSS 60s 自杀循环与切网僵尸连接**：[WanAutoDialCoordinator.kt](apps/android/app/src/main/kotlin/dev/coval/app/network/WanAutoDialCoordinator.kt) 每 16s 随应用层 ping 同步发送 RFC 6455 WS Ping（Cloudflare DO 立即回复 Pong 刷新读超时）并记录错误日志；[WifiLinkFlusher.kt](apps/android/app/src/main/kotlin/dev/coval/app/service/WifiLinkFlusher.kt) 在 `wifi_ip_changed` / `wifi_lost` 时立即 `closeAllRelays()`；
+    5. **修复 Android WSS 分片帧与控制帧处理**：[EdgeRelayWebSocketClient.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/EdgeRelayWebSocketClient.kt) 补齐 RFC 6455 分片二进制帧重组（`fin == 0` / `opcode == 0x00`，4 MiB 上限）、Pong 帧透传与 `onError` 回调。
+  - **BLE 发现与连接 4 项根因修复**：
+    1. **RPA 地址轮换去重**：[WindowsBleDoorbellClient.cs](apps/windows/Coval.Platform.Windows/WindowsBleDoorbellClient.cs) 匹配到可信设备前缀时统一以 `peer:<prefix>` 为链接键，防止 Android BLE 随机地址轮换导致重复连接；
+    2. **失败指数退避与 GATT 缓存优先**：为 `Unreachable`、`FromIdAsync == null` 与 GATT 特征不全引入按设备 `_failStreak` 指数退避（`15s → 30s → 60s → 120s → 300s`），`AttachDeviceAsync` 优先 `BluetoothCacheMode.Cached` 失败后延迟 300ms 再 `Uncached`，且全量受信任设备均已连上时跳过 `FindAllAsync(0xC0FA)`；
+    3. **过滤门铃探针防唤醒风暴**：[BleDoorbellController.kt](apps/android/app/src/main/kotlin/dev/coval/app/network/BleDoorbellController.kt) 识别 4 字节 `"CV5\x01"` hello 探针直接返回不再全量触发 WAN 轮询，真唤醒时跳过已有 LAN 链路的设备。
+  - **L1 验证状态**：全仓 166 个业务源码文件 `<= 450` 行（0 违规）；Windows `Coval.Core.Tests` 30/30 通过、`PublishTrimmed` 零裁剪警告 + `--ci-smoke-test` 退出码 `0`；Android `testDebugUnitTest assembleDebug` 构建全绿（当前无线 ADB 无在线设备，待实机部署复测）。
 - **2026-12-26（投屏/相册/剪贴板全链路打磨与 ADB 实测闭环）**：
   - **无共享局域网自动直连双轨（优先级 1）落地与实机验证闭环**：
     - **轨道 1A（近场无网 Wi-Fi Direct 高速直连 + BLE GATT 优化）**：Android 新增 [WifiDirectLinkManager.kt](apps/android/app/src/main/kotlin/dev/coval/app/network/WifiDirectLinkManager.kt)（移除 `activeCreds` 僵尸缓存短路，每次 `P2P!` 先清缓存并实时 `requestGroupInfo` 核验/重建 GO，5s 轮询就绪）并在 [BleDoorbellController.kt](apps/android/app/src/main/kotlin/dev/coval/app/network/BleDoorbellController.kt) 新增 GATT 特征 `0xC0FC`、广播参数调优为 `ADVERTISE_MODE_BALANCED` + `TX_POWER_MEDIUM`；Windows [WindowsBleDoorbellClient.cs](apps/windows/Coval.Platform.Windows/WindowsBleDoorbellClient.cs) 改用 `Passive` 扫描、透传 `args.BluetoothAddressType`、先建 `GattSession(MaintainConnection=true)` 再发现 `0xC0FA/0xC0FB/0xC0FC` 并增加 15s 失败冷却退避；[WindowsWifiDirectConnector.cs](apps/windows/Coval.Platform.Windows/WindowsWifiDirectConnector.cs) 为 WLAN 配置补齐 `<nonBroadcast>true</nonBroadcast>` 主动探测、4s 自动补发连接、10s 动态轮询 `192.168.49.x` DHCP 租约并记录 `netsh` 输出；[WanAutoDialCoordinator.cs](apps/windows/Coval.App/WanAutoDialCoordinator.cs) 增加 8s 回退防抖、发 Offer 后二次 BLE 唤醒及 `[WAN]` 诊断日志，[LanHubEngine.cs](apps/windows/Coval.App/LanHubEngine.cs) 在异常断连重连时自动触发回退链；
