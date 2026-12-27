@@ -243,9 +243,9 @@ private class TextureMultiCodecDecoder {
 
     private fun feedBufferLocked(dec: MediaCodec, data: ByteArray, ptsUs: Long, flags: Int): Boolean {
         var inIdx = -1
-        for (attempt in 0 until 4) {
+        for (attempt in 0 until 3) {
             drainOutputsLocked(dec)
-            inIdx = runCatching { dec.dequeueInputBuffer(15_000L) }.getOrDefault(-1)
+            inIdx = runCatching { dec.dequeueInputBuffer(8_000L) }.getOrDefault(-1)
             if (inIdx >= 0) break
         }
         if (inIdx < 0) return false
