@@ -8,7 +8,7 @@
 
 - **项目定位**：面向个人多设备的原生跨平台协同套件（N-to-N 拓扑：Windows 11 ↔ Android、Android ↔ Android、Windows ↔ Windows），融合无特权 Tier 1 常驻底座与按需 Tier 2 UID 2000 特权增强层。
 - **架构基线**：**Coval v5.0 终极实施级冻结版**（详见 [docs/architecture.md](docs/architecture.md)）。
-- **开发模式**：**本地编译迭代为主**（双端实机验收：Windows 11 + 平板 `TB373FU` + 手机 `PLF110`）。
+- **开发模式**：**本地编译迭代为主**（双端实机验收：Windows 11 + Android 平板 + Android 手机）。
 - **当前所处阶段**：
   - **Phase 0（契约与骨架）**：`Done`
   - **Phase 1（永不断联多端底座）**：`Done (Verified on Real Devices)`
@@ -56,7 +56,7 @@
   $env:ANDROID_HOME = "D:\Android\Sdk"
   Set-Location apps/android; .\gradlew.bat --no-daemon testDebugUnitTest assembleDebug
   $env:ADB_MDNS_OPENSCREEN = "1"; $adb = "D:\Android\Sdk\platform-tools\adb.exe"
-  & $adb devices -l; & $adb mdns services   # 平板 TB373FU (10.165.29.227:5555) / 手机 PLF110 (10.165.29.80:5555)
+  & $adb devices -l; & $adb mdns services   # 通过 mDNS 自动发现并连接无线 ADB 测试设备
   ```
 
 ### 下一步待办（Phase 3 收尾与演进路线）
@@ -78,6 +78,10 @@
 
 ## 5. 最近会话摘要（详细归档见 [docs/PROJECT_HISTORY.md](docs/PROJECT_HISTORY.md)）
 
+- **2026-12-27（Phase 3 全量 PR 按架构层级合入、双端验收部署与文档脱敏）**：
+  - **按层级顺序合入全部 7 个 Open PR 至 `main`**：安全底座 PR #13（TrustStore 门禁与吊销 fail-closed）→ WinFsp 底座 PR #14（原生回调保护与 FCB 句柄隔离）→ 连接层 PR #6（跨网 WSS 中继与 BLE 门铃稳定性）→ 媒体核心层 PR #8（并发/JNI 锁/分片重组加固）→ Windows 硬编采集层 PR #7（DXGI Desktop Duplication + GPU NV12 零拷贝）→ 投屏音频与反控层 PR #9 → 手机虚拟摄像头与麦克风 PR #10，全部冲突均逐一干净合并；
+  - **全量编译与真机部署验收**：全仓 179 个受控业务源码文件均 `<= 450` 行（0 违规）；Windows 3 个 `/MT` 原生 DLL 编通、`Coval.Core.Tests` **40/40**、`PublishTrimmed` + `--ci-smoke-test` 退出码 `0` 并拉起桌面端核验存活；Android `testDebugUnitTest assembleDebug` 全绿并经 OpenScreen mDNS 无线 ADB 覆盖安装拉起；
+  - **分支清理与隐私脱敏**：清理已合入的 9 个旧本地分支，移除文档与占位文案中的个人设备型号、内网 IP 与本机绝对路径。
 - **2026-12-26（Windows 发送端 DXGI Desktop Duplication 零拷贝硬编升级 — `feat/win-dxgi-screen-capture`）**：
   - **DXGI 零拷贝采集与 GPU 色彩转换**：新增 [DxgiCapture.h](apps/windows/Coval.ScreenEnc/DxgiCapture.h) / [DxgiCapture.cpp](apps/windows/Coval.ScreenEnc/DxgiCapture.cpp)，采用 `IDXGIOutputDuplication` 零拷贝采集桌面纹理，经 `ID3D11VideoProcessor` 在 GPU 端完成缩放与 BGRA→NV12 转换并写入 3 缓冲 NV12 环形池；通过 `IMFDXGIDeviceManager`（`MFT_MESSAGE_SET_D3D_MANAGER` + `MFCreateDXGISurfaceBuffer`）零拷贝直喂硬件 AV1/HEVC/H.264 MFT；支持 `DXGI_ERROR_ACCESS_LOST`（切分辨率/锁屏/UAC）400ms 防抖自动重建、`DXGI_ERROR_WAIT_TIMEOUT` 复用最近帧零黑屏，以及非 D3D11/软编 MFT 的 Staging NV12 回退和抽离至 [GdiFallback.h](apps/windows/Coval.ScreenEnc/GdiFallback.h) 的 GDI `BitBlt` 兜底回退；
   - **清理 PR #4/#5 遗留 C++/C# 审查项**：[ScreenEnc.cpp](apps/windows/Coval.ScreenEnc/ScreenEnc.cpp) 改用 `ScopedComInit` RAII 保证 COM 初始化/反初始化同线程配对、补齐 `ProcessInput` 返回值校验与运行时 DXGI→CPU Staging 回退、`ProcessOutput` 驱动分配样本用 `ComPtr::Attach` 托管杜绝 COM 泄漏；[WindowsScreenCastSender.cs](apps/windows/Coval.Platform.Windows/WindowsScreenCastSender.cs) 引入 `ReaderWriterLockSlim` 保护 `_encHandle` 生命周期，消除 `UpdateBitrate`/`ReconfigureResolution` 与 `coval_enc_destroy` 的原生 UAF 竞态；
