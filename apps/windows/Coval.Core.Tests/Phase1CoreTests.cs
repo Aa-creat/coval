@@ -3,6 +3,7 @@ using Coval.Core.Protocol;
 using Coval.Core.Security;
 using Coval.Core.Session;
 using Coval.Core.Transport;
+using Coval.Core.Vfs;
 using Xunit;
 
 namespace Coval.Core.Tests;
@@ -95,5 +96,28 @@ public sealed class Phase1CoreTests
         sm.MarkConnected(10_000);
         Assert.False(sm.IsIdleTimedOut(79_999));
         Assert.True(sm.IsIdleTimedOut(80_000));
+    }
+
+    [Fact]
+    public void CvdtSessionRegistry_RejectsUntrustedPeerAndClearsOnUnregister()
+    {
+        byte[] fpLocal = new byte[32]; fpLocal[0] = 0x22;
+        byte[] fpRemote = new byte[32]; fpRemote[0] = 0x33;
+        CvdtSessionCredentials creds = CvdtProtocol.DeriveSessionCredentials(fpLocal, fpRemote, "boot1:boot2");
+
+        var registry = new CvdtSessionRegistry();
+        Assert.Equal(
+            CvdtHandshakeStatus.ErrStaleSession,
+            registry.ValidateHandshake("untrusted-peer", CvdtProtocol.ProtoVersion, creds.SessionId16, creds.PoolToken32));
+
+        registry.Register("trusted-peer", "192.168.1.20", 47820, creds);
+        Assert.Equal(
+            CvdtHandshakeStatus.Ok,
+            registry.ValidateHandshake("trusted-peer", CvdtProtocol.ProtoVersion, creds.SessionId16, creds.PoolToken32));
+
+        registry.Unregister("trusted-peer");
+        Assert.Equal(
+            CvdtHandshakeStatus.ErrStaleSession,
+            registry.ValidateHandshake("trusted-peer", CvdtProtocol.ProtoVersion, creds.SessionId16, creds.PoolToken32));
     }
 }

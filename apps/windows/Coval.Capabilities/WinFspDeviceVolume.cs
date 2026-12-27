@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
-using System.Text;
 using Coval.Core.Protocol;
 using Coval.Core.Vfs;
 
@@ -10,15 +9,13 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
 {
     private const long DirCacheTtlMs = 30_000;
     private const long SpaceCacheTtlMs = 30_000;
+    private const uint DefaultIrpTimeoutMs = 8_000;
     private readonly string _peerId;
     private readonly string _label;
     private readonly IRemoteFsClient _fs;
     private readonly WinFspPathMapper _mapper = new();
     private readonly ConcurrentDictionary<string, CachedDir> _dirCache = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<IntPtr, OpenFileCtx> _openHandles = new();
-    private readonly Dictionary<string, OpenFileCtx> _pathContexts = new(StringComparer.OrdinalIgnoreCase);
-    private readonly object _handleGate = new();
-    private long _nextHandleId = 1;
+    private readonly WinFspHandleTable _handles = new();
     private ulong _cachedTotalBytes;
     private ulong _cachedFreeBytes;
     private long _spaceFetchedAtMonoMs;
@@ -65,7 +62,7 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
             SectorSize = 4096, SectorsPerAllocationUnit = 1, MaxComponentLength = 255,
             VolumeCreationTime = (ulong)DateTime.UtcNow.ToFileTimeUtc(),
             VolumeSerialNumber = (uint)_peerId.GetHashCode(StringComparison.Ordinal),
-            TransactTimeout = 0, IrpTimeout = 60_000, FileInfoTimeout = 10_000,
+            TransactTimeout = 0, IrpTimeout = DefaultIrpTimeoutMs, FileInfoTimeout = 10_000,
             VolumeInfoTimeout = 30_000, DirInfoTimeout = 10_000, SecurityTimeout = 60_000,
             Flags = 0x00000006
         };
@@ -90,7 +87,6 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
         uint hrCreate = WinFspNative.FspFileSystemCreate("WinFsp.Disk", in vp, _ifacePtr, out _fsPtr);
         WinFspDriveHost.Log($"FspFileSystemCreate drive={DriveLetter} status=0x{hrCreate:X8} fsPtr=0x{_fsPtr:X}");
         if (hrCreate != WinFspNative.STATUS_SUCCESS) return false;
-        // WinFsp defaults OpGuardStrategy to FSP_FILE_SYSTEM_OPERATION_GUARD_STRATEGY_FINE (0).
         uint hrMount = WinFspNative.FspFileSystemSetMountPoint(_fsPtr, DriveLetter);
         WinFspDriveHost.Log($"FspFileSystemSetMountPoint drive={DriveLetter} status=0x{hrMount:X8}");
         if (hrMount != WinFspNative.STATUS_SUCCESS) return false;
@@ -99,15 +95,21 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
         return hrDisp == WinFspNative.STATUS_SUCCESS;
     }
 
+    private uint LogEx(string op, Exception ex) { WinFspDriveHost.Log($"{op} EX drive={DriveLetter}: {ex.Message}"); return WinFspNative.STATUS_IO_DEVICE_ERROR; }
+
     private uint OnGetVolumeInfo(IntPtr fs, WinFspNative.FSP_FSCTL_VOLUME_INFO* info)
     {
-        RefreshSpaceIfStale();
-        info->TotalSize = _cachedTotalBytes > 0 ? _cachedTotalBytes : 1024UL * 1024 * 1024;
-        info->FreeSize = _cachedTotalBytes > 0 ? Math.Min(_cachedFreeBytes, _cachedTotalBytes) : 0UL;
-        string lbl = _label.Length > 31 ? _label[..31] : _label;
-        WinFspNative.WriteFixedString(info->VolumeLabel, 32, lbl);
-        info->VolumeLabelLength = (ushort)(lbl.Length * 2);
-        return WinFspNative.STATUS_SUCCESS;
+        try
+        {
+            RefreshSpaceIfStale();
+            info->TotalSize = _cachedTotalBytes > 0 ? _cachedTotalBytes : 1024UL * 1024 * 1024;
+            info->FreeSize = _cachedTotalBytes > 0 ? Math.Min(_cachedFreeBytes, _cachedTotalBytes) : 0UL;
+            string lbl = _label.Length > 31 ? _label[..31] : _label;
+            WinFspNative.WriteFixedString(info->VolumeLabel, 32, lbl);
+            info->VolumeLabelLength = (ushort)(lbl.Length * 2);
+            return WinFspNative.STATUS_SUCCESS;
+        }
+        catch (Exception ex) { return LogEx(nameof(OnGetVolumeInfo), ex); }
     }
 
     private void RefreshSpaceIfStale()
@@ -126,11 +128,10 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
             VfsStatResultPayload? st = _fs.StatAsync(_peerId, "/").WaitAsync(timeout).GetAwaiter().GetResult();
             if (st is not null && st.Ok && st.TotalBytes > 0) { _cachedTotalBytes = (ulong)st.TotalBytes; _cachedFreeBytes = (ulong)Math.Max(0, st.FreeBytes); _spaceFetchedAtMonoMs = Environment.TickCount64; }
         }
-        catch { }
+        catch (Exception ex) { WinFspDriveHost.Log($"TryFetchSpace EX drive={DriveLetter}: {ex.Message}"); }
     }
 
-    private uint OnGetSecurity(IntPtr fs, IntPtr fileContext, IntPtr securityDesc, ulong* securityDescSize) =>
-        WinFspNative.CopySecurityDescriptor(securityDesc, securityDescSize);
+    private uint OnGetSecurity(IntPtr fs, IntPtr fileContext, IntPtr securityDesc, ulong* securityDescSize) { try { return WinFspNative.CopySecurityDescriptor(securityDesc, securityDescSize); } catch (Exception ex) { return LogEx(nameof(OnGetSecurity), ex); } }
 
     private uint OnGetSecurityByName(IntPtr fs, char* fileNamePtr, uint* fileAttributes, IntPtr securityDesc, ulong* securityDescSize)
     {
@@ -144,26 +145,6 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
         catch (Exception ex) { WinFspDriveHost.Log($"OnGetSecurityByName EX drive={DriveLetter}: {ex.Message}"); return WinFspNative.STATUS_IO_DEVICE_ERROR; }
     }
 
-    private OpenFileCtx AcquireOrCreateHandle(string normWin, string posixPath, bool isDir, long size, long mtimeMs)
-    {
-        lock (_handleGate)
-        {
-            if (_pathContexts.TryGetValue(normWin, out var existing))
-            {
-                existing.RefCount++;
-                existing.PosixPath = posixPath;
-                existing.IsDirectory = isDir;
-                if (!existing.WasWritten) { existing.SizeBytes = size; existing.ModifiedMs = mtimeMs; }
-                return existing;
-            }
-            IntPtr handle = new(Interlocked.Increment(ref _nextHandleId));
-            var ctx = new OpenFileCtx(handle, normWin, posixPath, isDir, size, mtimeMs);
-            _pathContexts[normWin] = ctx;
-            _openHandles[handle] = ctx;
-            return ctx;
-        }
-    }
-
     private uint OnOpen(IntPtr fs, char* fileNamePtr, uint createOpts, uint grantedAccess, IntPtr* fileContext, WinFspNative.FSP_FSCTL_FILE_INFO* fileInfo)
     {
         try
@@ -171,9 +152,10 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
             string winPath = new(fileNamePtr);
             if (WinFspPathMapper.IsSystemNoisePath(winPath) || !TryStatWinPath(winPath, out string posixPath, out bool isDir, out long size, out long mtimeMs))
                 return WinFspNative.STATUS_OBJECT_NAME_NOT_FOUND;
-            OpenFileCtx ctx = AcquireOrCreateHandle(WinFspPathMapper.NormalizeWinPath(winPath), posixPath, isDir, size, mtimeMs);
-            *fileContext = ctx.Handle;
-            WinFspNative.FillFileInfo(fileInfo, ctx.IsDirectory, ctx.SizeBytes, ctx.ModifiedMs, WinFspNative.IsHiddenDotName(winPath));
+            IntPtr handle = _handles.Open(WinFspPathMapper.NormalizeWinPath(winPath), posixPath, isDir, size, mtimeMs);
+            *fileContext = handle;
+            if (_handles.TryGetSnapshot(handle, out WinFspPathSnapshot snap))
+                WinFspNative.FillFileInfo(fileInfo, snap.IsDirectory, snap.SizeBytes, snap.ModifiedMs, WinFspNative.IsHiddenDotName(winPath));
             return WinFspNative.STATUS_SUCCESS;
         }
         catch (Exception ex) { WinFspDriveHost.Log($"OnOpen EX drive={DriveLetter}: {ex.Message}"); return WinFspNative.STATUS_IO_DEVICE_ERROR; }
@@ -181,164 +163,186 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
 
     private uint OnCreate(IntPtr fs, char* fileNamePtr, uint createOpts, uint grantedAccess, uint fileAttrs, IntPtr sd, ulong allocSize, IntPtr* fileContext, WinFspNative.FSP_FSCTL_FILE_INFO* fileInfo)
     {
-        string winPath = new(fileNamePtr);
-        if (WinFspPathMapper.IsSystemNoisePath(winPath)) return WinFspNative.STATUS_ACCESS_DENIED;
-        string normWin = WinFspPathMapper.NormalizeWinPath(winPath);
-        string posixPath = _mapper.ResolveWinToPosix(normWin);
-        bool isDir = (fileAttrs & WinFspNative.FILE_ATTRIBUTE_DIRECTORY) != 0;
+        try
+        {
+            string winPath = new(fileNamePtr);
+            if (WinFspPathMapper.IsSystemNoisePath(winPath)) return WinFspNative.STATUS_ACCESS_DENIED;
+            string normWin = WinFspPathMapper.NormalizeWinPath(winPath);
+            string posixPath = _mapper.ResolveWinToPosix(normWin);
+            bool isDir = (fileAttrs & WinFspNative.FILE_ATTRIBUTE_DIRECTORY) != 0;
 
-        bool ok = isDir
-            ? _fs.MutateAsync(_peerId, new VfsMutateRequestPayload("mkdir", posixPath)).GetAwaiter().GetResult()
-            : _fs.WriteAsync(_peerId, posixPath, 0, ReadOnlyMemory<byte>.Empty, CvdtWriteFlags.CreateTruncate).GetAwaiter().GetResult() == CovalFsError.Ok;
-        if (!ok) return WinFspNative.STATUS_IO_DEVICE_ERROR;
+            bool ok = isDir
+                ? _fs.MutateAsync(_peerId, new VfsMutateRequestPayload("mkdir", posixPath)).GetAwaiter().GetResult()
+                : _fs.WriteAsync(_peerId, posixPath, 0, ReadOnlyMemory<byte>.Empty, CvdtWriteFlags.CreateTruncate).GetAwaiter().GetResult() == CovalFsError.Ok;
+            if (!ok) return WinFspNative.STATUS_IO_DEVICE_ERROR;
 
-        InvalidateDirCache(WinFspPathMapper.GetParentWinPath(normWin));
-        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        OpenFileCtx ctx = AcquireOrCreateHandle(normWin, posixPath, isDir, 0, nowMs);
-        ctx.WasWritten = !isDir;
-        *fileContext = ctx.Handle;
-        WinFspNative.FillFileInfo(fileInfo, isDir, 0, nowMs);
-        return WinFspNative.STATUS_SUCCESS;
+            InvalidateDirCache(WinFspPathMapper.GetParentWinPath(normWin));
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            *fileContext = _handles.Open(normWin, posixPath, isDir, 0, nowMs, markWritten: !isDir);
+            WinFspNative.FillFileInfo(fileInfo, isDir, 0, nowMs);
+            return WinFspNative.STATUS_SUCCESS;
+        }
+        catch (Exception ex) { WinFspDriveHost.Log($"OnCreate EX drive={DriveLetter}: {ex.Message}"); return WinFspNative.STATUS_IO_DEVICE_ERROR; }
     }
 
     private uint OnOverwrite(IntPtr fs, IntPtr fileContext, uint fileAttrs, byte replaceFileAttrs, ulong allocSize, WinFspNative.FSP_FSCTL_FILE_INFO* fileInfo)
     {
-        if (!_openHandles.TryGetValue(fileContext, out var ctx)) return WinFspNative.STATUS_INVALID_PARAMETER;
-        CovalFsError err = _fs.TruncateAsync(_peerId, ctx.PosixPath, 0).GetAwaiter().GetResult();
-        if (err != CovalFsError.Ok) return WinFspNative.MapFsErrorToNtStatus(err);
-        ctx.SizeBytes = 0;
-        ctx.WasWritten = true;
-        WinFspNative.FillFileInfo(fileInfo, false, 0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-        return WinFspNative.STATUS_SUCCESS;
+        try
+        {
+            if (!_handles.TryGetSnapshot(fileContext, out WinFspPathSnapshot snap)) return WinFspNative.STATUS_INVALID_PARAMETER;
+            CovalFsError err = _fs.TruncateAsync(_peerId, snap.PosixPath, 0).GetAwaiter().GetResult();
+            if (err != CovalFsError.Ok) return WinFspNative.MapFsErrorToNtStatus(err);
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            _handles.TryRecordTruncate(fileContext, 0, nowMs, out _);
+            WinFspNative.FillFileInfo(fileInfo, false, 0, nowMs);
+            return WinFspNative.STATUS_SUCCESS;
+        }
+        catch (Exception ex) { WinFspDriveHost.Log($"OnOverwrite EX drive={DriveLetter}: {ex.Message}"); return WinFspNative.STATUS_IO_DEVICE_ERROR; }
     }
 
     private void OnCleanup(IntPtr fs, IntPtr fileContext, char* fileNamePtr, uint flags)
     {
-        if (!_openHandles.TryGetValue(fileContext, out var ctx)) return;
-        if ((flags & WinFspNative.FspCleanupDelete) != 0 && ctx.DeleteOnClose)
+        try
         {
-            _ = _fs.MutateAsync(_peerId, new VfsMutateRequestPayload("delete", ctx.PosixPath)).GetAwaiter().GetResult();
-            _mapper.OnDelete(ctx.WinPath);
-            _fs.InvalidatePathCache(_peerId, ctx.PosixPath);
-            InvalidateDirCache(WinFspPathMapper.GetParentWinPath(ctx.WinPath));
+            if (!_handles.TryCleanup(fileContext, (flags & WinFspNative.FspCleanupDelete) != 0, out WinFspCleanupAction act)) return;
+            if (act.ShouldDelete) ExecuteDeletePath(act.WinPath, act.PosixPath);
+            else if (act.ShouldFlush) _ = _fs.FlushCloseAsync(_peerId, act.PosixPath).GetAwaiter().GetResult();
         }
-        else if (ctx.WasWritten)
-        {
-            _ = _fs.FlushCloseAsync(_peerId, ctx.PosixPath).GetAwaiter().GetResult();
-            ctx.WasWritten = false;
-        }
+        catch (Exception ex) { WinFspDriveHost.Log($"OnCleanup EX drive={DriveLetter}: {ex.Message}"); }
     }
 
     private void OnClose(IntPtr fs, IntPtr fileContext)
     {
-        OpenFileCtx? released = null;
-        lock (_handleGate)
+        try
         {
-            if (_openHandles.TryGetValue(fileContext, out var ctx) && --ctx.RefCount <= 0)
-            {
-                _openHandles.TryRemove(fileContext, out _);
-                if (_pathContexts.TryGetValue(ctx.WinPath, out var cur) && ReferenceEquals(cur, ctx)) _pathContexts.Remove(ctx.WinPath);
-                released = ctx;
-            }
+            if (!_handles.TryClose(fileContext, out WinFspCloseAction act) || !act.LastHandleClosed) return;
+            _fs.CancelActiveReads(_peerId, act.PosixPath);
+            if (act.ShouldDelete) ExecuteDeletePath(act.WinPath, act.PosixPath);
+            else if (act.ShouldFlush) _ = _fs.FlushCloseAsync(_peerId, act.PosixPath).GetAwaiter().GetResult();
         }
-        if (released is not null) { _fs.CancelActiveReads(_peerId, released.PosixPath); if (released.WasWritten) _ = _fs.FlushCloseAsync(_peerId, released.PosixPath).GetAwaiter().GetResult(); }
+        catch (Exception ex) { WinFspDriveHost.Log($"OnClose EX drive={DriveLetter}: {ex.Message}"); }
+    }
+
+    private void ExecuteDeletePath(string winPath, string posixPath)
+    {
+        _ = _fs.MutateAsync(_peerId, new VfsMutateRequestPayload("delete", posixPath)).GetAwaiter().GetResult();
+        _mapper.OnDelete(winPath);
+        _fs.InvalidatePathCache(_peerId, posixPath);
+        InvalidateDirCache(WinFspPathMapper.GetParentWinPath(winPath));
     }
 
     private uint OnRead(IntPtr fs, IntPtr fileContext, IntPtr buffer, ulong offset, uint length, uint* bytesTransferred)
     {
-        *bytesTransferred = 0;
-        if (!_openHandles.TryGetValue(fileContext, out var ctx) || ctx.IsDirectory) return WinFspNative.STATUS_INVALID_PARAMETER;
-        if ((long)offset >= ctx.SizeBytes) return WinFspNative.STATUS_END_OF_FILE;
-        int target = (int)Math.Min(length, (ulong)Math.Max(0, ctx.SizeBytes - (long)offset));
-        int copied = 0;
-        while (copied < target)
+        try
         {
-            CvdtReadResult res = _fs.ReadAsync(_peerId, ctx.PosixPath, (long)offset + copied, target - copied, ctx.SizeBytes, ctx.ModifiedMs).GetAwaiter().GetResult();
-            if (!res.Ok) return copied > 0 ? WinFspNative.STATUS_SUCCESS : WinFspNative.MapFsErrorToNtStatus(res.Error);
-            if (res.Data.Length == 0) break;
-            int n = Math.Min(target - copied, res.Data.Length);
-            Marshal.Copy(res.Data, 0, buffer + copied, n);
-            copied += n;
-            *bytesTransferred = (uint)copied;
-            if (res.Eof && (long)offset + copied >= ctx.SizeBytes) break;
+            *bytesTransferred = 0;
+            if (!_handles.TryGetSnapshot(fileContext, out WinFspPathSnapshot snap) || snap.IsDirectory) return WinFspNative.STATUS_INVALID_PARAMETER;
+            if ((long)offset >= snap.SizeBytes) return WinFspNative.STATUS_END_OF_FILE;
+            int target = (int)Math.Min(length, (ulong)Math.Max(0, snap.SizeBytes - (long)offset));
+            int copied = 0;
+            while (copied < target)
+            {
+                CvdtReadResult res = _fs.ReadAsync(_peerId, snap.PosixPath, (long)offset + copied, target - copied, snap.SizeBytes, snap.ModifiedMs).GetAwaiter().GetResult();
+                if (!res.Ok) return copied > 0 ? WinFspNative.STATUS_SUCCESS : WinFspNative.MapFsErrorToNtStatus(res.Error);
+                if (res.Data.Length == 0) break;
+                int n = Math.Min(target - copied, res.Data.Length);
+                Marshal.Copy(res.Data, 0, buffer + copied, n);
+                copied += n;
+                *bytesTransferred = (uint)copied;
+                if (res.Eof && (long)offset + copied >= snap.SizeBytes) break;
+            }
+            return copied > 0 ? WinFspNative.STATUS_SUCCESS : WinFspNative.STATUS_END_OF_FILE;
         }
-        return copied > 0 ? WinFspNative.STATUS_SUCCESS : WinFspNative.STATUS_END_OF_FILE;
+        catch (Exception ex) { WinFspDriveHost.Log($"OnRead EX drive={DriveLetter}: {ex.Message}"); return WinFspNative.STATUS_IO_DEVICE_ERROR; }
     }
 
     private uint OnWrite(IntPtr fs, IntPtr fileContext, IntPtr buffer, ulong offset, uint length, byte writeToEof, byte constrainedIo, uint* bytesTransferred, WinFspNative.FSP_FSCTL_FILE_INFO* fileInfo)
     {
-        *bytesTransferred = 0;
-        if (!_openHandles.TryGetValue(fileContext, out var ctx) || ctx.IsDirectory) return WinFspNative.STATUS_INVALID_PARAMETER;
-        long targetOffset = writeToEof != 0 ? ctx.SizeBytes : (long)offset;
-        byte[] data = new byte[length];
-        if (length > 0) Marshal.Copy(buffer, data, 0, (int)length);
-        CovalFsError err = _fs.WriteAsync(_peerId, ctx.PosixPath, targetOffset, data).GetAwaiter().GetResult();
-        if (err != CovalFsError.Ok) return WinFspNative.MapFsErrorToNtStatus(err);
-        ctx.WasWritten = true;
-        if (targetOffset + length > ctx.SizeBytes) ctx.SizeBytes = targetOffset + length;
-        ctx.ModifiedMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        *bytesTransferred = length;
-        WinFspNative.FillFileInfo(fileInfo, false, ctx.SizeBytes, ctx.ModifiedMs);
-        return WinFspNative.STATUS_SUCCESS;
+        try
+        {
+            *bytesTransferred = 0;
+            if (!_handles.TryGetSnapshot(fileContext, out WinFspPathSnapshot snap) || snap.IsDirectory) return WinFspNative.STATUS_INVALID_PARAMETER;
+            long targetOffset = writeToEof != 0 ? snap.SizeBytes : (long)offset;
+            byte[] data = new byte[length];
+            if (length > 0) Marshal.Copy(buffer, data, 0, (int)length);
+            CovalFsError err = _fs.WriteAsync(_peerId, snap.PosixPath, targetOffset, data).GetAwaiter().GetResult();
+            if (err != CovalFsError.Ok) return WinFspNative.MapFsErrorToNtStatus(err);
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if (_handles.TryRecordWrite(fileContext, targetOffset + length, nowMs, out WinFspPathSnapshot updated))
+                WinFspNative.FillFileInfo(fileInfo, false, updated.SizeBytes, updated.ModifiedMs);
+            *bytesTransferred = length;
+            return WinFspNative.STATUS_SUCCESS;
+        }
+        catch (Exception ex) { WinFspDriveHost.Log($"OnWrite EX drive={DriveLetter}: {ex.Message}"); return WinFspNative.STATUS_IO_DEVICE_ERROR; }
     }
 
     private uint OnFlush(IntPtr fs, IntPtr fileContext, WinFspNative.FSP_FSCTL_FILE_INFO* fileInfo)
     {
-        if (fileContext != IntPtr.Zero && _openHandles.TryGetValue(fileContext, out var ctx) && ctx.WasWritten)
+        try
         {
-            _ = _fs.FlushCloseAsync(_peerId, ctx.PosixPath).GetAwaiter().GetResult();
-            ctx.WasWritten = false;
-            WinFspNative.FillFileInfo(fileInfo, ctx.IsDirectory, ctx.SizeBytes, ctx.ModifiedMs);
+            if (fileContext != IntPtr.Zero && _handles.TryConsumeFlush(fileContext, out WinFspPathSnapshot snap))
+            {
+                _ = _fs.FlushCloseAsync(_peerId, snap.PosixPath).GetAwaiter().GetResult();
+                WinFspNative.FillFileInfo(fileInfo, snap.IsDirectory, snap.SizeBytes, snap.ModifiedMs);
+            }
+            return WinFspNative.STATUS_SUCCESS;
         }
-        return WinFspNative.STATUS_SUCCESS;
+        catch (Exception ex) { WinFspDriveHost.Log($"OnFlush EX drive={DriveLetter}: {ex.Message}"); return WinFspNative.STATUS_IO_DEVICE_ERROR; }
     }
 
     private uint OnGetFileInfo(IntPtr fs, IntPtr fileContext, WinFspNative.FSP_FSCTL_FILE_INFO* fileInfo)
     {
-        if (!_openHandles.TryGetValue(fileContext, out var ctx)) { WinFspDriveHost.Log($"GetFileInfo MISS drive={DriveLetter} h={fileContext}"); return WinFspNative.STATUS_INVALID_PARAMETER; }
-        WinFspNative.FillFileInfo(fileInfo, ctx.IsDirectory, ctx.SizeBytes, ctx.ModifiedMs, WinFspNative.IsHiddenDotName(ctx.WinPath));
-        return WinFspNative.STATUS_SUCCESS;
+        try { if (!_handles.TryGetSnapshot(fileContext, out WinFspPathSnapshot snap)) { WinFspDriveHost.Log($"GetFileInfo MISS drive={DriveLetter} h={fileContext}"); return WinFspNative.STATUS_INVALID_PARAMETER; } WinFspNative.FillFileInfo(fileInfo, snap.IsDirectory, snap.SizeBytes, snap.ModifiedMs, WinFspNative.IsHiddenDotName(snap.WinPath)); return WinFspNative.STATUS_SUCCESS; }
+        catch (Exception ex) { return LogEx(nameof(OnGetFileInfo), ex); }
     }
 
     private uint OnSetFileSize(IntPtr fs, IntPtr fileContext, ulong newSize, byte setAllocSize, WinFspNative.FSP_FSCTL_FILE_INFO* fileInfo)
     {
-        if (!_openHandles.TryGetValue(fileContext, out var ctx) || ctx.IsDirectory) return WinFspNative.STATUS_INVALID_PARAMETER;
-        if (setAllocSize == 0)
+        try
         {
-            CovalFsError err = _fs.TruncateAsync(_peerId, ctx.PosixPath, (long)newSize).GetAwaiter().GetResult();
-            if (err != CovalFsError.Ok) return WinFspNative.MapFsErrorToNtStatus(err);
-            ctx.SizeBytes = (long)newSize;
-            ctx.WasWritten = true;
+            if (!_handles.TryGetSnapshot(fileContext, out WinFspPathSnapshot snap) || snap.IsDirectory) return WinFspNative.STATUS_INVALID_PARAMETER;
+            if (setAllocSize == 0)
+            {
+                CovalFsError err = _fs.TruncateAsync(_peerId, snap.PosixPath, (long)newSize).GetAwaiter().GetResult();
+                if (err != CovalFsError.Ok) return WinFspNative.MapFsErrorToNtStatus(err);
+                _handles.TryRecordTruncate(fileContext, (long)newSize, snap.ModifiedMs, out snap);
+            }
+            WinFspNative.FillFileInfo(fileInfo, false, snap.SizeBytes, snap.ModifiedMs);
+            return WinFspNative.STATUS_SUCCESS;
         }
-        WinFspNative.FillFileInfo(fileInfo, false, ctx.SizeBytes, ctx.ModifiedMs);
-        return WinFspNative.STATUS_SUCCESS;
+        catch (Exception ex) { WinFspDriveHost.Log($"OnSetFileSize EX drive={DriveLetter}: {ex.Message}"); return WinFspNative.STATUS_IO_DEVICE_ERROR; }
     }
 
-    private uint OnCanDelete(IntPtr fs, IntPtr fileContext, char* fileNamePtr) =>
-        _openHandles.TryGetValue(fileContext, out var ctx) ? ((ctx.DeleteOnClose = true) ? WinFspNative.STATUS_SUCCESS : 0u) : WinFspNative.STATUS_INVALID_PARAMETER;
+    private uint OnCanDelete(IntPtr fs, IntPtr fileContext, char* fileNamePtr)
+    {
+        try { if (!_handles.TryGetSnapshot(fileContext, out WinFspPathSnapshot snap)) return WinFspNative.STATUS_INVALID_PARAMETER; if (snap.WinPath == "\\") return WinFspNative.STATUS_ACCESS_DENIED; return snap.IsDirectory && GetOrFetchDirEntries(snap.WinPath, snap.PosixPath, forceRefresh: true).Count > 0 ? WinFspNative.STATUS_DIRECTORY_NOT_EMPTY : WinFspNative.STATUS_SUCCESS; }
+        catch (Exception ex) { return LogEx(nameof(OnCanDelete), ex); }
+    }
+
     private uint OnSetDelete(IntPtr fs, IntPtr fileContext, char* fileNamePtr, byte deleteFile)
     {
-        if (!_openHandles.TryGetValue(fileContext, out var ctx)) return WinFspNative.STATUS_INVALID_PARAMETER;
-        ctx.DeleteOnClose = deleteFile != 0; return WinFspNative.STATUS_SUCCESS;
+        try { if (deleteFile != 0) { uint canDel = OnCanDelete(fs, fileContext, fileNamePtr); if (canDel != WinFspNative.STATUS_SUCCESS) return canDel; } return _handles.TrySetDelete(fileContext, deleteFile != 0) ? WinFspNative.STATUS_SUCCESS : WinFspNative.STATUS_INVALID_PARAMETER; }
+        catch (Exception ex) { return LogEx(nameof(OnSetDelete), ex); }
     }
 
     private uint OnRename(IntPtr fs, IntPtr fileContext, char* oldNamePtr, char* newNamePtr, byte replaceIfExists)
     {
-        if (!_openHandles.TryGetValue(fileContext, out var ctx)) return WinFspNative.STATUS_INVALID_PARAMETER;
-        string newWin = WinFspPathMapper.NormalizeWinPath(new(newNamePtr));
-        string newPosix = _mapper.ResolveWinToPosix(newWin);
-        bool ok = _fs.MutateAsync(_peerId, new VfsMutateRequestPayload("rename", ctx.PosixPath, newPosix)).GetAwaiter().GetResult();
-        if (!ok) return WinFspNative.STATUS_IO_DEVICE_ERROR;
-        _mapper.OnRename(ctx.WinPath, newWin, newPosix);
-        _fs.InvalidatePathCache(_peerId, ctx.PosixPath); _fs.InvalidatePathCache(_peerId, newPosix);
-        InvalidateDirCache(WinFspPathMapper.GetParentWinPath(ctx.WinPath)); InvalidateDirCache(WinFspPathMapper.GetParentWinPath(newWin));
-        lock (_handleGate)
+        try
         {
-            if (_pathContexts.TryGetValue(ctx.WinPath, out var cur) && ReferenceEquals(cur, ctx)) _pathContexts.Remove(ctx.WinPath);
-            ctx.WinPath = newWin; ctx.PosixPath = newPosix;
-            _pathContexts[newWin] = ctx;
+            if (!_handles.TryGetSnapshot(fileContext, out WinFspPathSnapshot snap)) return WinFspNative.STATUS_INVALID_PARAMETER;
+            string newWin = WinFspPathMapper.NormalizeWinPath(new(newNamePtr));
+            string newPosix = _mapper.ResolveWinToPosix(newWin);
+            bool ok = _fs.MutateAsync(_peerId, new VfsMutateRequestPayload("rename", snap.PosixPath, newPosix)).GetAwaiter().GetResult();
+            if (!ok) return WinFspNative.STATUS_IO_DEVICE_ERROR;
+            _mapper.OnRename(snap.WinPath, newWin, newPosix);
+            _fs.InvalidatePathCache(_peerId, snap.PosixPath);
+            _fs.InvalidatePathCache(_peerId, newPosix);
+            InvalidateDirCache(WinFspPathMapper.GetParentWinPath(snap.WinPath));
+            InvalidateDirCache(WinFspPathMapper.GetParentWinPath(newWin));
+            _handles.TryRename(fileContext, newWin, newPosix, out _, out _);
+            return WinFspNative.STATUS_SUCCESS;
         }
-        return WinFspNative.STATUS_SUCCESS;
+        catch (Exception ex) { WinFspDriveHost.Log($"OnRename EX drive={DriveLetter}: {ex.Message}"); return WinFspNative.STATUS_IO_DEVICE_ERROR; }
     }
 
     private uint OnReadDirectory(IntPtr fs, IntPtr fileContext, char* patternPtr, char* markerPtr, IntPtr buffer, uint length, uint* bytesTransferred)
@@ -347,16 +351,16 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
         {
             uint totalWritten = 0;
             *bytesTransferred = 0;
-            if (!_openHandles.TryGetValue(fileContext, out var ctx) || !ctx.IsDirectory) { WinFspDriveHost.Log($"ReadDir MISS drive={DriveLetter} h={fileContext}"); return WinFspNative.STATUS_NOT_A_DIRECTORY; }
-            List<(string WinName, VfsEntryDto Entry)> entries = GetOrFetchDirEntries(ctx.WinPath, ctx.PosixPath);
+            if (!_handles.TryGetSnapshot(fileContext, out WinFspPathSnapshot snap) || !snap.IsDirectory) { WinFspDriveHost.Log($"ReadDir MISS drive={DriveLetter} h={fileContext}"); return WinFspNative.STATUS_NOT_A_DIRECTORY; }
+            List<(string WinName, VfsEntryDto Entry)> entries = GetOrFetchDirEntries(snap.WinPath, snap.PosixPath);
             string? marker = markerPtr != null ? new(markerPtr) : null;
             bool passedMarker = marker is null;
-            if (ctx.WinPath != "\\")
+            if (snap.WinPath != "\\")
             {
                 foreach (string dot in new[] { ".", ".." })
                 {
                     if (!passedMarker) { if (string.Equals(dot, marker, StringComparison.OrdinalIgnoreCase)) passedMarker = true; continue; }
-                    if (!WinFspNative.TryAddDirEntry(dot, true, 0, ctx.ModifiedMs, buffer, length, ref totalWritten)) { *bytesTransferred = totalWritten; return WinFspNative.STATUS_SUCCESS; }
+                    if (!WinFspNative.TryAddDirEntry(dot, true, 0, snap.ModifiedMs, buffer, length, ref totalWritten)) { *bytesTransferred = totalWritten; return WinFspNative.STATUS_SUCCESS; }
                 }
             }
             int added = 0;
@@ -366,14 +370,14 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
                 if (!WinFspNative.TryAddDirEntry(winName, e.IsDirectory, e.SizeBytes, e.ModifiedMs, buffer, length, ref totalWritten))
                 {
                     *bytesTransferred = totalWritten;
-                    if (ctx.WinPath == "\\") WinFspDriveHost.Log($"ReadDir PARTIAL drive={DriveLetter} total={entries.Count} added={added} marker={marker ?? "null"} len={length} xfer={totalWritten}");
+                    if (snap.WinPath == "\\") WinFspDriveHost.Log($"ReadDir PARTIAL drive={DriveLetter} total={entries.Count} added={added} marker={marker ?? "null"} len={length} xfer={totalWritten}");
                     return WinFspNative.STATUS_SUCCESS;
                 }
                 added++;
             }
             WinFspNative.FspFileSystemAddDirInfo(IntPtr.Zero, buffer, length, ref totalWritten);
             *bytesTransferred = totalWritten;
-            if (ctx.WinPath == "\\") WinFspDriveHost.Log($"ReadDir DONE drive={DriveLetter} total={entries.Count} added={added} marker={marker ?? "null"} len={length} xfer={totalWritten}");
+            if (snap.WinPath == "\\") WinFspDriveHost.Log($"ReadDir DONE drive={DriveLetter} total={entries.Count} added={added} marker={marker ?? "null"} len={length} xfer={totalWritten}");
             return WinFspNative.STATUS_SUCCESS;
         }
         catch (Exception ex) { WinFspDriveHost.Log($"ReadDir EX drive={DriveLetter}: {ex.Message}"); return WinFspNative.STATUS_IO_DEVICE_ERROR; }
@@ -426,17 +430,9 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
     {
         if (_fsPtr != IntPtr.Zero) { try { WinFspNative.FspFileSystemStopDispatcher(_fsPtr); } catch { } try { WinFspNative.FspFileSystemDelete(_fsPtr); } catch { } _fsPtr = IntPtr.Zero; }
         if (_ifacePtr != IntPtr.Zero) { Marshal.FreeHGlobal(_ifacePtr); _ifacePtr = IntPtr.Zero; }
-        lock (_handleGate) { _openHandles.Clear(); _pathContexts.Clear(); }
+        _handles.Clear();
         _dirCache.Clear(); _mapper.Clear();
     }
 
     private sealed record CachedDir(List<(string WinName, VfsEntryDto Entry)> Entries, long FetchedAtMonoMs);
-    private sealed class OpenFileCtx(IntPtr handle, string winPath, string posixPath, bool isDir, long size, long mtimeMs)
-    {
-        public readonly IntPtr Handle = handle;
-        public string WinPath = winPath, PosixPath = posixPath;
-        public bool IsDirectory = isDir, DeleteOnClose, WasWritten;
-        public long SizeBytes = size, ModifiedMs = mtimeMs;
-        public int RefCount = 1;
-    }
 }

@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.os.Process
 import android.os.SystemClock
 import dev.coval.app.network.LivePeerRegistry
+import dev.coval.app.security.AndroidTrustStore
 import dev.coval.app.service.LinkForegroundService
 import dev.coval.app.service.UsbHandshakeRunner
 import dev.coval.app.service.UsbWakeBus
@@ -27,7 +28,10 @@ object UsbCallerUidGuard {
 }
 
 class UsbBootstrapProvider : ContentProvider() {
-    override fun onCreate(): Boolean = true
+    override fun onCreate(): Boolean {
+        context?.let { AndroidTrustStore.init(it) }
+        return true
+    }
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         UsbCallerUidGuard.enforceShellOrSelf(Binder.getCallingUid(), Process.myUid())
@@ -48,6 +52,7 @@ class UsbBootstrapProvider : ContentProvider() {
             val port = extras?.getInt("port", 47820) ?: 47820
             require(host.isNotEmpty() && port in 1..65535) { "Invalid LAN endpoint: $host:$port" }
             val ctx = context ?: return null
+            AndroidTrustStore.init(ctx)
             val logger = BlackBoxLogger(File(ctx.filesDir, "blackbox"))
             UsbHandshakeRunner.dialLanAsync(host, port, logger)
             return Bundle().apply {
