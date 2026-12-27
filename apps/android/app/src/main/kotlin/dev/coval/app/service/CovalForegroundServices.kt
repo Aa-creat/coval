@@ -147,6 +147,7 @@ class LinkForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         dev.coval.app.security.AndroidDeviceInfo.init(applicationContext)
+        dev.coval.app.security.AndroidTrustStore.init(applicationContext)
         AndroidSynergyHub.init(applicationContext)
         blackBox = BlackBoxLogger(File(filesDir, "blackbox"))
         lanBeaconScanner = LanBeaconScanner(blackBox)

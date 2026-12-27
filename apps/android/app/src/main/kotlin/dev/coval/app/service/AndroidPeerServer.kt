@@ -44,7 +44,11 @@ class AndroidPeerServer(
         }
 
         fun disconnectInbound(peerDeviceId: String, sendDisconnectFrame: Boolean = true) {
-            val client = activeInboundClients.remove(peerDeviceId) ?: return
+            val client = activeInboundClients.remove(peerDeviceId)
+            if (!UsbHandshakeRunner.hasActiveClient(peerDeviceId)) {
+                CvdtDataClientPool.unregisterEndpoint(peerDeviceId)
+            }
+            if (client == null) return
             if (sendDisconnectFrame) {
                 runCatching {
                     client.sendControlJson(
@@ -74,8 +78,13 @@ class AndroidPeerServer(
         if (!running.compareAndSet(false, true)) return
         executor.execute {
             runCatching {
+                AndroidTrustStore.init(context)
                 val identity = AndroidIdentityStore.loadOrCreate()
-                val srv = LanTlsServer.bind(port = port, keyManagers = identity.keyManagers)
+                val srv = LanTlsServer.bind(
+                    port = port,
+                    keyManagers = identity.keyManagers,
+                    isRevoked = { id -> AndroidTrustStore.isRevoked(context, id) }
+                )
                 server = srv
                 blackBox.log(
                     SystemClock.elapsedRealtime(),
@@ -131,11 +140,13 @@ class AndroidPeerServer(
                 // Same-port "CVDT"/"CVMD" magic demux for binary data pool & real-time video streams.
                 when (conn.peekStreamKind()) {
                     "CVDT" -> {
+                        if (!AndroidTrustStore.isTrusted(context, peerId)) return@use
                         conn.setReadTimeout(0)
                         CvdtDataServer.handleConnection(peerId, conn.rawInputStream, conn.rawOutputStream)
                         return@use
                     }
                     "CVMD" -> {
+                        if (!AndroidTrustStore.isTrusted(context, peerId)) return@use
                         conn.setReadTimeout(0)
                         dev.coval.app.media.CvmdMediaTransport.handleIncomingStream(context, peerId, conn.rawInputStream)
                         return@use
@@ -179,7 +190,7 @@ class AndroidPeerServer(
                 }
                 conn.sendControlJson(envelope("hello_ack", ackPayload, replyTo = helloEnv.optString("id")))
 
-                val isTrusted = AndroidTrustStore.loadAll(context).any { it.deviceId == peerId }
+                val isTrusted = AndroidTrustStore.isTrusted(context, peerId)
                 val isMobilePeer = remotePlatform == "android" || remotePlatform == "tablet"
                 if (isTrusted) {
                     dev.coval.app.network.WanAutoDialCoordinator.closeRelay(peerId)
@@ -214,7 +225,7 @@ class AndroidPeerServer(
                 val cvdtCreds = CvdtProtocol.deriveSessionCredentials(localSpkiFp, live.peer.remoteSpkiFingerprint, salt)
                 var synergyRegistered = false
                 fun ensureTrustedSynergyRegistered() {
-                    if (!synergyRegistered && AndroidTrustStore.loadAll(context).any { it.deviceId == peerId }) {
+                    if (!synergyRegistered && AndroidTrustStore.isTrusted(context, peerId)) {
                         synergyRegistered = true
                         AndroidSynergyHub.registerSender(peerId, synergySender)
                         CvdtDataClientPool.registerEndpoint(peerId, remoteHost, 47820, cvdtCreds)
@@ -286,7 +297,7 @@ class AndroidPeerServer(
                                     envelope("pong", JSONObject().put("origin", "android"), replyTo = pingId)
                                 )
                             }
-                            if (AndroidTrustStore.loadAll(context).any { it.deviceId == peerId }) {
+                            if (AndroidTrustStore.isTrusted(context, peerId)) {
                                 activeInboundClients[peerId] = conn
                                 ensureTrustedSynergyRegistered()
                                 LivePeerRegistry.markConnected(peerId, "已连接「$peerName」")
@@ -296,13 +307,21 @@ class AndroidPeerServer(
                             UsbHandshakeRunner.markRemoteDisconnected(peerId)
                             break
                         }
-                        else -> AndroidSynergyHub.handleIncomingControl(peerId, peerName, env, synergySender)
+                        else -> {
+                            if (AndroidTrustStore.isTrusted(context, peerId)) {
+                                ensureTrustedSynergyRegistered()
+                                AndroidSynergyHub.handleIncomingControl(peerId, peerName, env, synergySender)
+                            }
+                        }
                     }
                 }
                 } finally {
                     hbStop?.set(true)
                     activeInboundClients.remove(peerId, conn)
                     AndroidSynergyHub.unregisterSender(peerId, synergySender)
+                    if (!UsbHandshakeRunner.hasActiveClient(peerId)) {
+                        CvdtDataClientPool.unregisterEndpoint(peerId)
+                    }
                 }
             }
         }.onFailure { err ->

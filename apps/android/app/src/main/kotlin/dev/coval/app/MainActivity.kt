@@ -95,6 +95,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AndroidTrustStore.init(applicationContext)
         dev.coval.app.network.WifiLanSocketBinder.install(this)
         enableEdgeToEdge()
         val logger = BlackBoxLogger(File(filesDir, "blackbox"))
@@ -295,7 +296,7 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onRemoveTrustedPeer = { peer ->
                                     UsbHandshakeRunner.disconnectPeer(peer.deviceId)
-                                    AndroidTrustStore.remove(this@MainActivity, peer.deviceId)
+                                    AndroidTrustStore.revoke(this@MainActivity, peer.deviceId)
                                     trustedPeers = AndroidTrustStore.loadAll(this@MainActivity)
                                     connectedIds = LivePeerRegistry.connectedSnapshot()
                                     scope.launch { snackbarHostState.showSnackbar("已取消与「${peer.deviceName}」的配对") }
@@ -356,9 +357,9 @@ class MainActivity : ComponentActivity() {
                             },
                             onConnectManualHost = { host, port ->
                                 showManualPairDialog = false
-                                val trustedMatch = trustedPeers.any { it.lastHostAddress == host }
-                                UsbHandshakeRunner.dialLanAsync(host, port, logger, isAlreadyTrusted = trustedMatch, userInitiated = true)
-                                scope.launch { snackbarHostState.showSnackbar(if (trustedMatch) "正在连接 $host" else "正在发起配对") }
+                                val trustedMatch = trustedPeers.firstOrNull { it.lastHostAddress == host }
+                                UsbHandshakeRunner.dialLanAsync(host, port, logger, isAlreadyTrusted = trustedMatch != null, expectedPeerId = trustedMatch?.deviceId, userInitiated = true)
+                                scope.launch { snackbarHostState.showSnackbar(if (trustedMatch != null) "正在连接 $host" else "正在发起配对") }
                             },
                             onDismiss = { showManualPairDialog = false }
                         )
@@ -369,6 +370,7 @@ class MainActivity : ComponentActivity() {
                             peerName = prompt.peerName,
                             sasCode = prompt.sasCode,
                             onConfirm = {
+                                AndroidTrustStore.clearRevoked(this@MainActivity, prompt.peerDeviceId)
                                 AndroidTrustStore.saveOrUpdate(
                                     this@MainActivity,
                                     TrustedPeer(
