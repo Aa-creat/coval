@@ -62,6 +62,7 @@ public sealed class WinFspHandleTable
 
             IntPtr handle = new(Interlocked.Increment(ref _nextHandleId));
             _handles[handle] = new OpenHandle(handle, fcb, markWritten);
+            fcb.OwnedHandles.Add(handle);
             return handle;
         }
     }
@@ -129,7 +130,7 @@ public sealed class WinFspHandleTable
                 return false;
             }
             FileFcb f = h.Fcb;
-            if (!h.WasWritten && !f.Dirty)
+            if (!h.WasWritten || !f.Dirty)
             {
                 snapshot = default!;
                 return false;
@@ -222,7 +223,7 @@ public sealed class WinFspHandleTable
     {
         lock (_gate)
         {
-            if (!_handles.Remove(handle, out OpenHandle? h))
+            if (!_handles.TryGetValue(handle, out OpenHandle? h))
             {
                 action = default!;
                 return false;
@@ -232,10 +233,17 @@ public sealed class WinFspHandleTable
             bool lastClosed = f.RefCount <= 0;
             if (!lastClosed)
             {
+                // Keep handle mapped while FCB RefCount > 0 so WinFsp FCB UserContext reuse
+                // (e.g. OnGetFileInfo/OnReadDirectory on the first handle) never hits GetFileInfo MISS.
                 action = new WinFspCloseAction(f.WinPath, f.PosixPath, LastHandleClosed: false, ShouldDelete: false, ShouldFlush: false);
                 return true;
             }
 
+            foreach (IntPtr owned in f.OwnedHandles)
+            {
+                _handles.Remove(owned);
+            }
+            f.OwnedHandles.Clear();
             if (_fcbs.TryGetValue(f.WinPath, out FileFcb? cur) && ReferenceEquals(cur, f))
             {
                 _fcbs.Remove(f.WinPath);
@@ -267,6 +275,7 @@ public sealed class WinFspHandleTable
         public int DeleteVotes;
         public bool PendingDelete;
         public bool Dirty;
+        public readonly List<IntPtr> OwnedHandles = new();
     }
 
     private sealed class OpenHandle(IntPtr handle, FileFcb fcb, bool wasWritten)

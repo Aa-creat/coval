@@ -124,4 +124,39 @@ public sealed class Phase2SynergyTests
         Assert.True(cl.LastHandleClosed);
         Assert.False(cl.ShouldFlush);
     }
+
+    [Fact]
+    public void WinFspHandleTable_KeepsFirstHandleResolvableWhileFcbHasOpenRefs()
+    {
+        var table = new WinFspHandleTable();
+        IntPtr h1 = table.Open("\\Download\\shared.txt", "/Download/shared.txt", false, 128, 1000);
+        IntPtr h2 = table.Open("\\Download\\shared.txt", "/Download/shared.txt", false, 128, 1000);
+
+        Assert.True(table.TryClose(h1, out WinFspCloseAction cl1));
+        Assert.False(cl1.LastHandleClosed);
+        // WinFsp may reuse the first UserContext handle while FCB RefCount > 0.
+        Assert.True(table.TryGetSnapshot(h1, out WinFspPathSnapshot reusedSnap));
+        Assert.Equal("/Download/shared.txt", reusedSnap.PosixPath);
+
+        Assert.True(table.TryClose(h2, out WinFspCloseAction cl2));
+        Assert.True(cl2.LastHandleClosed);
+        Assert.False(table.TryGetSnapshot(h1, out _));
+        Assert.False(table.TryGetSnapshot(h2, out _));
+    }
+
+    [Fact]
+    public void WinFspHandleTable_ReadOnlyHandleFlushDoesNotClearWriterDirtyFlag()
+    {
+        var table = new WinFspHandleTable();
+        IntPtr writer = table.Open("\\Download\\w.bin", "/Download/w.bin", false, 64, 1000);
+        IntPtr reader = table.Open("\\Download\\w.bin", "/Download/w.bin", false, 64, 1000);
+
+        Assert.True(table.TryRecordWrite(writer, 256, 2000, out _));
+        Assert.False(table.TryConsumeFlush(reader, out _));
+
+        // Writer's dirty state must remain intact until writer flushes or cleans up.
+        Assert.True(table.TryConsumeFlush(writer, out WinFspPathSnapshot flushed));
+        Assert.Equal(256, flushed.SizeBytes);
+        Assert.False(table.TryConsumeFlush(writer, out _));
+    }
 }
