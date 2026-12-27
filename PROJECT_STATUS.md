@@ -64,7 +64,10 @@
 2. **无共享局域网自动直连双轨**（解决“蓝牙能看到但不在同一局域网”）：
    - **近场无网直连**：通过 BLE GATT 交换凭证后自动拉起 **Wi-Fi Direct（`WifiP2pManager`）/ 临时热点**建立高速直连；
    - **跨网 P2P / 中继**：在 Windows 接入真实 `datachannel.dll`（核对 `RtcSctpSettings` ABI），打通 `WanWebRtcSession` + 自托管 `SignalBoxDO`（ICE/STUN/TURN）跨网互联与 32 KiB 退让。
-3. **投屏声音同步 & 跨屏键鼠反控**：接通双端 Opus 音频采集与 WASAPI/AudioTrack 播放（含 `±0.3%` 晶振微重采样）；在投屏窗口绑定坐标映射与键鼠反控 UI（含 `Ctrl+Alt+Esc` 与 800ms 熔断）。
+3. **投屏声音同步 & 跨屏键鼠反控**（`feat/phase3-audio-and-remote-input` 已落地待验收）：
+   - 同端口 `"CVMD"` 扩展 `FlagAudioPcm (0x80)` 音频帧复用（48 kHz 立体声 PCM16，视频解码器自动跳过不影响画质）；
+   - Windows 新增零反射 WASAPI 系统声音环回采集 [WindowsAudioLoopbackCapture.cs](apps/windows/Coval.Platform.Windows/WindowsAudioLoopbackCapture.cs) 与带 `AudioDriftResampler`（`±0.3%` 晶振漂移微重采样）的 `waveOut` 播放引擎 [WindowsAudioPlaybackEngine.cs](apps/windows/Coval.Platform.Windows/WindowsAudioPlaybackEngine.cs)，接入 `WindowsScreenCastSender` 与 `Phase3MediaUiHelper`（含静音开关）；
+   - Android 新增低延迟 `AudioTrack` 播放器 [AndroidAudioPlayer.kt](apps/android/app/src/main/kotlin/dev/coval/app/media/AndroidAudioPlayer.kt)、升级 [AndroidAudioCaptureEngine.kt](apps/android/app/src/main/kotlin/dev/coval/app/media/AndroidAudioCaptureEngine.kt) 支持 Android 10+ `AudioPlaybackCaptureConfiguration` 投屏伴音与 CVMD PCM16 回调，新增 [RemoteInputOverlay.kt](apps/android/app/src/main/kotlin/dev/coval/app/ui/RemoteInputOverlay.kt) 在 [ScreenCastWindowActivity.kt](apps/android/app/src/main/kotlin/dev/coval/app/ScreenCastWindowActivity.kt) 提供触控绝对坐标映射（`mouse_abs`/`mouse_btn`/`mouse_wheel`）、250ms 死人开关保活心跳、`release_all` 紧急释放、右键与 `Esc` 快捷操作，并修复 `Phase3MediaSessionHub` 收到 `release_all` / 熔断时同步触发 `DeadmanReleased` 释放卡键。
 4. **手机虚拟摄像头 & 麦克风**：打通手机 CameraX / 麦克风至 Windows `VirtualCamHost` + `Coval.VirtualCamSource.dll` 并在 UI 提供开关。
 5. **解锁 Phase 4（Tier 2）**：无弹窗/熄屏投屏、多应用独立小窗、以及按需 `:ime` / 开源输入法 Mod（中文直输 + 真后台文本剪贴板同步）。
 
