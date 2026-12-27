@@ -211,6 +211,7 @@ object AndroidMediaSessionHub {
                 }
             }
             "stop" -> {
+                rt.inputGuard.releaseAll()
                 if (peerId == activeCastPeerId) {
                     stopActiveCast()
                 } else {
