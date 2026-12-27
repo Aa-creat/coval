@@ -109,6 +109,21 @@ internal static partial class WinCastInputForwarder
             catch { }
         };
 
+        void CancelLeftDrag(Microsoft.UI.Xaml.Input.Pointer? pointer = null)
+        {
+            if (!leftDown) return;
+            leftDown = false;
+            try
+            {
+                if (pointer is not null)
+                {
+                    try { hitLayer.ReleasePointerCapture(pointer); } catch { }
+                }
+                _ = hub.SendInputEventAsync(peerId, new InputEventPayload("release_all"));
+            }
+            catch { }
+        }
+
         hitLayer.PointerReleased += (_, e) =>
         {
             if (!leftDown) return;
@@ -124,5 +139,9 @@ internal static partial class WinCastInputForwarder
             }
             catch { }
         };
+
+        hitLayer.PointerCanceled += (_, e) => CancelLeftDrag(e.Pointer);
+        hitLayer.PointerCaptureLost += (_, e) => CancelLeftDrag(e.Pointer);
+        window.Closed += (_, _) => CancelLeftDrag();
     }
 }

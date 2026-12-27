@@ -4,6 +4,8 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import dev.coval.app.media.AndroidScreenCastEngine
@@ -15,6 +17,7 @@ import kotlin.math.hypot
  * without requiring ADB or root privileges.
  */
 class CovalAccessibilityService : AccessibilityService() {
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var pointerDown = false
     private var downX = 0f
     private var downY = 0f
@@ -35,6 +38,13 @@ class CovalAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
+    // WinCastInputForwarder sends [0, 1]; RemoteInputOverlay sends [0, 65535].
+    // Normalize both unit scales until the cross-platform input contract unifies them.
+    private fun normalizeCoord(raw: Double): Float {
+        val scaled = if (raw > 1.0) raw / 65535.0 else raw
+        return scaled.toFloat().coerceIn(0f, 1f)
+    }
+
     private fun handleInput(payload: JSONObject) {
         val kind = payload.optString("kind")
         val (w, h) = AndroidScreenCastEngine.getRealDisplaySize(this)
@@ -46,8 +56,8 @@ class CovalAccessibilityService : AccessibilityService() {
                 val nx = payload.optDouble("x", Double.NaN)
                 val ny = payload.optDouble("y", Double.NaN)
                 if (!nx.isNaN() && !ny.isNaN()) {
-                    lastX = (nx.toFloat().coerceIn(0f, 1f)) * sw
-                    lastY = (ny.toFloat().coerceIn(0f, 1f)) * sh
+                    lastX = normalizeCoord(nx) * sw
+                    lastY = normalizeCoord(ny) * sh
                 }
             }
             "mouse_btn" -> {
@@ -56,8 +66,8 @@ class CovalAccessibilityService : AccessibilityService() {
                 val nx = payload.optDouble("x", Double.NaN)
                 val ny = payload.optDouble("y", Double.NaN)
                 if (!nx.isNaN() && !ny.isNaN()) {
-                    lastX = (nx.toFloat().coerceIn(0f, 1f)) * sw
-                    lastY = (ny.toFloat().coerceIn(0f, 1f)) * sh
+                    lastX = normalizeCoord(nx) * sw
+                    lastY = normalizeCoord(ny) * sh
                 }
                 if (code == 2) {
                     if (!down) performGlobalAction(GLOBAL_ACTION_BACK)
@@ -124,7 +134,12 @@ class CovalAccessibilityService : AccessibilityService() {
         fun isRunning(): Boolean = instance != null
 
         fun onRemoteInput(payload: JSONObject) {
-            instance?.handleInput(payload)
+            val svc = instance ?: return
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                svc.handleInput(payload)
+            } else {
+                svc.mainHandler.post { svc.handleInput(payload) }
+            }
         }
     }
 }

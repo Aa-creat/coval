@@ -275,7 +275,11 @@ private fun isRecordAudioPermissionGranted(context: Context): Boolean =
 private fun isAccessibilityServiceEnabled(context: Context): Boolean {
     if (dev.coval.app.service.CovalAccessibilityService.isRunning()) return true
     val flat = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
-    return flat.contains(context.packageName)
+    if (flat.isBlank()) return false
+    val expected = android.content.ComponentName(context, dev.coval.app.service.CovalAccessibilityService::class.java)
+    val full = expected.flattenToString()
+    val short = expected.flattenToShortString()
+    return flat.split(':').any { it.equals(full, ignoreCase = true) || it.equals(short, ignoreCase = true) }
 }
 
 private fun isBatteryOptimizationIgnored(context: Context): Boolean =
