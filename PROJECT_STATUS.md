@@ -60,7 +60,7 @@
   ```
 
 ### 下一步待办（Phase 3 收尾与演进路线）
-1. **Windows 发送端采集/硬编终极优化**：将 `Coval.ScreenEnc.dll` 的桌面采集从 GDI `BitBlt` 升级为 **DXGI Desktop Duplication**（零拷贝纹理直通硬件 AV1/HEVC/H.264 MFT），把 4K/60fps 延迟与 CPU 占用降到最低。
+1. **Windows 发送端采集/硬编终极优化**（已完成）：`Coval.ScreenEnc.dll` 已升级为 **DXGI Desktop Duplication + D3D11 VideoProcessor GPU NV12 3-buffer 零拷贝直通硬件 AV1/HEVC/H.264 MFT**（保留 GDI `BitBlt` 兜底回退）。
 2. **无共享局域网自动直连双轨**（解决“蓝牙能看到但不在同一局域网”）：
    - **近场无网直连**：通过 BLE GATT 交换凭证后自动拉起 **Wi-Fi Direct（`WifiP2pManager`）/ 临时热点**建立高速直连；
    - **跨网 P2P / 中继**：在 Windows 接入真实 `datachannel.dll`（核对 `RtcSctpSettings` ABI），打通 `WanWebRtcSession` + 自托管 `SignalBoxDO`（ICE/STUN/TURN）跨网互联与 32 KiB 退让。
@@ -72,6 +72,10 @@
 
 ## 5. 最近会话摘要（详细归档见 [docs/PROJECT_HISTORY.md](docs/PROJECT_HISTORY.md)）
 
+- **2026-12-26（Windows 发送端 DXGI Desktop Duplication 零拷贝硬编升级 — `feat/win-dxgi-screen-capture`）**：
+  - **DXGI 零拷贝采集与 GPU 色彩转换**：新增 [DxgiCapture.h](apps/windows/Coval.ScreenEnc/DxgiCapture.h) / [DxgiCapture.cpp](apps/windows/Coval.ScreenEnc/DxgiCapture.cpp)，采用 `IDXGIOutputDuplication` 零拷贝采集桌面纹理，经 `ID3D11VideoProcessor` 在 GPU 端完成缩放与 BGRA→NV12 转换并写入 3 缓冲 NV12 环形池；通过 `IMFDXGIDeviceManager`（`MFT_MESSAGE_SET_D3D_MANAGER` + `MFCreateDXGISurfaceBuffer`）零拷贝直喂硬件 AV1/HEVC/H.264 MFT；支持 `DXGI_ERROR_ACCESS_LOST`（切分辨率/锁屏/UAC）400ms 防抖自动重建、`DXGI_ERROR_WAIT_TIMEOUT` 复用最近帧零黑屏，以及非 D3D11/软编 MFT 的 Staging NV12 回退和抽离至 [GdiFallback.h](apps/windows/Coval.ScreenEnc/GdiFallback.h) 的 GDI `BitBlt` 兜底回退；
+  - **清理 PR #4/#5 遗留 C++/C# 审查项**：[ScreenEnc.cpp](apps/windows/Coval.ScreenEnc/ScreenEnc.cpp) 改用 `ScopedComInit` RAII 保证 COM 初始化/反初始化同线程配对、补齐 `ProcessInput` 返回值校验与运行时 DXGI→CPU Staging 回退、`ProcessOutput` 驱动分配样本用 `ComPtr::Attach` 托管杜绝 COM 泄漏；[WindowsScreenCastSender.cs](apps/windows/Coval.Platform.Windows/WindowsScreenCastSender.cs) 引入 `ReaderWriterLockSlim` 保护 `_encHandle` 生命周期，消除 `UpdateBitrate`/`ReconfigureResolution` 与 `coval_enc_destroy` 的原生 UAF 竞态；
+  - **L1/L2 验证**：MSVC `/MT` 零警告编通 `Coval.ScreenEnc.dll`，本机实测 1080p AV1 硬编 14 帧（386ms、含关键帧）+ 原地热切换 1280×720 AV1 + 动态改码率 9 帧全通并无崩溃释放；全仓业务文件 `<= 450` 行（0 违规），`Coval.Core.Tests` 30/30、`PublishTrimmed` 零警告 + `--ci-smoke-test` 退出码 `0`。
 - **2026-12-26（WAN 跨网与 BLE 发现连接稳定性集中修复 — `fix/wan-and-ble-stability`）**：
   - **跨网中继 6 项根因修复**：
     1. **Windows 跨网消息全链路接通**：[Phase2SynergyHub.cs](apps/windows/Coval.App/Phase2SynergyHub.cs) 新增 `_wanSenders`（`RegisterWanSender` / `UnregisterWanSender` / `TrySendPeerControlAsync`）并将 `HandleIncomingControlAsync` 抽象为统一发送委托，[WanAutoDialCoordinator.cs](apps/windows/Coval.App/WanAutoDialCoordinator.cs) 建连注册、断连反注册并将非心跳控制帧路由至 `Phase2SynergyHub`，剪贴板/通知/VFS/媒体信令在无 LAN 时自动走 WSS 中继；
