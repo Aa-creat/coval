@@ -119,6 +119,7 @@ fun RemoteInputOverlay(
                             continue
                         }
 
+                        if (!lastTwoFingerY.isNaN()) continue
                         val p = pressed[0]
                         val distSq = (p.position.x - down.position.x) * (p.position.x - down.position.x) +
                             (p.position.y - down.position.y) * (p.position.y - down.position.y)

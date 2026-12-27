@@ -31,6 +31,7 @@ public sealed unsafe partial class WindowsAudioLoopbackCapture : IDisposable
     private static readonly Guid SubformatIeeeFloat = new("00000003-0000-0010-8000-00AA00389B71");
 
     private readonly Action<byte[], int, int, long> _onPcmChunk;
+    private readonly Lock _gate = new();
     private CancellationTokenSource? _cts;
     private Thread? _thread;
     private volatile bool _running;
@@ -42,16 +43,19 @@ public sealed unsafe partial class WindowsAudioLoopbackCapture : IDisposable
 
     public void Start()
     {
-        if (_running) return;
-        _running = true;
-        _cts = new CancellationTokenSource();
-        CancellationToken ct = _cts.Token;
-        _thread = new Thread(() => CaptureLoop(ct))
+        lock (_gate)
         {
-            IsBackground = true,
-            Name = "CovalWasapiLoopback"
-        };
-        _thread.Start();
+            if (_running) return;
+            _running = true;
+            _cts = new CancellationTokenSource();
+            CancellationToken ct = _cts.Token;
+            _thread = new Thread(() => CaptureLoop(ct))
+            {
+                IsBackground = true,
+                Name = "CovalWasapiLoopback"
+            };
+            _thread.Start();
+        }
     }
 
     private void CaptureLoop(CancellationToken ct)
@@ -229,10 +233,22 @@ public sealed unsafe partial class WindowsAudioLoopbackCapture : IDisposable
 
     public void Dispose()
     {
-        _running = false;
-        try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
-        try { _cts?.Dispose(); } catch (ObjectDisposedException) { }
-        _cts = null;
+        CancellationTokenSource? cts;
+        Thread? thread;
+        lock (_gate)
+        {
+            _running = false;
+            cts = _cts;
+            _cts = null;
+            thread = _thread;
+            _thread = null;
+        }
+        try { cts?.Cancel(); } catch (ObjectDisposedException) { }
+        if (thread is not null && thread != Thread.CurrentThread)
+        {
+            try { thread.Join(500); } catch { }
+        }
+        try { cts?.Dispose(); } catch (ObjectDisposedException) { }
     }
 
     [LibraryImport("ole32.dll")]

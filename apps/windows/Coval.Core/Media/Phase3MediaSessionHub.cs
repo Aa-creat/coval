@@ -101,12 +101,16 @@ public sealed class Phase3MediaSessionHub
                 break;
         }
 
-        if (released && (keysBefore.Length > 0 || btnsBefore.Length > 0))
+        if (released)
         {
-            DeadmanReleased?.Invoke(peerId, keysBefore, btnsBefore);
+            if (keysBefore.Length > 0 || btnsBefore.Length > 0)
+            {
+                DeadmanReleased?.Invoke(peerId, keysBefore, btnsBefore);
+            }
+            return true;
         }
         RemoteInputReceived?.Invoke(peerId, evt);
-        return released;
+        return false;
     }
 
     public ReassembleResult IngestMediaPacket(string peerId, ReadOnlySpan<byte> packet, long nowMonoMs, double srttMs)
