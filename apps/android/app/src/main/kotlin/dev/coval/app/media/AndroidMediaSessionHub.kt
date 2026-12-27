@@ -39,8 +39,20 @@ object AndroidMediaSessionHub {
         _isVirtualCamActive.value = active
     }
 
+    fun setPendingVcamRequest(peerId: String?) {
+        _pendingVcamRequestPeerId.value = peerId
+    }
+
     fun consumePendingVcamRequest() {
         _pendingVcamRequestPeerId.value = null
+    }
+
+    private fun isEligibleForCameraFgs(ctx: android.content.Context): Boolean {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return true
+        if (dev.coval.app.service.MediaCastForegroundService.isRunning) return true
+        val info = android.app.ActivityManager.RunningAppProcessInfo()
+        android.app.ActivityManager.getMyMemoryState(info)
+        return info.importance <= android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
     }
 
     fun consumePendingCastRequest() {
@@ -161,7 +173,7 @@ object AndroidMediaSessionHub {
                     ctx,
                     android.Manifest.permission.CAMERA
                 ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                if (ctx != null && camGranted) {
+                if (ctx != null && camGranted && isEligibleForCameraFgs(ctx)) {
                     val micGranted = androidx.core.content.ContextCompat.checkSelfPermission(
                         ctx,
                         android.Manifest.permission.RECORD_AUDIO
@@ -183,7 +195,7 @@ object AndroidMediaSessionHub {
                 _isVirtualCamActive.value = false
                 _vcamStopTick.value = _vcamStopTick.value + 1L
                 val ctx = dev.coval.app.service.AndroidSynergyHub.getAppContext()
-                if (ctx != null) {
+                if (ctx != null && dev.coval.app.service.MediaCastForegroundService.isRunning) {
                     runCatching {
                         ctx.startService(
                             android.content.Intent(ctx, dev.coval.app.service.MediaCastForegroundService::class.java).apply {

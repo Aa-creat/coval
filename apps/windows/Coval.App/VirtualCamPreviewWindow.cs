@@ -91,37 +91,52 @@ internal sealed class VirtualCamPreviewWindow
 
     public void RenderNv12(ReadOnlySpan<byte> nv12, int width, int height)
     {
-        if (_closed || width <= 0 || height <= 0) return;
+        if (_closed || width <= 0 || height <= 0 || (width & 1) != 0 || (height & 1) != 0) return;
+        long ySize = (long)width * height;
+        long minNv12 = ySize + (ySize >> 1);
+        long neededLong = ySize * 4L;
+        if (ySize <= 0 || neededLong > int.MaxValue || nv12.Length < minNv12) return;
         if (Interlocked.Exchange(ref _renderBusy, 1) != 0) return;
-        int needed = width * height * 4;
-        if (_bgraBuf is null || _bgraBuf.Length != needed) _bgraBuf = new byte[needed];
-        ConvertNv12ToBgra(nv12, width, height, _bgraBuf);
-        byte[] frameCopy = _bgraBuf;
-        bool queued = _dispatcher.TryEnqueue(() =>
+        bool queued = false;
+        try
         {
-            try
+            int needed = (int)neededLong;
+            if (_bgraBuf is null || _bgraBuf.Length != needed) _bgraBuf = new byte[needed];
+            ConvertNv12ToBgra(nv12, width, height, _bgraBuf);
+            byte[] frameCopy = _bgraBuf;
+            queued = _dispatcher.TryEnqueue(() =>
             {
-                if (_closed || _image is null) return;
-                if (_bitmap is null || _bmpW != width || _bmpH != height)
+                try
                 {
-                    _bitmap = new WriteableBitmap(width, height);
-                    _bmpW = width;
-                    _bmpH = height;
-                    _image.Source = _bitmap;
+                    if (_closed || _image is null) return;
+                    if (_bitmap is null || _bmpW != width || _bmpH != height)
+                    {
+                        _bitmap = new WriteableBitmap(width, height);
+                        _bmpW = width;
+                        _bmpH = height;
+                        _image.Source = _bitmap;
+                    }
+                    using Stream s = _bitmap.PixelBuffer.AsStream();
+                    s.Seek(0, SeekOrigin.Begin);
+                    s.Write(frameCopy, 0, needed);
+                    _bitmap.Invalidate();
+                    if (_statusText is not null) _statusText.Visibility = Visibility.Collapsed;
                 }
-                using Stream s = _bitmap.PixelBuffer.AsStream();
-                s.Seek(0, SeekOrigin.Begin);
-                s.Write(frameCopy, 0, needed);
-                _bitmap.Invalidate();
-                if (_statusText is not null) _statusText.Visibility = Visibility.Collapsed;
-            }
-            catch { }
-            finally
-            {
-                Interlocked.Exchange(ref _renderBusy, 0);
-            }
-        });
-        if (!queued) Interlocked.Exchange(ref _renderBusy, 0);
+                catch { }
+                finally
+                {
+                    Interlocked.Exchange(ref _renderBusy, 0);
+                }
+            });
+        }
+        catch
+        {
+            queued = false;
+        }
+        finally
+        {
+            if (!queued) Interlocked.Exchange(ref _renderBusy, 0);
+        }
     }
 
     public void Close()

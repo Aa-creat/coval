@@ -3,6 +3,7 @@ package dev.coval.app.media
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.ImageFormat
+import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
@@ -127,7 +128,12 @@ class AndroidVirtualCamStreamer(
             }, handler)
         }.onFailure { err ->
             android.util.Log.w("CovalVCam", "openCamera throw ${err.javaClass.simpleName} attempt=$attempt")
-            if (running.get() && attempt < 3) {
+            val transient = err is CameraAccessException && (
+                err.reason == CameraAccessException.CAMERA_IN_USE ||
+                    err.reason == CameraAccessException.MAX_CAMERAS_IN_USE ||
+                    err.reason == CameraAccessException.CAMERA_DISCONNECTED
+                )
+            if (transient && running.get() && attempt < 3) {
                 handler.postDelayed({ openCameraWithRetry(cm, camId, reader, handler, attempt + 1) }, 250L)
             } else {
                 stop()

@@ -353,23 +353,12 @@ internal static class Phase3MediaUiHelper
         var panel = new StackPanel { Spacing = 10 };
         var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         header.Children.Add(new FontIcon { Glyph = "\uE7F4", FontSize = 18 });
-        header.Children.Add(new TextBlock
-        {
-            Text = "屏幕共享",
-            FontSize = 16,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            VerticalAlignment = VerticalAlignment.Center
-        });
+        header.Children.Add(new TextBlock { Text = "屏幕共享", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
         panel.Children.Add(header);
 
         if (activePeer is null)
         {
-            panel.Children.Add(new TextBlock
-            {
-                Text = "连接已配对设备后，可将电脑屏幕共享到手机/平板，或接收对端屏幕画面。",
-                Opacity = 0.68,
-                TextWrapping = TextWrapping.Wrap
-            });
+            panel.Children.Add(new TextBlock { Text = "连接已配对设备后，可将电脑屏幕共享到手机/平板，或接收对端屏幕画面。", Opacity = 0.68, TextWrapping = TextWrapping.Wrap });
             return AppLocalState.WrapFluentCard(panel);
         }
 
@@ -387,8 +376,7 @@ internal static class Phase3MediaUiHelper
         var resRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         foreach (var (edge, label) in new[] { (0, "原生 1:1"), (1920, "1080p"), (1280, "720p") })
         {
-            bool sel = _selectedMaxEdge == edge;
-            Button rb = sel ? AppLocalState.CreatePrimaryButton(label) : new Button { Content = label, CornerRadius = new CornerRadius(8) };
+            Button rb = _selectedMaxEdge == edge ? AppLocalState.CreatePrimaryButton(label) : new Button { Content = label, CornerRadius = new CornerRadius(8) };
             int capEdge = edge;
             rb.Click += (_, _) => { _selectedMaxEdge = capEdge; hub.TriggerUiRefresh(); };
             resRow.Children.Add(rb);
@@ -430,41 +418,23 @@ internal static class Phase3MediaUiHelper
         }
 
         bool vcamForPeer = VirtualCamSessionController.IsActive && VirtualCamSessionController.ActivePeerId == targetPeer.DeviceId;
-        var vcamBtn = new Button
-        {
-            Content = vcamForPeer ? "停止虚拟摄像头" : $"使用「{targetPeer.DisplayName}」摄像头",
-            CornerRadius = new CornerRadius(8)
-        };
-        vcamBtn.Click += async (_, _) =>
-        {
-            if (vcamForPeer) await VirtualCamSessionController.StopAsync(hub);
-            else await VirtualCamSessionController.StartFromPeerAsync(hub, targetPeer.DeviceId, targetPeer.DisplayName);
-        };
+        var vcamBtn = new Button { Content = vcamForPeer ? "停止虚拟摄像头" : $"使用「{targetPeer.DisplayName}」摄像头", CornerRadius = new CornerRadius(8) };
+        vcamBtn.Click += async (_, _) => { if (vcamForPeer) await VirtualCamSessionController.StopAsync(hub); else await VirtualCamSessionController.StartFromPeerAsync(hub, targetPeer.DeviceId, targetPeer.DisplayName); };
         actions.Add(vcamBtn);
 
-        var muteBtn = new Button
-        {
-            Content = _incomingAudioMuted ? "投屏声音：已静音" : "投屏声音：已开启",
-            CornerRadius = new CornerRadius(8)
-        };
+        var muteBtn = new Button { Content = _incomingAudioMuted ? "投屏声音：已静音" : "投屏声音：已开启", CornerRadius = new CornerRadius(8) };
         muteBtn.Click += (_, _) => { _incomingAudioMuted = !_incomingAudioMuted; hub.TriggerUiRefresh(); };
         actions.Add(muteBtn);
 
         panel.Children.Add(UiLayoutHelpers.CreateFlowGroup(actions, maxPerRow: 2));
         if (VirtualCamSessionController.IsActive)
-        {
             panel.Children.Add(new TextBlock { Text = VirtualCamSessionController.StatusText, Opacity = 0.78, FontSize = 12, TextWrapping = TextWrapping.Wrap });
-        }
         return AppLocalState.WrapFluentCard(panel);
     }
 
     private static async Task RunDeadmanLoopAsync(Phase2SynergyHub hub, PeriodicTimer timer, CancellationToken ct)
     {
-        try
-        {
-            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
-                hub.MediaHub.TickDeadmanGuards(Environment.TickCount64);
-        }
+        try { while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false)) hub.MediaHub.TickDeadmanGuards(Environment.TickCount64); }
         catch (OperationCanceledException) { }
     }
 }

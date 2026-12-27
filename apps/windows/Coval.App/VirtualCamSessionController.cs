@@ -56,8 +56,7 @@ internal static class VirtualCamSessionController
                 _statusText = $"已请求「{peerName}」开启手机虚拟摄像头与麦克风…";
                 if (hub.UiDispatcher is { } dq)
                 {
-                    _preview = new VirtualCamPreviewWindow(dq, peerName, () => _ = StopAsync(hub), useFront =>
-                        _ = hub.SendMediaSignalAsync(peerId, new RtcSignalPayload($"vcam-{Environment.TickCount64:x}", "vcam_start", WindowId: useFront ? "front" : "back")));
+                    _preview = CreatePreviewWindow(dq, hub, peerId, peerName);
                 }
             }
             oldPreview?.Close();
@@ -73,7 +72,18 @@ internal static class VirtualCamSessionController
         }
     }
 
-    public static async Task StopAsync(Phase2SynergyHub hub)
+    private static VirtualCamPreviewWindow CreatePreviewWindow(Microsoft.UI.Dispatching.DispatcherQueue dq, Phase2SynergyHub hub, string peerId, string peerName)
+    {
+        VirtualCamPreviewWindow? created = null;
+        created = new VirtualCamPreviewWindow(
+            dq,
+            peerName,
+            () => _ = StopAsync(hub, expectedPreview: created),
+            useFront => _ = hub.SendMediaSignalAsync(peerId, new RtcSignalPayload($"vcam-{Environment.TickCount64:x}", "vcam_start", WindowId: useFront ? "front" : "back")));
+        return created;
+    }
+
+    public static async Task StopAsync(Phase2SynergyHub hub, VirtualCamPreviewWindow? expectedPreview = null)
     {
         try
         {
@@ -81,6 +91,7 @@ internal static class VirtualCamSessionController
             VirtualCamPreviewWindow? oldPreview;
             lock (Sync)
             {
+                if (expectedPreview is not null && !ReferenceEquals(_preview, expectedPreview)) return;
                 peerId = _activePeerId;
                 _activePeerId = null;
                 oldPreview = _preview;
@@ -124,7 +135,7 @@ internal static class VirtualCamSessionController
             if (_preview is null && hub.UiDispatcher is { } dq)
             {
                 string pName = hub.TrustStore.ListTrusted().FirstOrDefault(p => p.DeviceId == peerId)?.DisplayName ?? peerId[..Math.Min(8, peerId.Length)];
-                _preview = new VirtualCamPreviewWindow(dq, pName, () => _ = StopAsync(hub));
+                _preview = CreatePreviewWindow(dq, hub, peerId, pName);
             }
             preview = _preview;
             if (!_host.OpenOrCreateLocalRing(width, height)) return;
