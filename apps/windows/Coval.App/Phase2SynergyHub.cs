@@ -325,7 +325,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
         foreach (var kv in _activeTransports)
             if (kv.Value.IsConnected) { try { await kv.Value.SendControlAsync(env, CancellationToken.None).ConfigureAwait(false); } catch { } }
         foreach (var kv in _wanSenders)
-            if (!_activeTransports.ContainsKey(kv.Key)) { try { await kv.Value(env, CancellationToken.None).ConfigureAwait(false); } catch { } }
+            if (!_activeTransports.TryGetValue(kv.Key, out var t) || !t.IsConnected) { try { await kv.Value(env, CancellationToken.None).ConfigureAwait(false); } catch { } }
     }
 
     public Task BroadcastClipboardAsync(string text, string? precomputedHash = null) =>

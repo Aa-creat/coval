@@ -132,12 +132,16 @@ class EdgeRelayWebSocketClient(
                             val plain = runCatching { decryptFrame(payload) }.getOrNull()
                             if (plain != null) onPlaintextMessage(plain)
                         } else {
-                            fragBuf = ByteArrayOutputStream(payload.size).apply { write(payload) }
+                            fragBuf = if (payload.size <= 4 * 1024 * 1024) {
+                                ByteArrayOutputStream(payload.size).apply { write(payload) }
+                            } else {
+                                null
+                            }
                         }
                     }
                     0x00 -> { // Continuation frame
                         val acc = fragBuf
-                        if (acc != null && acc.size() + payload.size <= 4 * 1024 * 1024) {
+                        if (acc != null && payload.size <= 4 * 1024 * 1024 - acc.size()) {
                             acc.write(payload)
                             if (fin) {
                                 fragBuf = null

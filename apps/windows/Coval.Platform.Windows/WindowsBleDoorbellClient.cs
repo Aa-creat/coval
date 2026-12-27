@@ -229,7 +229,15 @@ public sealed class WindowsBleDoorbellClient : IDisposable
                     BluetoothLEDevice dev = svc.Device;
                     string addrKey = $"addr:{dev.BluetoothAddress:X12}";
                     if (IsAddressAlreadyLinked(dev.BluetoothAddress)) { svc.Dispose(); dev.Dispose(); continue; }
+                    if (_retryAfterMs.TryGetValue(addrKey, out long addrRetry) && Environment.TickCount64 < addrRetry)
+                    {
+                        _retryAfterMs[key] = addrRetry;
+                        svc.Dispose(); dev.Dispose();
+                        continue;
+                    }
                     await AttachDeviceWithServiceAsync(addrKey, dev, svc, matchedPrefix: null);
+                    if (_retryAfterMs.TryGetValue(addrKey, out long postRetry) && Environment.TickCount64 < postRetry)
+                        _retryAfterMs[key] = postRetry;
                 }
                 catch (Exception ex) { RecordBackoff(key); LogDiag($"FromIdAsync failed: {ex.GetType().Name}: {ex.Message}"); }
                 finally { _connecting.TryRemove(key, out _); }
