@@ -77,4 +77,86 @@ public sealed class Phase2SynergyTests
         Assert.Equal(CvdtHandshakeStatus.ErrStaleSession, reg.ValidateHandshake("peer-1", CvdtProtocol.ProtoVersion, new byte[16], c2.PoolToken32));
         Assert.Equal(CvdtHandshakeStatus.ErrVer, reg.ValidateHandshake("peer-1", 99, c2.SessionId16, c2.PoolToken32));
     }
+
+    [Fact]
+    public void WinFspHandleTable_IsolatesHandlesDefersDeleteUntilLastCloseAndUpdatesRenameAtomically()
+    {
+        var table = new WinFspHandleTable();
+        IntPtr h1 = table.Open("\\Download\\a.txt", "/Download/a.txt", isDirectory: false, sizeBytes: 100, modifiedMs: 1000);
+        IntPtr h2 = table.Open("\\Download\\a.txt", "/Download/a.txt", isDirectory: false, sizeBytes: 100, modifiedMs: 1000);
+        Assert.NotEqual(h1, h2);
+
+        Assert.True(table.TryRename(h1, "\\Download\\b.txt", "/Download/b.txt", out string oldWin, out string oldPosix));
+        Assert.Equal("\\Download\\a.txt", oldWin);
+        Assert.Equal("/Download/a.txt", oldPosix);
+        Assert.True(table.TryGetSnapshot(h2, out WinFspPathSnapshot snap2));
+        Assert.Equal("/Download/b.txt", snap2.PosixPath);
+
+        Assert.True(table.TrySetDelete(h1, deleteFile: true));
+        Assert.True(table.TryCleanup(h1, cleanupDeleteFlag: true, out WinFspCleanupAction c1));
+        Assert.False(c1.ShouldDelete);
+        Assert.True(table.TryClose(h1, out WinFspCloseAction cl1));
+        Assert.False(cl1.LastHandleClosed);
+        Assert.False(cl1.ShouldDelete);
+
+        Assert.True(table.TryCleanup(h2, cleanupDeleteFlag: false, out WinFspCleanupAction c2));
+        Assert.False(c2.ShouldDelete);
+        Assert.True(table.TryClose(h2, out WinFspCloseAction cl2));
+        Assert.True(cl2.LastHandleClosed);
+        Assert.True(cl2.ShouldDelete);
+        Assert.Equal("/Download/b.txt", cl2.PosixPath);
+    }
+
+    [Fact]
+    public void WinFspHandleTable_FlushesOnlyWhenWritten()
+    {
+        var table = new WinFspHandleTable();
+        IntPtr reader = table.Open("\\Download\\r.bin", "/Download/r.bin", false, 512, 2000);
+        Assert.False(table.TryConsumeFlush(reader, out _));
+        Assert.True(table.TryCleanup(reader, cleanupDeleteFlag: false, out WinFspCleanupAction cRead));
+        Assert.False(cRead.ShouldFlush);
+
+        Assert.True(table.TryRecordWrite(reader, 1024, 3000, out WinFspPathSnapshot updated));
+        Assert.Equal(1024, updated.SizeBytes);
+        Assert.True(table.TryCleanup(reader, cleanupDeleteFlag: false, out WinFspCleanupAction cWrite));
+        Assert.True(cWrite.ShouldFlush);
+        Assert.True(table.TryClose(reader, out WinFspCloseAction cl));
+        Assert.True(cl.LastHandleClosed);
+        Assert.False(cl.ShouldFlush);
+    }
+
+    [Fact]
+    public void WinFspHandleTable_KeepsFirstHandleResolvableWhileFcbHasOpenRefs()
+    {
+        var table = new WinFspHandleTable();
+        IntPtr h1 = table.Open("\\Download\\shared.txt", "/Download/shared.txt", false, 128, 1000);
+        IntPtr h2 = table.Open("\\Download\\shared.txt", "/Download/shared.txt", false, 128, 1000);
+
+        Assert.True(table.TryClose(h1, out WinFspCloseAction cl1));
+        Assert.False(cl1.LastHandleClosed);
+        // WinFsp may reuse the first UserContext handle while FCB RefCount > 0.
+        Assert.True(table.TryGetSnapshot(h1, out WinFspPathSnapshot reusedSnap));
+        Assert.Equal("/Download/shared.txt", reusedSnap.PosixPath);
+
+        Assert.True(table.TryClose(h2, out WinFspCloseAction cl2));
+        Assert.True(cl2.LastHandleClosed);
+        Assert.False(table.TryGetSnapshot(h1, out _));
+        Assert.False(table.TryGetSnapshot(h2, out _));
+    }
+
+    [Fact]
+    public void WinFspHandleTable_ReadOnlyHandleFlushDoesNotClearWriterDirtyFlag()
+    {
+        var table = new WinFspHandleTable();
+        IntPtr writer = table.Open("\\Download\\w.bin", "/Download/w.bin", false, 64, 1000);
+        IntPtr reader = table.Open("\\Download\\w.bin", "/Download/w.bin", false, 64, 1000);
+
+        Assert.True(table.TryRecordWrite(writer, 256, 2000, out _));
+        Assert.False(table.TryConsumeFlush(reader, out _));
+
+        // Writer's dirty state must remain intact until writer flushes or cleans up.
+        Assert.True(table.TryConsumeFlush(writer, out WinFspPathSnapshot flushed));
+        Assert.Equal(256, flushed.SizeBytes);
+        Assert.False(table.TryConsumeFlush(writer, out _));
+    }
 }

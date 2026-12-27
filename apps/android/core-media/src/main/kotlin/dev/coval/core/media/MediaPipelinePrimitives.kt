@@ -111,6 +111,9 @@ class MediaFrameReassembler {
     fun ingest(packet: ByteArray, nowMonoMs: Long, srttMs: Double): ReassembleResult {
         if (packet.size < MediaFragmentHeader.SIZE_BYTES) return ReassembleResult(null, false)
         val hdr = MediaFragmentHeader.parse(packet)
+        if (hdr.fragTotal <= 0 || hdr.fragIdx < 0 || hdr.fragIdx >= hdr.fragTotal) {
+            return ReassembleResult(null, false)
+        }
         val payload = packet.copyOfRange(MediaFragmentHeader.SIZE_BYTES, packet.size)
 
         if (!hasEpoch) {
