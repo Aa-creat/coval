@@ -58,7 +58,7 @@ class AppComplianceGuardsTest {
     fun androidTrustStoreFailsClosedWithoutContext() {
         val sampleId = "a".repeat(64)
         assertFalse(AndroidTrustStore.isTrusted(sampleId))
-        assertFalse(AndroidTrustStore.isRevoked(sampleId))
+        org.junit.Assert.assertTrue(AndroidTrustStore.isRevoked(sampleId))
     }
 
     @Test

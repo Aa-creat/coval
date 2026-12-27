@@ -119,6 +119,11 @@ object WanAutoDialCoordinator {
                 clientPfxFile = pfx,
                 onPlaintextMessage = { json ->
                     runCatching {
+                        if (!dev.coval.app.security.AndroidTrustStore.isTrusted(appCtx, peerId)) {
+                            activeClients.remove(peerId, client)
+                            client.close()
+                            return@runCatching
+                        }
                         val env = JSONObject(json)
                         val type = env.optString("type")
                         confirmedPeers.add(peerId)

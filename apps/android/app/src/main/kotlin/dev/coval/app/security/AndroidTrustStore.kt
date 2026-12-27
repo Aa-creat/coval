@@ -108,7 +108,7 @@ object AndroidTrustStore {
         loadRevoked(context).contains(deviceId)
 
     fun isRevoked(deviceId: String): Boolean =
-        appContext?.let { isRevoked(it, deviceId) } == true
+        appContext?.let { isRevoked(it, deviceId) } ?: true
 
     fun saveOrUpdate(context: Context, peer: TrustedPeer) {
         check(!isRevoked(context, peer.deviceId)) { "Peer ${peer.deviceId} is revoked." }
