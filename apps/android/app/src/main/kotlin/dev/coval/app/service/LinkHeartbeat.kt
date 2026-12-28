@@ -1,6 +1,7 @@
 package dev.coval.app.service
 
 import android.os.SystemClock
+import dev.coval.core.session.PowerAdaptivePolicy
 import dev.coval.core.transport.LanTlsClient
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
@@ -13,8 +14,8 @@ import java.util.concurrent.atomic.AtomicLong
  * blocks the cross-network relay. A 20s ping paired with a 50s read timeout bounds that to ~50s.
  */
 object LinkHeartbeat {
-    const val PING_INTERVAL_MS = 20_000L
-    const val MOBILE_READ_TIMEOUT_MS = 50_000
+    const val PING_INTERVAL_MS = PowerAdaptivePolicy.MOBILE_HB_INTERACTIVE_MS
+    const val MOBILE_READ_TIMEOUT_MS = PowerAdaptivePolicy.MOBILE_READ_TIMEOUT_MS
 
     private val seq = AtomicLong(0L)
 
@@ -24,7 +25,7 @@ object LinkHeartbeat {
         Thread({
             while (!stop.get()) {
                 try {
-                    Thread.sleep(PING_INTERVAL_MS)
+                    Thread.sleep(PowerAdaptivePolicy.mobileHeartbeatIntervalMs(LinkForegroundService.isScreenInteractive))
                 } catch (_: InterruptedException) {
                     break
                 }

@@ -83,15 +83,20 @@ object AndroidTrustStore {
 
     @Volatile
     private var appContext: Context? = null
+    @Volatile
+    private var cachedPeers: List<TrustedPeer>? = null
 
     fun init(context: Context) {
         appContext = context.applicationContext
     }
 
     fun loadAll(context: Context): List<TrustedPeer> {
+        cachedPeers?.let { return it }
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return TrustStoreCodec.parsePeers(prefs.getString(KEY_PEERS, null))
+        return TrustStoreCodec.parsePeers(prefs.getString(KEY_PEERS, null)).also { cachedPeers = it }
     }
+
+    fun cachedSnapshot(): List<TrustedPeer> = cachedPeers ?: appContext?.let { loadAll(it) } ?: emptyList()
 
     fun loadRevoked(context: Context): Set<String> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -124,6 +129,7 @@ object AndroidTrustStore {
     fun revoke(context: Context, deviceId: String) {
         val updatedPeers = loadAll(context).filterNot { it.deviceId == deviceId }
         val updatedRevoked = loadRevoked(context) + deviceId
+        cachedPeers = updatedPeers
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_PEERS, TrustStoreCodec.serializePeers(updatedPeers))
@@ -137,6 +143,7 @@ object AndroidTrustStore {
     }
 
     private fun persistPeers(context: Context, peers: List<TrustedPeer>) {
+        cachedPeers = peers
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_PEERS, TrustStoreCodec.serializePeers(peers))

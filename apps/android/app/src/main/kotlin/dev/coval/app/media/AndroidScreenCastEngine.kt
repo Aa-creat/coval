@@ -174,7 +174,7 @@ class AndroidScreenCastEngine(
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
             setInteger(MediaFormat.KEY_FRAME_RATE, 60)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 4)
             setInteger(MediaFormat.KEY_PRIORITY, 0)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
@@ -197,7 +197,7 @@ class AndroidScreenCastEngine(
                 var emitEpoch = 0
                 val keepGoing = codecRwLock.read {
                     val enc = codec ?: return@read false
-                    val idx = runCatching { enc.dequeueOutputBuffer(info, 5_000L) }.getOrDefault(-1)
+                    val idx = runCatching { enc.dequeueOutputBuffer(info, 50_000L) }.getOrDefault(-1)
                     if (idx < 0) return@read true
                     try {
                         if (info.size > 0) {

@@ -186,10 +186,13 @@ class MainActivity : ComponentActivity() {
             DisposableEffect(Unit) {
                 val listener: (List<DiscoveredPeer>) -> Unit = { list ->
                     runOnUiThread {
-                        discoveredPeers = list
-                        connectedIds = LivePeerRegistry.connectedSnapshot()
-                        peerLinkKinds = LivePeerRegistry.linkKindSnapshot()
-                        pendingSas = LivePeerRegistry.pendingSas
+                        val nextConn = LivePeerRegistry.connectedSnapshot()
+                        val nextKinds = LivePeerRegistry.linkKindSnapshot()
+                        val nextSas = LivePeerRegistry.pendingSas
+                        if (discoveredPeers != list) discoveredPeers = list
+                        if (connectedIds != nextConn) connectedIds = nextConn
+                        if (peerLinkKinds != nextKinds) peerLinkKinds = nextKinds
+                        if (pendingSas != nextSas) pendingSas = nextSas
                     }
                 }
                 LivePeerRegistry.addListener(listener)
