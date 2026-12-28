@@ -112,25 +112,7 @@ object RemoteImeRouter {
         if (imageDedup.isDuplicateOrRecordBytes(bytes)) return
         val clipSeq = localClipSeq.incrementAndGet()
         AndroidSynergyHub.publishLocalImageClipboard(context, bytes) { hash, devName ->
-            JSONObject().apply {
-                put("text", "")
-                put("sha256", hash)
-                put("sourceDeviceName", devName)
-                put("sourcePeerId", dev.coval.app.security.AndroidIdentityStore.loadOrCreate().deviceId)
-                put("clipSeq", clipSeq)
-                put("isSensitive", false)
-                put("imageMime", mimeType)
-                if (bytes.size > 256 * 1024) {
-                    val ext = if (mimeType.contains("jpeg", true) || mimeType.contains("jpg", true)) "jpg" else "png"
-                    val blobDir = File(Environment.getExternalStorageDirectory(), ".coval_clip_blobs").apply { mkdirs() }
-                    val blobFile = File(blobDir, "${hash.take(16)}.$ext")
-                    runCatching { blobFile.writeBytes(bytes) }
-                    put("blobPath", "/.coval_clip_blobs/${blobFile.name}")
-                    put("blobSize", bytes.size.toLong())
-                } else {
-                    put("imageB64", Base64.encodeToString(bytes, Base64.NO_WRAP))
-                }
-            }
+            dev.coval.app.service.AndroidClipboardImageHelper.buildImageClipboardPayload(context, bytes, mimeType, hash, devName, clipSeq)
         }
     }
 

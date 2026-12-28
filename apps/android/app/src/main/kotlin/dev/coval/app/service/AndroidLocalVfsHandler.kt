@@ -14,6 +14,7 @@ internal object AndroidLocalVfsHandler {
     const val MAX_LIST_PAGE_SIZE = 4096
 
     fun resolveAndroidRootFile(safePath: String): File? {
+        AndroidClipboardImageHelper.resolveCachedBlobFile(AndroidSynergyHub.getAppContext(), safePath)?.let { return it }
         val extRoot = Environment.getExternalStorageDirectory()
         val target = if (safePath == "/") extRoot else File(extRoot, safePath.trimStart('/'))
         val canonRoot = runCatching { extRoot.canonicalPath }.getOrNull() ?: return null
