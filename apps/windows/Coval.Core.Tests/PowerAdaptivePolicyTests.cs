@@ -9,23 +9,32 @@ namespace Coval.Core.Tests;
 public sealed class PowerAdaptivePolicyTests
 {
     [Fact]
-    public void LanBroadcastDelayScalesByDiscoveryAndConnectionState()
+    public void LanBroadcastDelayScalesByDiscoveryConnectionAndStandby()
     {
         Assert.Equal(2_500, PowerAdaptivePolicy.LanBroadcastDelayMs(strangerDiscoveryActive: true, hasDisconnectedTrustedPeer: false));
         Assert.Equal(10_000, PowerAdaptivePolicy.LanBroadcastDelayMs(strangerDiscoveryActive: false, hasDisconnectedTrustedPeer: true));
         Assert.Equal(60_000, PowerAdaptivePolicy.LanBroadcastDelayMs(strangerDiscoveryActive: false, hasDisconnectedTrustedPeer: false));
+        Assert.Equal(0, PowerAdaptivePolicy.LanBroadcastDelayMs(strangerDiscoveryActive: false, hasDisconnectedTrustedPeer: true, isDeepStandby: true));
+        Assert.Equal(2_500, PowerAdaptivePolicy.LanBroadcastDelayMs(strangerDiscoveryActive: true, hasDisconnectedTrustedPeer: true, isDeepStandby: true));
     }
 
     [Fact]
-    public void WanGuardAndBleWatcherAdaptWhenAllPeersConnected()
+    public void DeepStandbyTriggersAtThirtyMinutesAndPausesWanAndBle()
     {
+        Assert.False(PowerAdaptivePolicy.IsDeepStandby(29L * 60_000L));
+        Assert.True(PowerAdaptivePolicy.IsDeepStandby(30L * 60_000L));
+
         Assert.Equal(20_000, PowerAdaptivePolicy.WanGuardIntervalMs(hasDisconnectedTrustedPeer: true));
         Assert.Equal(60_000, PowerAdaptivePolicy.WanGuardIntervalMs(hasDisconnectedTrustedPeer: false));
+        Assert.Equal(0, PowerAdaptivePolicy.WanGuardIntervalMs(hasDisconnectedTrustedPeer: true, isDeepStandby: true));
 
         Assert.False(PowerAdaptivePolicy.ShouldPauseBleWatcher(activeBleLinks: 0, trustedPeerCount: 0));
         Assert.False(PowerAdaptivePolicy.ShouldPauseBleWatcher(activeBleLinks: 0, trustedPeerCount: 1));
         Assert.True(PowerAdaptivePolicy.ShouldPauseBleWatcher(activeBleLinks: 1, trustedPeerCount: 1));
-        Assert.True(PowerAdaptivePolicy.ShouldPauseBleWatcher(activeBleLinks: 2, trustedPeerCount: 1));
+        Assert.True(PowerAdaptivePolicy.ShouldPauseBleWatcher(activeBleLinks: 0, trustedPeerCount: 1, isDeepStandby: true));
+        Assert.False(PowerAdaptivePolicy.ShouldKeepLocalStandbyListeners(isDeepStandby: true, localStandbyEnabled: false));
+        Assert.True(PowerAdaptivePolicy.ShouldKeepLocalStandbyListeners(isDeepStandby: true, localStandbyEnabled: true));
+        Assert.False(PowerAdaptivePolicy.ShouldPauseBleWatcher(activeBleLinks: 0, trustedPeerCount: 1, isDeepStandby: true, localStandbyEnabled: true));
     }
 
     [Fact]

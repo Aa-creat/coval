@@ -176,7 +176,8 @@ class LanBeaconScanner(
                         PowerAdaptivePolicy.shouldBroadcastLanBeacon(
                             LivePeerRegistry.strangerDiscoveryActive,
                             LivePeerRegistry.appForegroundActive,
-                            hasDisconnectedTrusted
+                            hasDisconnectedTrusted,
+                            dev.coval.app.service.LinkForegroundService.isDeepStandby
                         ) &&
                         now - lastBroadcastMono >= 2_500L
                     ) {

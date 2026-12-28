@@ -71,7 +71,8 @@ object WanAutoDialCoordinator {
                     val trusted = if (hasCfg) AndroidTrustStore.loadAll(appCtx) else emptyList()
                     var allOnLan = true
                     var anyWanOpen = false
-                    if (hasCfg) {
+                    val deepStandby = LinkForegroundService.isDeepStandby
+                    if (hasCfg && !deepStandby) {
                         for (p in trusted) {
                             val hasLan = UsbHandshakeRunner.hasActiveClient(p.deviceId) || AndroidPeerServer.hasActiveInbound(p.deviceId)
                             if (hasLan) {
@@ -95,7 +96,7 @@ object WanAutoDialCoordinator {
                         }
                     }
                     retryTicks = if (anyWanOpen || allOnLan || !hasCfg) 0 else retryTicks + 1
-                    waitMs = PowerAdaptivePolicy.wanGuardWaitMs(hasCfg, allOnLan, anyWanOpen, LinkForegroundService.isScreenInteractive, retryTicks)
+                    waitMs = PowerAdaptivePolicy.wanGuardWaitMs(hasCfg, allOnLan, anyWanOpen, LinkForegroundService.isScreenInteractive, retryTicks, deepStandby)
                 }
                 synchronized(guardLock) {
                     if (stateVersion == versionBeforeEval) {

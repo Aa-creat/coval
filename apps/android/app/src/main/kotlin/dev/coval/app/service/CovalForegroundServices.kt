@@ -44,13 +44,8 @@ object UsbWakeBus {
     var lastUsbLoopbackPort: Int = 0
         private set
 
-    fun register(listener: (Int, Long) -> Unit) {
-        listeners.add(listener)
-    }
-
-    fun unregister(listener: (Int, Long) -> Unit) {
-        listeners.remove(listener)
-    }
+    fun register(listener: (Int, Long) -> Unit) { listeners.add(listener) }
+    fun unregister(listener: (Int, Long) -> Unit) { listeners.remove(listener) }
 
     fun notifyUsbTunnelReady(port: Int, monoMs: Long) {
         lastUsbLoopbackPort = port
@@ -70,6 +65,10 @@ class LinkForegroundService : Service() {
         const val EXTRA_USB_PORT = "usb_port"
         @Volatile var isScreenInteractive: Boolean = true
             private set
+        @Volatile var isDeepStandby: Boolean = false
+            private set
+        @Volatile private var activeInstance: LinkForegroundService? = null
+        fun refreshStandbyListenersNow(context: Context) { activeInstance?.applyStandbyListenerSetting(dev.coval.app.ui.EdgeRelayConfigStore.load(context).localStandbyListenerEnabled) }
 
         fun startSafely(context: Context, usbPort: Int = 0): Boolean {
             val intent = Intent(context, LinkForegroundService::class.java).apply {
@@ -101,8 +100,11 @@ class LinkForegroundService : Service() {
     private val disconnectedSinceMono = HashMap<String, Long>()
     private val dialFailStreak = HashMap<String, Int>()
     private var lastNotificationText: String = ""
+    @Volatile private var allDisconnectedSinceMono: Long = 0L
 
     private val peerListener: (List<DiscoveredPeer>) -> Unit = { peers ->
+        val trustedIds = AndroidTrustStore.cachedSnapshot().map { it.deviceId }.toSet()
+        if (LivePeerRegistry.connectedSnapshot().isNotEmpty() || peers.any { it.deviceId in trustedIds }) exitDeepStandby()
         updateNotificationForConnectionState()
         attemptBackgroundReconnect(peers, force = false)
     }
@@ -134,9 +136,7 @@ class LinkForegroundService : Service() {
     }
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            triggerReconnectNudge("network_available")
-        }
+        override fun onAvailable(network: Network) { triggerReconnectNudge("network_available") }
 
         override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
             val hasPrivateIpv4 = linkProperties.linkAddresses.any {
@@ -156,6 +156,7 @@ class LinkForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         dev.coval.app.security.AndroidDeviceInfo.init(applicationContext)
         dev.coval.app.security.AndroidTrustStore.init(applicationContext)
         AndroidSynergyHub.init(applicationContext)
@@ -192,7 +193,7 @@ class LinkForegroundService : Service() {
                     peerDeviceId = peerId,
                     details = mapOf("delayMs" to delayMs.toString(), "reason" to reason)
                 )
-                scheduleDozeSafeReconnectAlarm(delayMs)
+                if (!isDeepStandby) scheduleDozeSafeReconnectAlarm(delayMs)
                 updateNotificationForConnectionState()
             },
             withShortWakeLock = { tag, timeoutMs, block ->
@@ -245,6 +246,7 @@ class LinkForegroundService : Service() {
                 }
             }
             ACTION_START_LINK -> {
+                exitDeepStandby()
                 bleDoorbell?.startIfPermitted()
                 synchronized(reconnectSm) { reconnectSm.interruptBackoff(now) }
                 attemptBackgroundReconnect(LivePeerRegistry.snapshot(), force = true)
@@ -285,6 +287,7 @@ class LinkForegroundService : Service() {
         WifiLinkFlusher.unregister(this)
         releaseWifiLock()
         runCatching { if (shortWakeLock?.isHeld == true) shortWakeLock?.release() }
+        activeInstance = null
         shortWakeLock = null
         blackBox.log(SystemClock.elapsedRealtime(), "info", "system", "link_fgs_stopped")
         super.onDestroy()
@@ -302,31 +305,32 @@ class LinkForegroundService : Service() {
         }
     }
 
-    private fun releaseWifiLock() {
-        runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
-    }
+    private fun releaseWifiLock() { runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() } }
 
     private fun withShortWakeLock(tag: String, timeoutMs: Long, block: () -> Unit) {
         if (powerManager?.isInteractive == true) { block(); return }
         val wl = shortWakeLock
-        synchronized(shortWakeLockLock) {
-            shortWakeLockRefCount.incrementAndGet()
-            runCatching { wl?.acquire(timeoutMs) }
+        synchronized(shortWakeLockLock) { shortWakeLockRefCount.incrementAndGet(); runCatching { wl?.acquire(timeoutMs) } }
+        try { block() } finally { synchronized(shortWakeLockLock) { if (shortWakeLockRefCount.decrementAndGet() <= 0) { shortWakeLockRefCount.set(0); runCatching { if (wl?.isHeld == true) wl.release() } } } }
+    }
+
+    private fun exitDeepStandby() {
+        allDisconnectedSinceMono = 0L
+        if (isDeepStandby) { isDeepStandby = false; lanBeaconScanner.start(); bleDoorbell?.startIfPermitted(); dev.coval.app.network.WanAutoDialCoordinator.notifyStateChanged() }
+    }
+
+    private fun applyStandbyListenerSetting(localEnabled: Boolean) {
+        if (localEnabled) {
+            if (isDeepStandby) { isDeepStandby = false; lanBeaconScanner.start(); bleDoorbell?.startIfPermitted() }
+        } else if (allDisconnectedSinceMono > 0L && PowerAdaptivePolicy.isDeepStandby(SystemClock.elapsedRealtime() - allDisconnectedSinceMono)) {
+            isDeepStandby = true; cancelReconnectAlarm(); bleDoorbell?.stop(); lanBeaconScanner.stop()
         }
-        try {
-            block()
-        } finally {
-            synchronized(shortWakeLockLock) {
-                if (shortWakeLockRefCount.decrementAndGet() <= 0) {
-                    shortWakeLockRefCount.set(0)
-                    runCatching { if (wl?.isHeld == true) wl.release() }
-                }
-            }
-        }
+        dev.coval.app.network.WanAutoDialCoordinator.notifyStateChanged()
     }
 
     private fun triggerReconnectNudge(reason: String) {
         val now = SystemClock.elapsedRealtime()
+        exitDeepStandby()
         synchronized(reconnectSm) { reconnectSm.interruptBackoff(now) }
         blackBox.log(now, "info", "transport", "network_burst_triggered", details = mapOf("reason" to reason))
         withShortWakeLock("coval:nudge_reconnect", 10_000L) {
@@ -338,6 +342,19 @@ class LinkForegroundService : Service() {
         val now = SystemClock.elapsedRealtime()
         val connected = LivePeerRegistry.connectedSnapshot()
         val trusted = AndroidTrustStore.loadAll(this)
+        if (connected.isNotEmpty() || trusted.isEmpty()) {
+            exitDeepStandby()
+        } else {
+            if (allDisconnectedSinceMono == 0L) allDisconnectedSinceMono = now
+            if (!force && PowerAdaptivePolicy.isDeepStandby(now - allDisconnectedSinceMono)) {
+                val keepLocal = PowerAdaptivePolicy.shouldKeepLocalStandbyListeners(true, dev.coval.app.ui.EdgeRelayConfigStore.load(this).localStandbyListenerEnabled)
+                if (!keepLocal) {
+                    if (!isDeepStandby) { isDeepStandby = true; cancelReconnectAlarm(); bleDoorbell?.stop(); lanBeaconScanner.stop(); dev.coval.app.network.WanAutoDialCoordinator.notifyStateChanged() }
+                    return
+                }
+                if (isDeepStandby) { isDeepStandby = false; lanBeaconScanner.start(); bleDoorbell?.startIfPermitted(); dev.coval.app.network.WanAutoDialCoordinator.notifyStateChanged() }
+            }
+        }
         val discoveredById = peers.associateBy { it.deviceId }
         var hasPendingReconnect = false
         val localId = runCatching { AndroidIdentityStore.loadOrCreate().deviceId }.getOrDefault("")
@@ -359,8 +376,6 @@ class LinkForegroundService : Service() {
             hasPendingReconnect = true
             val downSince = synchronized(disconnectedSinceMono) { disconnectedSinceMono.getOrPut(tp.deviceId) { now } }
             val mobilePeer = tp.platform == "android" || tp.platform == "tablet"
-            // Android<->Android: only the higher deviceId dials immediately (its outbound is the one kept by the
-            // tie-break in AndroidPeerServer); the lower id waits so simultaneous-open races cannot kill both links.
             if (mobilePeer && localId.isNotEmpty() && localId < tp.deviceId && now - downSince < 6_000L) continue
             val prev = synchronized(lastBgDialMono) { lastBgDialMono[tp.deviceId] ?: 0L }
             val fails = synchronized(dialFailStreak) { dialFailStreak[tp.deviceId] ?: 0 }
@@ -390,9 +405,7 @@ class LinkForegroundService : Service() {
         }
     }
 
-    private fun cancelReconnectAlarm() {
-        runCatching { alarmManager?.cancel(reconnectAlarmPendingIntent()) }
-    }
+    private fun cancelReconnectAlarm() { runCatching { alarmManager?.cancel(reconnectAlarmPendingIntent()) } }
 
     private fun reconnectAlarmPendingIntent(): PendingIntent {
         val intent = Intent(this, LinkForegroundService::class.java).apply { action = ACTION_ALARM_RECONNECT }
@@ -423,21 +436,6 @@ class LinkForegroundService : Service() {
         }
     }
 
-    private fun ensureChannel() {
-        val mgr = getSystemService(NotificationManager::class.java)
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "多设备协同连接",
-            NotificationManager.IMPORTANCE_LOW
-        )
-        mgr.createNotificationChannel(channel)
-    }
-
-    private fun buildNotification(title: String, content: String): Notification =
-        NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(title)
-            .setContentText(content)
-            .setSmallIcon(dev.coval.app.R.mipmap.ic_launcher)
-            .setOngoing(true)
-            .build()
+    private fun ensureChannel() { getSystemService(NotificationManager::class.java)?.createNotificationChannel(NotificationChannel(CHANNEL_ID, "多设备协同连接", NotificationManager.IMPORTANCE_LOW)) }
+    private fun buildNotification(title: String, content: String): Notification = NotificationCompat.Builder(this, CHANNEL_ID).setContentTitle(title).setContentText(content).setSmallIcon(dev.coval.app.R.mipmap.ic_launcher).setOngoing(true).build()
 }

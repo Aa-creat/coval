@@ -40,7 +40,8 @@ internal static class LanPeerSasHelper
         Func<int> getBroadcastDelayMs,
         Action<PeerBeaconPayload, IPEndPoint> onBeacon,
         Action onError,
-        CancellationToken ct)
+        CancellationToken ct,
+        SemaphoreSlim? standbyWake = null)
     {
         try
         {
@@ -50,15 +51,19 @@ internal static class LanPeerSasHelper
             {
                 while (!ct.IsCancellationRequested)
                 {
-                    try
+                    int delayMs = getBroadcastDelayMs();
+                    if (delayMs > 0)
                     {
-                        IPAddress? subnetBroadcast = getSubnetBroadcast();
-                        if (subnetBroadcast is not null)
-                            await discovery.BroadcastToEndpointAsync(beacon, subnetBroadcast, LanBeaconDiscovery.DefaultBeaconPort, ct);
-                        await discovery.BroadcastAsync(beacon, LanBeaconDiscovery.DefaultBeaconPort, ct);
+                        try
+                        {
+                            IPAddress? subnetBroadcast = getSubnetBroadcast();
+                            if (subnetBroadcast is not null)
+                                await discovery.BroadcastToEndpointAsync(beacon, subnetBroadcast, LanBeaconDiscovery.DefaultBeaconPort, ct);
+                            await discovery.BroadcastAsync(beacon, LanBeaconDiscovery.DefaultBeaconPort, ct);
+                        }
+                        catch { }
                     }
-                    catch { }
-                    try { await Task.Delay(Math.Max(1000, getBroadcastDelayMs()), ct); } catch { break; }
+                    try { if (delayMs > 0) await Task.Delay(Math.Max(1000, delayMs), ct); else if (standbyWake is not null) await standbyWake.WaitAsync(ct); else await Task.Delay(30_000, ct); } catch { break; }
                 }
             });
             while (!ct.IsCancellationRequested)

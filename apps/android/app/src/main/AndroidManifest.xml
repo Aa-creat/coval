@@ -93,6 +93,15 @@
             </intent-filter>
         </provider>
 
+        <!-- Internal remote wake doorbell receiver (E2EE + anti-replay verified) -->
+        <receiver
+            android:name=".network.CovalWakeDoorbellReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="dev.coval.app.action.REMOTE_DOORBELL_WAKE" />
+            </intent-filter>
+        </receiver>
+
         <!-- Exported Gatekeeper Binder Service for Gboard Synergy Bridge (live single-signer SHA-256 cert pinning) -->
         <service
             android:name=".ime.CovalGboardBridgeService"
