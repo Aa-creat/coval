@@ -324,7 +324,7 @@ object CvdtDataServer {
     private class PooledReadRaf(file: File) {
         private val raf = RandomAccessFile(file, "r")
         private val channel = raf.channel
-        private val cachedLength = runCatching { channel.size() }.getOrDefault(0L)
+        @Volatile private var cachedLength: Long = channel.size()
         private val refCount = AtomicInteger(1) // Pool ownership counts as 1
         @Volatile var lastAccessMonoMs: Long = SystemClock.elapsedRealtime()
 
@@ -338,7 +338,12 @@ object CvdtDataServer {
 
         fun readAt(offset: Long, buf: ByteArray, count: Int): Pair<Int, Boolean> {
             lastAccessMonoMs = SystemClock.elapsedRealtime()
-            if (offset >= cachedLength) return 0 to true
+            var len = cachedLength
+            if (offset + count > len) {
+                len = channel.size()
+                cachedLength = len
+            }
+            if (offset >= len) return 0 to true
             val bb = ByteBuffer.wrap(buf, 0, count)
             var total = 0
             while (bb.hasRemaining()) {
@@ -346,7 +351,7 @@ object CvdtDataServer {
                 if (n <= 0) return total to true
                 total += n
             }
-            return total to (offset + total >= cachedLength)
+            return total to (offset + total >= len)
         }
 
         fun release() {

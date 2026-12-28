@@ -53,6 +53,7 @@ class LanTlsServer private constructor(
             if (preferred.isNotEmpty()) {
                 srv.enabledProtocols = preferred.toTypedArray()
             }
+            runCatching { srv.receiveBufferSize = 1024 * 1024 }
             srv.bind(InetSocketAddress(port))
             return LanTlsServer(srv, isRevoked)
         }

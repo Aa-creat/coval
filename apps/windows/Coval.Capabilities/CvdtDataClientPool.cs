@@ -16,7 +16,8 @@ namespace Coval.Capabilities;
 /// </summary>
 public sealed class CvdtDataClientPool : IDisposable
 {
-    private const int MaxCacheBlocks = 256; // 256 * 256 KiB = 64 MiB
+    private const long MaxCacheBytes = 64L * 1024 * 1024;
+    private static readonly int MaxCacheBlocks = (int)(MaxCacheBytes / DataTransportProfile.LanDefault.MaxChunkSize);
     private const long ConnIdleTimeoutMs = 60_000;
     private readonly DeviceIdentity _identity;
     private readonly TrustStore _trustStore;
@@ -78,14 +79,9 @@ public sealed class CvdtDataClientPool : IDisposable
             blockTasks[i] = ReadBlockSingleflightAsync(peerId, posixPath, startBlock + i, blockSize, knownSize, knownMtimeMs, priority, ct);
         }
 
-        if (isSequential && profile.PrefetchBlocks > 0)
+        if (isSequential && profile.PrefetchBlocks > 0 && knownSize > 0)
         {
-            for (int p = 1; p <= profile.PrefetchBlocks; p++)
-            {
-                long nextBlk = endBlock + p;
-                if (knownSize > 0 && nextBlk * blockSize >= knownSize) break;
-                _ = ReadBlockSingleflightAsync(peerId, posixPath, nextBlk, blockSize, knownSize, knownMtimeMs, priority: 100, CancellationToken.None);
-            }
+            SchedulePrefetch(peerId, posixPath, endBlock, blockSize, knownSize, knownMtimeMs, profile.PrefetchBlocks);
         }
 
         CvdtReadResult[] results = blockCount == 1
@@ -106,7 +102,25 @@ public sealed class CvdtDataClientPool : IDisposable
             if (blkRes.Eof || blkRes.Data.Length < blockSize) { eof = true; break; }
         }
 
+        if (isSequential && profile.PrefetchBlocks > 0 && knownSize <= 0 && !eof)
+        {
+            SchedulePrefetch(peerId, posixPath, endBlock, blockSize, knownSize, knownMtimeMs, profile.PrefetchBlocks);
+        }
+
         return new CvdtReadResult(true, CovalFsError.Ok, ms.ToArray(), eof);
+    }
+
+    private void SchedulePrefetch(string peerId, string posixPath, long endBlock, int blockSize, long knownSize, long knownMtimeMs, int count)
+    {
+        _ = Task.Run(() =>
+        {
+            for (int p = 1; p <= count; p++)
+            {
+                long nextBlk = endBlock + p;
+                if (knownSize > 0 && nextBlk * blockSize >= knownSize) break;
+                _ = ReadBlockSingleflightAsync(peerId, posixPath, nextBlk, blockSize, knownSize, knownMtimeMs, priority: 100, CancellationToken.None);
+            }
+        });
     }
 
     public async Task<CovalFsError> WriteAsync(string peerId, string posixPath, long offset, ReadOnlyMemory<byte> data, CvdtWriteFlags flags = CvdtWriteFlags.None, CancellationToken ct = default)
@@ -357,8 +371,22 @@ public sealed class CvdtDataClientPool : IDisposable
         private long _lastEndBlock = -100;
         public bool ObserveAndCheckSequential(long startBlock, long endBlock)
         {
-            long prevEnd = Interlocked.Exchange(ref _lastEndBlock, endBlock);
-            return startBlock >= prevEnd && startBlock <= prevEnd + 2;
+            while (true)
+            {
+                long prevEnd = Volatile.Read(ref _lastEndBlock);
+                bool isSeq = startBlock >= prevEnd && startBlock <= prevEnd + 2;
+                bool isLateOverlap = prevEnd >= 0 && startBlock < prevEnd && endBlock >= prevEnd - 2;
+                if (isSeq || isLateOverlap)
+                {
+                    long nextEnd = Math.Max(prevEnd, endBlock);
+                    if (nextEnd == prevEnd || Interlocked.CompareExchange(ref _lastEndBlock, nextEnd, prevEnd) == prevEnd)
+                        return true;
+                }
+                else if (Interlocked.CompareExchange(ref _lastEndBlock, endBlock, prevEnd) == prevEnd)
+                {
+                    return false;
+                }
+            }
         }
     }
 }
