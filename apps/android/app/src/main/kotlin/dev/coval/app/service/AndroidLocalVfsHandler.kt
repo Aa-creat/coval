@@ -176,6 +176,10 @@ internal object AndroidLocalVfsHandler {
         }
         return JSONObject().apply {
             put("ok", ok)
+            if (ok) {
+                val parentPosix = safePath.substringBeforeLast('/', "").ifEmpty { "/" }
+                put("changedParent", parentPosix)
+            }
             if (errMsg != null) put("error", errMsg) else put("error", JSONObject.NULL)
         }
     }

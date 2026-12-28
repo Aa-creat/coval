@@ -426,6 +426,15 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
         return mapped;
     }
 
+    public void NotifyRemoteChange(string posixPath)
+    {
+        string normPosix = VfsChangeTracker.NormalizePosix(posixPath);
+        string winPath = WinFspPathMapper.NormalizeWinPath(normPosix.Replace('/', '\\'));
+        string parentWin = WinFspPathMapper.GetParentWinPath(winPath);
+        InvalidateDirCache(parentWin); InvalidateDirCache(winPath);
+        _mapper.InvalidateDirectory(parentWin); _writeBuf.Discard(_peerId, normPosix);
+    }
+
     private void InvalidateDirCache(string winPath) => _dirCache.TryRemove(WinFspPathMapper.NormalizeWinPath(winPath), out _);
 
     public void Dispose()
@@ -433,8 +442,7 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
         _writeBuf.Dispose();
         if (_fsPtr != IntPtr.Zero) { try { WinFspNative.FspFileSystemStopDispatcher(_fsPtr); } catch { } try { WinFspNative.FspFileSystemDelete(_fsPtr); } catch { } _fsPtr = IntPtr.Zero; }
         if (_ifacePtr != IntPtr.Zero) { Marshal.FreeHGlobal(_ifacePtr); _ifacePtr = IntPtr.Zero; }
-        _handles.Clear();
-        _dirCache.Clear(); _mapper.Clear();
+        _handles.Clear(); _dirCache.Clear(); _mapper.Clear();
     }
 
     private sealed record CachedDir(List<(string WinName, VfsEntryDto Entry)> Entries, long FetchedAtMonoMs);
