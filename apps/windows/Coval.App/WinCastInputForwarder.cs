@@ -41,16 +41,16 @@ internal static partial class WinCastInputForwarder
         FrameworkElement hitLayer,
         Phase2SynergyHub hub,
         string peerId,
-        Func<(int Width, int Height)> getStreamSize)
+        Func<(int Width, int Height)> getStreamSize,
+        Action<int, int>? onVideoClicked = null)
     {
         nint hwnd = WindowNative.GetWindowHandle(window);
         bool leftDown = false;
         long lastMoveMs = 0;
 
-        bool TryNormalizeCursor(out float nx, out float ny)
+        bool TryNormalizeCursor(out float nx, out float ny, out int clientX, out int clientY)
         {
-            nx = 0f;
-            ny = 0f;
+            nx = 0f; ny = 0f; clientX = 0; clientY = 0;
             if (hwnd == 0 || !GetCursorPos(out NativePoint pt) || !ScreenToClient(hwnd, ref pt) || !GetClientRect(hwnd, out NativeRect rc))
                 return false;
             double viewW = rc.Right - rc.Left;
@@ -67,6 +67,7 @@ internal static partial class WinCastInputForwarder
             double px = pt.X - offX;
             double py = pt.Y - offY;
             if (px < 0 || py < 0 || px > drawW || py > drawH) return false;
+            clientX = pt.X; clientY = pt.Y;
             nx = (float)Math.Clamp(px / drawW, 0.0, 1.0);
             ny = (float)Math.Clamp(py / drawH, 0.0, 1.0);
             return true;
@@ -76,7 +77,7 @@ internal static partial class WinCastInputForwarder
         {
             try
             {
-                if (!TryNormalizeCursor(out float nx, out float ny)) return;
+                if (!TryNormalizeCursor(out float nx, out float ny, out int cx, out int cy)) return;
                 if ((GetAsyncKeyState(VkRbutton) & 0x8000) != 0)
                 {
                     _ = hub.SendInputEventAsync(peerId, new InputEventPayload("mouse_btn", Code: 2, Down: false, X: nx, Y: ny));
@@ -85,6 +86,7 @@ internal static partial class WinCastInputForwarder
                 }
                 if ((GetAsyncKeyState(VkLbutton) & 0x8000) == 0) return;
                 leftDown = true;
+                onVideoClicked?.Invoke(cx, cy);
                 try { hitLayer.CapturePointer(e.Pointer); } catch { }
                 _ = hub.SendInputEventAsync(peerId, new InputEventPayload("mouse_btn", Code: 1, Down: true, X: nx, Y: ny));
                 e.Handled = true;
@@ -103,7 +105,7 @@ internal static partial class WinCastInputForwarder
                 long now = Environment.TickCount64;
                 if (now - lastMoveMs < 16) return;
                 lastMoveMs = now;
-                if (!TryNormalizeCursor(out float nx, out float ny)) return;
+                if (!TryNormalizeCursor(out float nx, out float ny, out _, out _)) return;
                 _ = hub.SendInputEventAsync(peerId, new InputEventPayload("mouse_abs", X: nx, Y: ny));
             }
             catch { }
@@ -131,7 +133,7 @@ internal static partial class WinCastInputForwarder
             try
             {
                 try { hitLayer.ReleasePointerCapture(e.Pointer); } catch { }
-                if (TryNormalizeCursor(out float nx, out float ny))
+                if (TryNormalizeCursor(out float nx, out float ny, out _, out _))
                     _ = hub.SendInputEventAsync(peerId, new InputEventPayload("mouse_btn", Code: 1, Down: false, X: nx, Y: ny));
                 else
                     _ = hub.SendInputEventAsync(peerId, new InputEventPayload("mouse_btn", Code: 1, Down: false));
