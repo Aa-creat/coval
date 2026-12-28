@@ -6,7 +6,7 @@ namespace Coval.Core.Vfs;
 /// Tracks per-peer VFS path and parent-directory mutation epochs with burst coalescing
 /// so WinFsp directory/stat caches stay coherent with remote device changes.
 /// </summary>
-public sealed class VfsChangeTracker
+public sealed class VfsChangeTracker : IDisposable
 {
     public const int DefaultCoalesceWindowMs = 150;
     private readonly ConcurrentDictionary<string, long> _epochs = new(StringComparer.Ordinal);
@@ -15,6 +15,7 @@ public sealed class VfsChangeTracker
     private readonly int _coalesceWindowMs;
     private long _globalEpoch;
     private Timer? _flushTimer;
+    private bool _disposed;
 
     public event Action<string, IReadOnlyList<string>>? BatchInvalidated;
 
@@ -29,11 +30,12 @@ public sealed class VfsChangeTracker
         string parent = GetParentPosix(norm);
         long epoch = Interlocked.Increment(ref _globalEpoch);
 
-        _epochs[MakeKey(peerId, norm)] = epoch;
-        _epochs[MakeKey(peerId, parent)] = epoch;
+        _epochs.AddOrUpdate(MakeKey(peerId, norm), epoch, static (_, prev) => Math.Max(prev, epoch));
+        _epochs.AddOrUpdate(MakeKey(peerId, parent), epoch, static (_, prev) => Math.Max(prev, epoch));
 
         lock (_batchLock)
         {
+            if (_disposed) return epoch;
             if (!_pendingParents.TryGetValue(peerId, out var set))
             {
                 set = new HashSet<string>(StringComparer.Ordinal);
@@ -56,11 +58,24 @@ public sealed class VfsChangeTracker
 
     public void FlushNow() => FlushPending();
 
+    public void Dispose()
+    {
+        lock (_batchLock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _flushTimer?.Dispose();
+            _flushTimer = null;
+            _pendingParents.Clear();
+        }
+    }
+
     private void FlushPending()
     {
         List<(string PeerId, List<string> Parents)> batches = [];
         lock (_batchLock)
         {
+            if (_disposed) return;
             _flushTimer?.Dispose();
             _flushTimer = null;
             foreach (var kv in _pendingParents)
@@ -74,7 +89,14 @@ public sealed class VfsChangeTracker
         }
         foreach (var (peerId, parents) in batches)
         {
-            BatchInvalidated?.Invoke(peerId, parents);
+            try
+            {
+                BatchInvalidated?.Invoke(peerId, parents);
+            }
+            catch
+            {
+                // Isolate subscriber exceptions so timer threads never crash the host process.
+            }
         }
     }
 
