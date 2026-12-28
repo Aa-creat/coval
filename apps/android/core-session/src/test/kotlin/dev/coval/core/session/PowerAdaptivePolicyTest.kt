@@ -15,17 +15,22 @@ class PowerAdaptivePolicyTest {
     }
 
     @Test
-    fun lanBeaconSkipsBroadcastWhenAllTrustedConnected() {
+    fun lanBeaconSkipsBroadcastWhenAllConnectedOrDeepStandby() {
         assertFalse(PowerAdaptivePolicy.shouldBroadcastLanBeacon(false, true, false))
         assertTrue(PowerAdaptivePolicy.shouldBroadcastLanBeacon(false, true, true))
-        assertTrue(PowerAdaptivePolicy.shouldBroadcastLanBeacon(true, false, false))
+        assertFalse(PowerAdaptivePolicy.shouldBroadcastLanBeacon(false, true, true, deepStandby = true))
+        assertFalse(PowerAdaptivePolicy.shouldKeepLocalStandbyListeners(deepStandby = true, localStandbyEnabled = false))
+        assertTrue(PowerAdaptivePolicy.shouldKeepLocalStandbyListeners(deepStandby = true, localStandbyEnabled = true))
+        assertTrue(PowerAdaptivePolicy.shouldKeepLocalStandbyListeners(deepStandby = false, localStandbyEnabled = false))
+        assertTrue(PowerAdaptivePolicy.shouldBroadcastLanBeacon(true, false, false, deepStandby = true))
         assertFalse(PowerAdaptivePolicy.shouldBroadcastLanBeacon(false, false, true))
     }
 
     @Test
-    fun wanGuardParksWhenUnconfiguredOrAllOnLan() {
+    fun wanGuardParksWhenUnconfiguredAllOnLanOrDeepStandby() {
         assertEquals(0L, PowerAdaptivePolicy.wanGuardWaitMs(false, false, false, true, 0))
         assertEquals(0L, PowerAdaptivePolicy.wanGuardWaitMs(true, true, false, true, 0))
+        assertEquals(0L, PowerAdaptivePolicy.wanGuardWaitMs(true, false, false, false, 3, deepStandby = true))
         assertEquals(20_000L, PowerAdaptivePolicy.wanGuardWaitMs(true, false, true, true, 0))
         assertEquals(45_000L, PowerAdaptivePolicy.wanGuardWaitMs(true, false, true, false, 0))
         assertEquals(8_000L, PowerAdaptivePolicy.wanGuardWaitMs(true, false, false, false, 0))
@@ -34,10 +39,17 @@ class PowerAdaptivePolicyTest {
     }
 
     @Test
-    fun wifiLockBleAndHeartbeatAdaptToScreenAndMedia() {
-        assertFalse(PowerAdaptivePolicy.shouldHoldWifiLock(screenInteractive = false, mediaCastActive = false))
-        assertTrue(PowerAdaptivePolicy.shouldHoldWifiLock(screenInteractive = false, mediaCastActive = true))
-        assertTrue(PowerAdaptivePolicy.shouldHoldWifiLock(screenInteractive = true, mediaCastActive = false))
+    fun deepStandbyThresholdIsThirtyMinutes() {
+        assertFalse(PowerAdaptivePolicy.isDeepStandby(29L * 60_000L))
+        assertTrue(PowerAdaptivePolicy.isDeepStandby(30L * 60_000L))
+    }
+
+    @Test
+    fun wifiLockHoldsDuringScreenOnMediaOrFileTransfer() {
+        assertFalse(PowerAdaptivePolicy.shouldHoldWifiLock(screenInteractive = false, mediaCastActive = false, transferActive = false))
+        assertTrue(PowerAdaptivePolicy.shouldHoldWifiLock(screenInteractive = false, mediaCastActive = true, transferActive = false))
+        assertTrue(PowerAdaptivePolicy.shouldHoldWifiLock(screenInteractive = false, mediaCastActive = false, transferActive = true))
+        assertTrue(PowerAdaptivePolicy.shouldHoldWifiLock(screenInteractive = true, mediaCastActive = false, transferActive = false))
 
         assertTrue(PowerAdaptivePolicy.bleAdvertiseLowPower(screenInteractive = false))
         assertFalse(PowerAdaptivePolicy.bleAdvertiseLowPower(screenInteractive = true))

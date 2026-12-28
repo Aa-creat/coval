@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -45,18 +46,24 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-data class EdgeRelayConfig(val baseUrl: String, val issueToken: String)
+data class EdgeRelayConfig(
+    val baseUrl: String,
+    val issueToken: String,
+    val localStandbyListenerEnabled: Boolean = false
+)
 
 object EdgeRelayConfigStore {
     private const val PREF_NAME = "coval_edge_relay"
     private const val KEY_URL = "base_url"
     private const val KEY_TOKEN = "issue_token"
+    private const val KEY_LOCAL_STANDBY = "local_standby_enabled"
 
     fun load(context: Context): EdgeRelayConfig {
         val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         return EdgeRelayConfig(
             baseUrl = prefs.getString(KEY_URL, "").orEmpty(),
-            issueToken = prefs.getString(KEY_TOKEN, "").orEmpty()
+            issueToken = prefs.getString(KEY_TOKEN, "").orEmpty(),
+            localStandbyListenerEnabled = prefs.getBoolean(KEY_LOCAL_STANDBY, false)
         )
     }
 
@@ -72,6 +79,7 @@ object EdgeRelayConfigStore {
                 putString(KEY_URL, url)
                 putString(KEY_TOKEN, token)
             }
+            putBoolean(KEY_LOCAL_STANDBY, config.localStandbyListenerEnabled)
         }.apply()
     }
 }
@@ -84,6 +92,7 @@ fun EdgeRelaySettingsCard() {
     val initial = remember { EdgeRelayConfigStore.load(context) }
     var baseUrl by remember { mutableStateOf(initial.baseUrl) }
     var issueToken by remember { mutableStateOf(initial.issueToken) }
+    var localStandbyEnabled by remember { mutableStateOf(initial.localStandbyListenerEnabled) }
     var showOverlay by remember { mutableStateOf(false) }
     var statusText by remember {
         mutableStateOf(
@@ -153,15 +162,25 @@ fun EdgeRelaySettingsCard() {
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("离线局域网被动监听", style = MaterialTheme.typography.bodyMedium)
+                            Text("默认关闭（优先门铃唤醒更省电）；无外网环境下可开启", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = localStandbyEnabled, onCheckedChange = {
+                            localStandbyEnabled = it
+                            EdgeRelayConfigStore.save(context, EdgeRelayConfig(baseUrl, issueToken, it))
+                        })
+                    }
                     Text(text = statusText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = {
-                            EdgeRelayConfigStore.save(context, EdgeRelayConfig(baseUrl, issueToken))
+                            EdgeRelayConfigStore.save(context, EdgeRelayConfig(baseUrl, issueToken, localStandbyEnabled))
                             statusText = if (baseUrl.isBlank()) "已恢复纯局域网模式" else "配置已保存"
                         }) { Text("保存配置") }
                         OutlinedButton(onClick = {
                             baseUrl = ""; issueToken = ""
-                            EdgeRelayConfigStore.save(context, EdgeRelayConfig("", ""))
+                            EdgeRelayConfigStore.save(context, EdgeRelayConfig("", "", localStandbyEnabled))
                             statusText = "未配置（纯局域网与近场蓝牙模式）"
                         }) { Text("清空") }
                         OutlinedButton(onClick = {
