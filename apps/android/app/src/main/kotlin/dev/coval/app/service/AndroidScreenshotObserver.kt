@@ -95,18 +95,7 @@ internal object AndroidScreenshotObserver {
                 val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return
                 if (bytes.isNotEmpty() && !dev.coval.app.ime.RemoteImeRouter.imageDedup.isDuplicateOrRecordBytes(bytes)) {
                     AndroidSynergyHub.publishLocalImageClipboard(context, bytes) { hash, devName ->
-                        JSONObject().apply {
-                            put("text", ""); put("sha256", hash); put("sourceDeviceName", devName); put("isSensitive", false); put("imageMime", mime)
-                            if (bytes.size > 256 * 1024) {
-                                val ext = if (mime.contains("jpeg", true) || mime.contains("jpg", true)) "jpg" else "png"
-                                val blobDir = File(Environment.getExternalStorageDirectory(), ".coval_clip_blobs").apply { mkdirs() }
-                                val blobFile = File(blobDir, "${hash.take(16)}.$ext")
-                                runCatching { blobFile.writeBytes(bytes) }
-                                put("blobPath", "/.coval_clip_blobs/${blobFile.name}"); put("blobSize", bytes.size.toLong())
-                            } else {
-                                put("imageB64", Base64.encodeToString(bytes, Base64.NO_WRAP))
-                            }
-                        }
+                        AndroidClipboardImageHelper.buildImageClipboardPayload(context, bytes, mime, hash, devName)
                     }
                 }
             }

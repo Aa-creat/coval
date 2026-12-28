@@ -388,6 +388,5 @@ private fun copyClipboardItem(context: Context, item: DeviceClipboardState, onFe
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
     if (item.fullText.isNotBlank()) {
         cm.setPrimaryClip(ClipData.newPlainText("Coval", item.fullText))
-        onFeedback("已复制到本机剪贴板")
     }
 }

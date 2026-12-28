@@ -137,9 +137,7 @@ private fun handleClipboardCardClick(context: Context, rec: DeviceClipboardState
     if (rec.imageBytes == null) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         cm?.setPrimaryClip(ClipData.newPlainText("Coval", rec.fullText))
-        onFeedback("已复制「${rec.deviceName}」的剪贴板内容")
     } else {
-        onFeedback("已选中「${rec.deviceName}」的图片剪贴板")
     }
 }
 
