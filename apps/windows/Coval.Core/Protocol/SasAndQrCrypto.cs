@@ -10,6 +10,7 @@ public static class SasAndQrCrypto
     private static ReadOnlySpan<byte> SasDeriveDomain => "coval-sas-v1"u8;
     private static ReadOnlySpan<byte> QrScannerDomain => "coval-qr-scanner-v1"u8;
     private static ReadOnlySpan<byte> QrHostDomain => "coval-qr-host-v1"u8;
+    private static ReadOnlySpan<byte> GboardBridgeSasDomain => "coval-bridge-sas-v1"u8;
 
     public static byte[] ComputeSasCommit(
         ReadOnlySpan<byte> fpInitiator,
@@ -65,6 +66,26 @@ public static class SasAndQrCrypto
         uint u31 = BinaryPrimitives.ReadUInt32BigEndian(digest[..4]) & 0x7FFFFFFFu;
         uint code = u31 % 1_000_000u;
         return code.ToString("D6");
+    }
+
+    public static string ComputeGboardBridgeSas4Digits(
+        ReadOnlySpan<byte> clientNonce,
+        ReadOnlySpan<byte> hostNonce,
+        string covalCertSha256)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(covalCertSha256);
+        byte[] certBytes = Encoding.UTF8.GetBytes(covalCertSha256.ToLowerInvariant());
+        byte[] buf = new byte[GboardBridgeSasDomain.Length + clientNonce.Length + hostNonce.Length + certBytes.Length];
+        int pos = 0;
+        GboardBridgeSasDomain.CopyTo(buf.AsSpan(pos)); pos += GboardBridgeSasDomain.Length;
+        clientNonce.CopyTo(buf.AsSpan(pos)); pos += clientNonce.Length;
+        hostNonce.CopyTo(buf.AsSpan(pos)); pos += hostNonce.Length;
+        certBytes.CopyTo(buf.AsSpan(pos));
+
+        Span<byte> digest = stackalloc byte[32];
+        SHA256.HashData(buf, digest);
+        uint u31 = BinaryPrimitives.ReadUInt32BigEndian(digest[..4]) & 0x7FFFFFFFu;
+        return (u31 % 10_000u).ToString("D4");
     }
 
     public static byte[] ComputeQrScannerHmac(

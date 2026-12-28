@@ -56,6 +56,14 @@ public sealed class GoldenVectorsContractTests
         Assert.Equal(qr.GetProperty("expectedHostTagHex").GetString(), hostTag);
         Assert.NotEqual(scannerTag, hostTag);
 
+        // 2b. Gboard Bridge 4-digit SAS
+        JsonElement gb = root.GetProperty("gboardBridgeSas");
+        string actualGbSas = SasAndQrCrypto.ComputeGboardBridgeSas4Digits(
+            Convert.FromHexString(gb.GetProperty("clientNonceHex").GetString()!),
+            Convert.FromHexString(gb.GetProperty("hostNonceHex").GetString()!),
+            gb.GetProperty("covalCertSha256").GetString()!);
+        Assert.Equal(gb.GetProperty("expectedSas4Digits").GetString(), actualGbSas);
+
         // 3. Single SyncRoot FileIdentity
         JsonElement fi = root.GetProperty("fileIdentity");
         string devId = fi.GetProperty("deviceId").GetString()!;
@@ -124,6 +132,36 @@ public sealed class GoldenVectorsContractTests
             };
             Assert.Equal(expected, actual);
         }
+    }
+
+    [Fact]
+    public void ImeAndClipboardAckPayloadsRoundTripZeroReflection()
+    {
+        var commit = new ImeCommitPayload("s1", 42, "你好世界");
+        string commitJson = JsonSerializer.Serialize(commit, Phase3JsonContext.Default.ImeCommitPayload);
+        Assert.Equal(commit, JsonSerializer.Deserialize(commitJson, Phase3JsonContext.Default.ImeCommitPayload));
+
+        var key = new ImeKeyPayload("s1", 43, "enter", ["shift"]);
+        string keyJson = JsonSerializer.Serialize(key, Phase3JsonContext.Default.ImeKeyPayload);
+        ImeKeyPayload? keyBack = JsonSerializer.Deserialize(keyJson, Phase3JsonContext.Default.ImeKeyPayload);
+        Assert.Equal("enter", keyBack?.Key);
+        Assert.Equal(["shift"], keyBack?.Mods);
+
+        var action = new ImeActionPayload("s1", 44, "paste", 18);
+        string actionJson = JsonSerializer.Serialize(action, Phase3JsonContext.Default.ImeActionPayload);
+        Assert.Equal(action, JsonSerializer.Deserialize(actionJson, Phase3JsonContext.Default.ImeActionPayload));
+
+        var state = new ImeStatePayload(true, false, true, true, 1, 6);
+        string stateJson = JsonSerializer.Serialize(state, Phase3JsonContext.Default.ImeStatePayload);
+        Assert.Equal(state, JsonSerializer.Deserialize(stateJson, Phase3JsonContext.Default.ImeStatePayload));
+
+        var reset = new ImeResetPayload("s1", "focus_lost");
+        string resetJson = JsonSerializer.Serialize(reset, Phase3JsonContext.Default.ImeResetPayload);
+        Assert.Equal(reset, JsonSerializer.Deserialize(resetJson, Phase3JsonContext.Default.ImeResetPayload));
+
+        var ack = new ClipboardAckPayload("win-01", 18, true);
+        string ackJson = JsonSerializer.Serialize(ack, Phase3JsonContext.Default.ClipboardAckPayload);
+        Assert.Equal(ack, JsonSerializer.Deserialize(ackJson, Phase3JsonContext.Default.ClipboardAckPayload));
     }
 
     [Fact]

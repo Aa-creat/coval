@@ -13,7 +13,9 @@ public sealed record ClipboardPushPayload(
     [property: JsonPropertyName("mimeType")] string? MimeType = null,
     [property: JsonPropertyName("historySync")] bool HistorySync = false,
     [property: JsonPropertyName("blobPath")] string? BlobPath = null,
-    [property: JsonPropertyName("blobSize")] long BlobSize = 0);
+    [property: JsonPropertyName("blobSize")] long BlobSize = 0,
+    [property: JsonPropertyName("sourcePeerId")] string? SourcePeerId = null,
+    [property: JsonPropertyName("clipSeq")] long ClipSeq = 0);
 
 public sealed record NotificationEventPayload(
     [property: JsonPropertyName("key")] string Key,

@@ -11,6 +11,7 @@ object SasAndQrCrypto {
     private val SAS_DERIVE_DOMAIN = "coval-sas-v1".toByteArray(Charsets.UTF_8)
     private val QR_SCANNER_DOMAIN = "coval-qr-scanner-v1".toByteArray(Charsets.UTF_8)
     private val QR_HOST_DOMAIN = "coval-qr-host-v1".toByteArray(Charsets.UTF_8)
+    private val GBOARD_BRIDGE_SAS_DOMAIN = "coval-bridge-sas-v1".toByteArray(Charsets.UTF_8)
 
     fun computeSasCommit(
         fpInitiator: ByteArray,
@@ -74,6 +75,24 @@ object SasAndQrCrypto {
         fpHost: ByteArray,
         sessionNonce: ByteArray
     ): ByteArray = computeDirectionalHmac(QR_HOST_DOMAIN, kQr, fpScanner, fpHost, sessionNonce)
+
+    fun computeGboardBridgeSas4Digits(
+        clientNonce: ByteArray,
+        hostNonce: ByteArray,
+        covalCertSha256: String
+    ): String {
+        require(clientNonce.size == 16 && hostNonce.size == 16) { "Bridge nonces must be 16 bytes" }
+        val normalizedCert = covalCertSha256.trim().lowercase()
+        require(normalizedCert.length == 64) { "covalCertSha256 must be 64 hex chars" }
+        val md = MessageDigest.getInstance("SHA-256")
+        md.update(GBOARD_BRIDGE_SAS_DOMAIN)
+        md.update(clientNonce)
+        md.update(hostNonce)
+        md.update(normalizedCert.toByteArray(Charsets.UTF_8))
+        val digest = md.digest()
+        val u31 = ByteBuffer.wrap(digest, 0, 4).order(ByteOrder.BIG_ENDIAN).int and 0x7FFFFFFF
+        return "%04d".format(u31 % 10_000)
+    }
 
     private fun computeDirectionalHmac(
         domain: ByteArray,
