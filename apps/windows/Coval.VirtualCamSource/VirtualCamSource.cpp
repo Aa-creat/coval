@@ -1,160 +1,384 @@
-#include <windows.h>
-#include <sddl.h>
-#include <cfgmgr32.h>
-#include <mfidl.h>
-#include <atomic>
-#include <cstdint>
+#include "VirtualCamMediaSource.h"
+#include <mferror.h>
 #include <cstring>
-#include <string>
-#include <vector>
 
-// Coval.VirtualCamSource.dll: Pure C++ /MT zero-CLR COM DLL deployed in %ProgramFiles%\Coval\.
-// Loaded in Session 0 FrameServer (LOCAL SERVICE):
-// 1. Reads SessionNonce + UserSID written via IMFVirtualCamera::AddProperty(DEVPROPKEY) using CM_Get_Device_Interface_PropertyW.
-// 2. Creates Global\CovalVCam_<SessionNonce> with explicit SDDL D:P(A;;GA;;;LS)(A;;GRGW;;;<UserSID>) and rejects ERROR_ALREADY_EXISTS.
-// 3. Signals \\.\pipe\CovalVCam_<SessionNonce> using SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS to block token impersonation.
+// Coval.VirtualCamSource.dll: Pure C++20 /MT zero-CLR Media Foundation COM DLL.
+// Security-hardened Session 0 ring/pipe & COM registry helpers live in VirtualCamRingHelpers.cpp.
 
-static std::atomic<long> g_vcamRefCount{0};
+std::atomic<long> g_vcamRefCount{0};
+static HMODULE g_hModule = nullptr;
 
-constexpr uint32_t kCovalVCamMagic = 0x4356434Du; // "CVCM"
-constexpr uint32_t kCovalVCamVersion = 1u;
-constexpr uint32_t kCovalVCamSlotCount = 3u;
-constexpr uint32_t kCovalVCamFlagActive = 0x01u;
-
-#pragma pack(push, 1)
-struct CovalVCamRingHeader {
-    uint32_t magic;
-    uint32_t version;
-    uint32_t width;
-    uint32_t height;
-    uint32_t slotCount;
-    uint32_t slotStrideBytes;
-    int64_t writeSequence;
-    int64_t captureMonoUs;
-    uint32_t activeSlotIndex;
-    uint32_t flags;
-    uint8_t reserved[16];
-};
-#pragma pack(pop)
-static_assert(sizeof(CovalVCamRingHeader) == 64, "CovalVCamRingHeader must be 64 bytes");
-
-// {7D814F10-5B6A-4E81-9F1E-32A90C7A2002}
-static const CLSID CLSID_CovalVirtualCameraMediaSource =
-    {0x7d814f10, 0x5b6a, 0x4e81, {0x9f, 0x1e, 0x32, 0xa9, 0x0c, 0x7a, 0x20, 0x02}};
-
-// Custom DEVPROPKEYs written via IMFVirtualCamera::AddProperty before Start()
-static const DEVPROPKEY DEVPKEY_Coval_SessionNonce = {
-    {0x7d814f10, 0x5b6a, 0x4e81, {0x9f, 0x1e, 0x32, 0xa9, 0x0c, 0x7a, 0x20, 0x10}}, 2};
-static const DEVPROPKEY DEVPKEY_Coval_UserSid = {
-    {0x7d814f10, 0x5b6a, 0x4e81, {0x9f, 0x1e, 0x32, 0xa9, 0x0c, 0x7a, 0x20, 0x10}}, 3};
-
-static bool ReadDeviceInterfaceStringProperty(
-    const wchar_t* symbolicLink,
-    const DEVPROPKEY& key,
-    std::wstring& outValue) {
-    if (!symbolicLink || !*symbolicLink) return false;
-    DEVPROPTYPE propType = DEVPROP_TYPE_EMPTY;
-    ULONG byteSize = 0;
-    CONFIGRET cr = CM_Get_Device_Interface_PropertyW(
-        symbolicLink, &key, &propType, nullptr, &byteSize, 0);
-    if (cr != CR_BUFFER_SMALL || propType != DEVPROP_TYPE_STRING || byteSize < sizeof(wchar_t)) {
-        return false;
+BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID /*reserved*/) {
+    if (reason == DLL_PROCESS_ATTACH) {
+        g_hModule = hModule;
+        DisableThreadLibraryCalls(hModule);
     }
-    std::vector<wchar_t> buf(byteSize / sizeof(wchar_t) + 1, L'\0');
-    cr = CM_Get_Device_Interface_PropertyW(
-        symbolicLink, &key, &propType, reinterpret_cast<PBYTE>(buf.data()), &byteSize, 0);
-    if (cr != CR_SUCCESS) return false;
-    outValue.assign(buf.data());
-    return !outValue.empty();
+    return TRUE;
 }
 
-static bool IsSafeInteractiveUserSid(const std::wstring& sidStr) {
-    PSID sid = nullptr;
-    if (!ConvertStringSidToSidW(sidStr.c_str(), &sid)) {
-        return false;
-    }
-    BOOL isSystem = IsWellKnownSid(sid, WinLocalSystemSid) ||
-                    IsWellKnownSid(sid, WinLocalServiceSid) ||
-                    IsWellKnownSid(sid, WinNetworkServiceSid) ||
-                    IsWellKnownSid(sid, WinBuiltinAdministratorsSid);
-    LocalFree(sid);
-    return !isSystem;
+static HRESULT CreateNv12MediaType(uint32_t width, uint32_t height, IMFMediaType** ppType) {
+    IMFMediaType* mt = nullptr;
+    HRESULT hr = MFCreateMediaType(&mt);
+    if (FAILED(hr)) return hr;
+    const uint32_t strideBytes = (width * height * 3u) / 2u;
+    if (SUCCEEDED(hr)) hr = mt->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+    if (SUCCEEDED(hr)) hr = mt->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
+    if (SUCCEEDED(hr)) hr = mt->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+    if (SUCCEEDED(hr)) hr = mt->SetUINT32(MF_MT_ALL_SAMPLES_INDEPENDENT, TRUE);
+    if (SUCCEEDED(hr)) hr = mt->SetUINT32(MF_MT_SAMPLE_SIZE, strideBytes);
+    if (SUCCEEDED(hr)) hr = mt->SetUINT32(MF_MT_DEFAULT_STRIDE, width);
+    if (SUCCEEDED(hr)) hr = MFSetAttributeSize(mt, MF_MT_FRAME_SIZE, width, height);
+    if (SUCCEEDED(hr)) hr = MFSetAttributeRatio(mt, MF_MT_FRAME_RATE, kCovalVCamDefaultFpsNum, kCovalVCamDefaultFpsDen);
+    if (SUCCEEDED(hr)) hr = MFSetAttributeRatio(mt, MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+    if (SUCCEEDED(hr)) { *ppType = mt; } else { mt->Release(); }
+    return hr;
 }
 
-static void InitializeRingHeader(void* view, uint32_t width, uint32_t height) {
-    if (!view || width == 0 || height == 0) return;
-    auto* hdr = reinterpret_cast<CovalVCamRingHeader*>(view);
-    std::memset(hdr, 0, sizeof(CovalVCamRingHeader));
-    hdr->magic = kCovalVCamMagic;
-    hdr->version = kCovalVCamVersion;
-    hdr->width = width;
-    hdr->height = height;
-    hdr->slotCount = kCovalVCamSlotCount;
-    hdr->slotStrideBytes = (width * height * 3u) / 2u;
-    hdr->flags = kCovalVCamFlagActive;
+// --- CovalVirtualCamStream ---
+CovalVirtualCamStream::CovalVirtualCamStream(CovalVirtualCamMediaSource* parent) : m_parent(parent) {
+    InitializeCriticalSection(&m_cs);
+    g_vcamRefCount.fetch_add(1);
+    if (m_parent) m_parent->AddRef();
 }
 
-static HANDLE CreateSession0SharedRing(const std::wstring& nonce, const std::wstring& userSid, uint32_t width, uint32_t height) {
-    if (!IsSafeInteractiveUserSid(userSid)) {
-        return nullptr;
-    }
-    const DWORD sizeBytes = static_cast<DWORD>(sizeof(CovalVCamRingHeader) + kCovalVCamSlotCount * ((width * height * 3u) / 2u));
-    std::wstring sddl = L"D:P(A;;GA;;;LS)(A;;GRGW;;;" + userSid + L")";
-    PSECURITY_DESCRIPTOR sd = nullptr;
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &sd, nullptr)) {
-        return nullptr;
-    }
-    SECURITY_ATTRIBUTES sa{sizeof(sa), sd, FALSE};
-    std::wstring mapName = L"Global\\CovalVCam_" + nonce;
-    SetLastError(ERROR_SUCCESS);
-    HANDLE hMap = CreateFileMappingW(INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE, 0, sizeBytes, mapName.c_str());
-    DWORD err = GetLastError();
-    LocalFree(sd);
-    if (!hMap || err == ERROR_ALREADY_EXISTS) {
-        if (hMap) CloseHandle(hMap);
-        return nullptr;
-    }
-    void* view = MapViewOfFile(hMap, FILE_MAP_WRITE, 0, 0, sizeBytes);
-    if (view) {
-        InitializeRingHeader(view, width, height);
-        UnmapViewOfFile(view);
-    }
-    return hMap;
+CovalVirtualCamStream::~CovalVirtualCamStream() {
+    EnterCriticalSection(&m_cs);
+    ReleaseRingLocked();
+    if (m_streamDesc) { m_streamDesc->Release(); m_streamDesc = nullptr; }
+    if (m_eventQueue) { m_eventQueue->Release(); m_eventQueue = nullptr; }
+    LeaveCriticalSection(&m_cs);
+    if (m_parent) { m_parent->Release(); m_parent = nullptr; }
+    DeleteCriticalSection(&m_cs);
+    g_vcamRefCount.fetch_sub(1);
 }
 
-static bool SignalAnonymousReadyPipe(const std::wstring& nonce) {
-    std::wstring pipeName = L"\\\\.\\pipe\\CovalVCam_" + nonce;
-    HANDLE hPipe = CreateFileW(
-        pipeName.c_str(),
-        GENERIC_WRITE,
-        0,
-        nullptr,
-        OPEN_EXISTING,
-        SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
-        nullptr);
-    if (hPipe == INVALID_HANDLE_VALUE) {
-        return false;
-    }
-    BYTE readyByte = 0x01;
-    DWORD written = 0;
-    BOOL ok = WriteFile(hPipe, &readyByte, 1, &written, nullptr);
-    CloseHandle(hPipe);
-    return ok && written == 1;
+void CovalVirtualCamStream::ReleaseRingLocked() {
+    if (m_ringView) { UnmapViewOfFile(m_ringView); m_ringView = nullptr; }
+    if (m_ringMap) { CloseHandle(m_ringMap); m_ringMap = nullptr; }
 }
 
-extern "C" HRESULT STDAPICALLTYPE DllGetClassObject(REFCLSID rclsid, REFIID /*riid*/, LPVOID* ppv) {
-    if (ppv) *ppv = nullptr;
-    (void)DEVPKEY_Coval_SessionNonce;
-    (void)DEVPKEY_Coval_UserSid;
-    (void)&ReadDeviceInterfaceStringProperty;
-    (void)&CreateSession0SharedRing;
-    (void)&SignalAnonymousReadyPipe;
-    if (rclsid == CLSID_CovalVirtualCameraMediaSource) {
-        return CLASS_E_CLASSNOTAVAILABLE;
+HRESULT CovalVirtualCamStream::Initialize(uint32_t width, uint32_t height) {
+    m_width = width;
+    m_height = height;
+    HRESULT hr = MFCreateEventQueue(&m_eventQueue);
+    if (FAILED(hr)) return hr;
+    IMFMediaType* mt = nullptr;
+    hr = CreateNv12MediaType(width, height, &mt);
+    if (FAILED(hr)) return hr;
+    IMFMediaType* types[1] = {mt};
+    hr = MFCreateStreamDescriptor(0, 1, types, &m_streamDesc);
+    if (SUCCEEDED(hr)) {
+        IMFMediaTypeHandler* handler = nullptr;
+        if (SUCCEEDED(m_streamDesc->GetMediaTypeHandler(&handler))) {
+            handler->SetCurrentMediaType(mt);
+            handler->Release();
+        }
     }
-    return CLASS_E_CLASSNOTAVAILABLE;
+    mt->Release();
+    return hr;
 }
 
-extern "C" HRESULT STDAPICALLTYPE DllCanUnloadNow() {
-    return g_vcamRefCount.load() == 0 ? S_OK : S_FALSE;
+HRESULT CovalVirtualCamStream::AttachRing(HANDLE hMap, uint32_t width, uint32_t height) {
+    if (!hMap) return E_INVALIDARG;
+    const SIZE_T total = sizeof(CovalVCamRingHeader) + kCovalVCamSlotCount * ((width * height * 3u) / 2u);
+    void* view = MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, total);
+    if (!view) return HRESULT_FROM_WIN32(GetLastError());
+    EnterCriticalSection(&m_cs);
+    ReleaseRingLocked();
+    m_ringMap = hMap;
+    m_ringView = view;
+    m_width = width;
+    m_height = height;
+    LeaveCriticalSection(&m_cs);
+    return S_OK;
 }
+
+HRESULT CovalVirtualCamStream::Start(const PROPVARIANT* pvarStartPosition) {
+    EnterCriticalSection(&m_cs);
+    if (m_isShutdown) { LeaveCriticalSection(&m_cs); return MF_E_SHUTDOWN; }
+    m_isActive = true;
+    HRESULT hr = m_eventQueue->QueueEventParamVar(MEStreamStarted, GUID_NULL, S_OK, pvarStartPosition);
+    LeaveCriticalSection(&m_cs);
+    return hr;
+}
+
+HRESULT CovalVirtualCamStream::Stop() {
+    EnterCriticalSection(&m_cs);
+    if (m_isShutdown) { LeaveCriticalSection(&m_cs); return MF_E_SHUTDOWN; }
+    m_isActive = false;
+    HRESULT hr = m_eventQueue->QueueEventParamVar(MEStreamStopped, GUID_NULL, S_OK, nullptr);
+    LeaveCriticalSection(&m_cs);
+    return hr;
+}
+
+HRESULT CovalVirtualCamStream::Shutdown() {
+    EnterCriticalSection(&m_cs);
+    m_isShutdown = true;
+    m_isActive = false;
+    ReleaseRingLocked();
+    if (m_eventQueue) m_eventQueue->Shutdown();
+    LeaveCriticalSection(&m_cs);
+    return S_OK;
+}
+
+STDMETHODIMP CovalVirtualCamStream::QueryInterface(REFIID riid, void** ppv) {
+    if (!ppv) return E_POINTER;
+    *ppv = nullptr;
+    if (riid == IID_IUnknown || riid == IID_IMFMediaEventGenerator || riid == IID_IMFMediaStream) {
+        *ppv = static_cast<IMFMediaStream*>(this);
+        AddRef();
+        return S_OK;
+    }
+    return E_NOINTERFACE;
+}
+
+STDMETHODIMP_(ULONG) CovalVirtualCamStream::AddRef() { return m_refCount.fetch_add(1) + 1; }
+STDMETHODIMP_(ULONG) CovalVirtualCamStream::Release() {
+    long r = m_refCount.fetch_sub(1) - 1;
+    if (r == 0) delete this;
+    return r;
+}
+
+STDMETHODIMP CovalVirtualCamStream::GetEvent(DWORD f, IMFMediaEvent** e) { return m_eventQueue ? m_eventQueue->GetEvent(f, e) : MF_E_SHUTDOWN; }
+STDMETHODIMP CovalVirtualCamStream::BeginGetEvent(IMFAsyncCallback* c, IUnknown* s) { return m_eventQueue ? m_eventQueue->BeginGetEvent(c, s) : MF_E_SHUTDOWN; }
+STDMETHODIMP CovalVirtualCamStream::EndGetEvent(IMFAsyncResult* r, IMFMediaEvent** e) { return m_eventQueue ? m_eventQueue->EndGetEvent(r, e) : MF_E_SHUTDOWN; }
+STDMETHODIMP CovalVirtualCamStream::QueueEvent(MediaEventType m, REFGUID g, HRESULT hr, const PROPVARIANT* v) { return m_eventQueue ? m_eventQueue->QueueEventParamVar(m, g, hr, v) : MF_E_SHUTDOWN; }
+
+STDMETHODIMP CovalVirtualCamStream::GetMediaSource(IMFMediaSource** ppMediaSource) {
+    if (!ppMediaSource) return E_POINTER;
+    if (!m_parent) return MF_E_SHUTDOWN;
+    *ppMediaSource = static_cast<IMFMediaSource*>(m_parent);
+    (*ppMediaSource)->AddRef();
+    return S_OK;
+}
+
+STDMETHODIMP CovalVirtualCamStream::GetStreamDescriptor(IMFStreamDescriptor** ppStreamDescriptor) {
+    if (!ppStreamDescriptor) return E_POINTER;
+    if (!m_streamDesc) return MF_E_SHUTDOWN;
+    *ppStreamDescriptor = m_streamDesc;
+    (*ppStreamDescriptor)->AddRef();
+    return S_OK;
+}
+
+HRESULT CovalVirtualCamStream::FillNv12Frame(BYTE* dst, uint32_t strideBytes) {
+    if (m_ringView) {
+        const auto* hdr = reinterpret_cast<const CovalVCamRingHeader*>(m_ringView);
+        if (hdr->magic == kCovalVCamMagic && hdr->version == kCovalVCamVersion &&
+            hdr->slotCount > 0 && hdr->slotStrideBytes == strideBytes &&
+            (hdr->flags & kCovalVCamFlagStopped) == 0 && hdr->writeSequence > 0) {
+            const uint32_t slot = hdr->activeSlotIndex % hdr->slotCount;
+            const auto* src = reinterpret_cast<const BYTE*>(m_ringView) + sizeof(CovalVCamRingHeader) + slot * strideBytes;
+            std::memcpy(dst, src, strideBytes);
+            return S_OK;
+        }
+    }
+    const uint32_t yBytes = m_width * m_height;
+    std::memset(dst, 16, yBytes);
+    std::memset(dst + yBytes, 128, strideBytes - yBytes);
+    return S_OK;
+}
+
+STDMETHODIMP CovalVirtualCamStream::RequestSample(IUnknown* pToken) {
+    EnterCriticalSection(&m_cs);
+    if (m_isShutdown) { LeaveCriticalSection(&m_cs); return MF_E_SHUTDOWN; }
+    if (!m_isActive) { LeaveCriticalSection(&m_cs); return MF_E_INVALIDREQUEST; }
+
+    const uint32_t strideBytes = (m_width * m_height * 3u) / 2u;
+    IMFMediaBuffer* buf = nullptr;
+    IMFSample* sample = nullptr;
+    HRESULT hr = MFCreateMemoryBuffer(strideBytes, &buf);
+    if (SUCCEEDED(hr)) {
+        BYTE* ptr = nullptr;
+        if (SUCCEEDED(hr = buf->Lock(&ptr, nullptr, nullptr))) {
+            FillNv12Frame(ptr, strideBytes);
+            buf->Unlock();
+            buf->SetCurrentLength(strideBytes);
+        }
+    }
+    if (SUCCEEDED(hr)) hr = MFCreateSample(&sample);
+    if (SUCCEEDED(hr)) {
+        sample->AddBuffer(buf);
+        const LONGLONG dur = 10'000'000LL * kCovalVCamDefaultFpsDen / kCovalVCamDefaultFpsNum;
+        sample->SetSampleTime(dur * m_frameIndex++);
+        sample->SetSampleDuration(dur);
+        if (pToken) sample->SetUnknown(MFSampleExtension_Token, pToken);
+        hr = m_eventQueue->QueueEventParamUnk(MEMediaSample, GUID_NULL, S_OK, sample);
+    }
+    if (sample) sample->Release();
+    if (buf) buf->Release();
+    LeaveCriticalSection(&m_cs);
+    return hr;
+}
+
+// --- CovalVirtualCamMediaSource ---
+CovalVirtualCamMediaSource::CovalVirtualCamMediaSource() {
+    InitializeCriticalSection(&m_cs);
+    g_vcamRefCount.fetch_add(1);
+}
+
+CovalVirtualCamMediaSource::~CovalVirtualCamMediaSource() {
+    Shutdown();
+    if (m_stream) { m_stream->Release(); m_stream = nullptr; }
+    if (m_presDesc) { m_presDesc->Release(); m_presDesc = nullptr; }
+    if (m_sourceAttributes) { m_sourceAttributes->Release(); m_sourceAttributes = nullptr; }
+    if (m_eventQueue) { m_eventQueue->Release(); m_eventQueue = nullptr; }
+    DeleteCriticalSection(&m_cs);
+    g_vcamRefCount.fetch_sub(1);
+}
+
+HRESULT CovalVirtualCamMediaSource::Initialize() {
+    HRESULT hr = MFCreateEventQueue(&m_eventQueue);
+    if (SUCCEEDED(hr)) hr = MFCreateAttributes(&m_sourceAttributes, 4);
+    if (FAILED(hr)) return hr;
+    m_stream = new CovalVirtualCamStream(this);
+    hr = m_stream->Initialize(kCovalVCamDefaultWidth, kCovalVCamDefaultHeight);
+    if (FAILED(hr)) return hr;
+    IMFStreamDescriptor* sd = nullptr;
+    hr = m_stream->GetStreamDescriptor(&sd);
+    if (FAILED(hr)) return hr;
+    hr = MFCreatePresentationDescriptor(1, &sd, &m_presDesc);
+    if (SUCCEEDED(hr)) m_presDesc->SelectStream(0);
+    sd->Release();
+    return hr;
+}
+
+void CovalVirtualCamMediaSource::TryAttachFrameServerRingLocked() {
+    if (!m_sourceAttributes || !m_stream) return;
+    wchar_t* symLink = nullptr;
+    UINT32 len = 0;
+    if (FAILED(m_sourceAttributes->GetAllocatedString(MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, &symLink, &len))) {
+        return;
+    }
+    std::wstring nonce, userSid;
+    if (ReadDeviceInterfaceStringProperty(symLink, DEVPKEY_Coval_SessionNonce, nonce) &&
+        ReadDeviceInterfaceStringProperty(symLink, DEVPKEY_Coval_UserSid, userSid)) {
+        HANDLE hMap = CreateSession0SharedRing(nonce, userSid, kCovalVCamDefaultWidth, kCovalVCamDefaultHeight);
+        if (hMap && SUCCEEDED(m_stream->AttachRing(hMap, kCovalVCamDefaultWidth, kCovalVCamDefaultHeight))) {
+            SignalAnonymousReadyPipe(nonce);
+        } else if (hMap) {
+            CloseHandle(hMap);
+        }
+    }
+    CoTaskMemFree(symLink);
+}
+
+STDMETHODIMP CovalVirtualCamMediaSource::QueryInterface(REFIID riid, void** ppv) {
+    if (!ppv) return E_POINTER;
+    *ppv = nullptr;
+    if (riid == IID_IUnknown || riid == IID_IMFMediaEventGenerator || riid == IID_IMFMediaSource || riid == IID_IMFMediaSourceEx) {
+        *ppv = static_cast<IMFMediaSourceEx*>(this);
+        AddRef();
+        return S_OK;
+    }
+    return E_NOINTERFACE;
+}
+
+STDMETHODIMP_(ULONG) CovalVirtualCamMediaSource::AddRef() { return m_refCount.fetch_add(1) + 1; }
+STDMETHODIMP_(ULONG) CovalVirtualCamMediaSource::Release() {
+    long r = m_refCount.fetch_sub(1) - 1;
+    if (r == 0) delete this;
+    return r;
+}
+
+STDMETHODIMP CovalVirtualCamMediaSource::GetEvent(DWORD f, IMFMediaEvent** e) { return m_eventQueue ? m_eventQueue->GetEvent(f, e) : MF_E_SHUTDOWN; }
+STDMETHODIMP CovalVirtualCamMediaSource::BeginGetEvent(IMFAsyncCallback* c, IUnknown* s) { return m_eventQueue ? m_eventQueue->BeginGetEvent(c, s) : MF_E_SHUTDOWN; }
+STDMETHODIMP CovalVirtualCamMediaSource::EndGetEvent(IMFAsyncResult* r, IMFMediaEvent** e) { return m_eventQueue ? m_eventQueue->EndGetEvent(r, e) : MF_E_SHUTDOWN; }
+STDMETHODIMP CovalVirtualCamMediaSource::QueueEvent(MediaEventType m, REFGUID g, HRESULT hr, const PROPVARIANT* v) { return m_eventQueue ? m_eventQueue->QueueEventParamVar(m, g, hr, v) : MF_E_SHUTDOWN; }
+STDMETHODIMP CovalVirtualCamMediaSource::GetCharacteristics(DWORD* pdw) { if (!pdw) return E_POINTER; *pdw = MFMEDIASOURCE_IS_LIVE; return S_OK; }
+
+STDMETHODIMP CovalVirtualCamMediaSource::CreatePresentationDescriptor(IMFPresentationDescriptor** pp) {
+    if (!pp) return E_POINTER;
+    return m_presDesc ? m_presDesc->Clone(pp) : MF_E_SHUTDOWN;
+}
+
+STDMETHODIMP CovalVirtualCamMediaSource::Start(IMFPresentationDescriptor*, const GUID*, const PROPVARIANT* pvarStart) {
+    EnterCriticalSection(&m_cs);
+    if (m_isShutdown) { LeaveCriticalSection(&m_cs); return MF_E_SHUTDOWN; }
+    if (!m_isStarted) TryAttachFrameServerRingLocked();
+    m_isStarted = true;
+    HRESULT hr = m_eventQueue->QueueEventParamUnk(MENewStream, GUID_NULL, S_OK, m_stream);
+    if (SUCCEEDED(hr)) hr = m_stream->Start(pvarStart);
+    if (SUCCEEDED(hr)) hr = m_eventQueue->QueueEventParamVar(MESourceStarted, GUID_NULL, S_OK, pvarStart);
+    LeaveCriticalSection(&m_cs);
+    return hr;
+}
+
+STDMETHODIMP CovalVirtualCamMediaSource::Stop() {
+    EnterCriticalSection(&m_cs);
+    if (m_isShutdown) { LeaveCriticalSection(&m_cs); return MF_E_SHUTDOWN; }
+    m_isStarted = false;
+    HRESULT hr = m_stream ? m_stream->Stop() : S_OK;
+    if (SUCCEEDED(hr)) hr = m_eventQueue->QueueEventParamVar(MESourceStopped, GUID_NULL, S_OK, nullptr);
+    LeaveCriticalSection(&m_cs);
+    return hr;
+}
+
+STDMETHODIMP CovalVirtualCamMediaSource::Pause() { return MF_E_INVALID_STATE_TRANSITION; }
+STDMETHODIMP CovalVirtualCamMediaSource::Shutdown() {
+    EnterCriticalSection(&m_cs);
+    m_isShutdown = true;
+    m_isStarted = false;
+    if (m_stream) m_stream->Shutdown();
+    if (m_eventQueue) m_eventQueue->Shutdown();
+    LeaveCriticalSection(&m_cs);
+    return S_OK;
+}
+
+STDMETHODIMP CovalVirtualCamMediaSource::GetSourceAttributes(IMFAttributes** pp) {
+    if (!pp) return E_POINTER;
+    if (!m_sourceAttributes) return MF_E_SHUTDOWN;
+    *pp = m_sourceAttributes;
+    (*pp)->AddRef();
+    return S_OK;
+}
+
+STDMETHODIMP CovalVirtualCamMediaSource::GetStreamAttributes(DWORD id, IMFAttributes** pp) {
+    if (!pp) return E_POINTER;
+    if (id != 0 || !m_stream) return MF_E_INVALIDSTREAMNUMBER;
+    IMFStreamDescriptor* sd = nullptr;
+    HRESULT hr = m_stream->GetStreamDescriptor(&sd);
+    if (SUCCEEDED(hr)) { hr = sd->QueryInterface(IID_PPV_ARGS(pp)); sd->Release(); }
+    return hr;
+}
+
+STDMETHODIMP CovalVirtualCamMediaSource::SetD3DManager(IUnknown*) { return S_OK; }
+
+// --- ClassFactory & DLL exports ---
+CovalVirtualCamClassFactory::CovalVirtualCamClassFactory() { g_vcamRefCount.fetch_add(1); }
+CovalVirtualCamClassFactory::~CovalVirtualCamClassFactory() { g_vcamRefCount.fetch_sub(1); }
+STDMETHODIMP CovalVirtualCamClassFactory::QueryInterface(REFIID riid, void** ppv) {
+    if (!ppv) return E_POINTER;
+    *ppv = nullptr;
+    if (riid == IID_IUnknown || riid == IID_IClassFactory) { *ppv = static_cast<IClassFactory*>(this); AddRef(); return S_OK; }
+    return E_NOINTERFACE;
+}
+STDMETHODIMP_(ULONG) CovalVirtualCamClassFactory::AddRef() { return m_refCount.fetch_add(1) + 1; }
+STDMETHODIMP_(ULONG) CovalVirtualCamClassFactory::Release() { long r = m_refCount.fetch_sub(1) - 1; if (r == 0) delete this; return r; }
+STDMETHODIMP CovalVirtualCamClassFactory::CreateInstance(IUnknown* pUnkOuter, REFIID riid, void** ppvObject) {
+    if (!ppvObject) return E_POINTER;
+    *ppvObject = nullptr;
+    if (pUnkOuter) return CLASS_E_NOAGGREGATION;
+    auto* src = new CovalVirtualCamMediaSource();
+    HRESULT hr = src->Initialize();
+    if (SUCCEEDED(hr)) hr = src->QueryInterface(riid, ppvObject);
+    src->Release();
+    return hr;
+}
+STDMETHODIMP CovalVirtualCamClassFactory::LockServer(BOOL fLock) {
+    if (fLock) g_vcamRefCount.fetch_add(1); else g_vcamRefCount.fetch_sub(1);
+    return S_OK;
+}
+
+extern "C" HRESULT STDAPICALLTYPE DllGetClassObject(REFCLSID rclsid, REFIID riid, LPVOID* ppv) {
+    if (!ppv) return E_POINTER;
+    *ppv = nullptr;
+    if (rclsid != CLSID_CovalVirtualCameraMediaSource) return CLASS_E_CLASSNOTAVAILABLE;
+    auto* factory = new CovalVirtualCamClassFactory();
+    HRESULT hr = factory->QueryInterface(riid, ppv);
+    factory->Release();
+    return hr;
+}
+
+extern "C" HRESULT STDAPICALLTYPE DllCanUnloadNow() { return g_vcamRefCount.load() == 0 ? S_OK : S_FALSE; }
+extern "C" HRESULT STDAPICALLTYPE DllRegisterServer() { return RegisterVirtualCamComServer(g_hModule); }
+extern "C" HRESULT STDAPICALLTYPE DllUnregisterServer() { return UnregisterVirtualCamComServer(); }

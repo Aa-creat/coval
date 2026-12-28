@@ -7,12 +7,13 @@ namespace Coval.App;
 /// <summary>
 /// Coordinates phone-as-virtual-camera sessions on Windows (video-only; virtual mic removed),
 /// publishing incoming NV12 frames into VirtualCamHost's 3-slot shared-memory ring
-/// consumed by Coval.VirtualCamSource.dll.
+/// consumed by Coval.VirtualCamSource.dll and attempting OS-level MFCreateVirtualCamera registration.
 /// </summary>
 internal static class VirtualCamSessionController
 {
     private static readonly object Sync = new();
     private static VirtualCamHost? _host;
+    private static VirtualCamRegistrar? _registrar;
     private static VirtualCamPreviewWindow? _preview;
     private static string? _activePeerId;
     private static long _publishedFrames;
@@ -41,6 +42,17 @@ internal static class VirtualCamSessionController
         get { lock (Sync) { return _statusText; } }
     }
 
+    private static string EnsureRegistrarLocked()
+    {
+        if (_registrar is null)
+        {
+            _registrar = new VirtualCamRegistrar();
+            _registrar.TryCreateSessionCamera("Coval Phone Camera", out string msg);
+            Phase3MediaUiHelper.LogDiag($"VCam registrar: {msg}");
+        }
+        return _registrar.StatusMessage;
+    }
+
     public static async Task StartFromPeerAsync(Phase2SynergyHub hub, string peerId, string peerName, bool? useFrontOverride = null)
     {
         try
@@ -53,14 +65,17 @@ internal static class VirtualCamSessionController
                 front = _useFront;
                 oldPreview = _preview;
                 _preview = null;
+                _registrar?.Dispose();
+                _registrar = null;
                 _host?.Dispose();
                 _host = new VirtualCamHost();
                 _host.CreateReadyPipe();
+                string regHint = EnsureRegistrarLocked();
                 _activePeerId = peerId;
                 _publishedFrames = 0;
                 _lastWidth = 0;
                 _lastHeight = 0;
-                _statusText = $"等待「{peerName}」确认开启{(front ? "前置" : "后置")}摄像头…";
+                _statusText = $"等待「{peerName}」确认开启{(front ? "前置" : "后置")}摄像头（{regHint}）…";
                 if (hub.UiDispatcher is { } dq)
                 {
                     _preview = CreatePreviewWindow(dq, hub, peerId, peerName, front);
@@ -142,6 +157,8 @@ internal static class VirtualCamSessionController
                 _activePeerId = null;
                 oldPreview = _preview;
                 _preview = null;
+                _registrar?.Dispose();
+                _registrar = null;
                 _host?.Dispose();
                 _host = null;
                 _statusText = error switch
@@ -189,6 +206,8 @@ internal static class VirtualCamSessionController
                 _activePeerId = null;
                 oldPreview = _preview;
                 _preview = null;
+                _registrar?.Dispose();
+                _registrar = null;
                 _host?.Dispose();
                 _host = null;
                 _statusText = "虚拟摄像头已停止";
@@ -222,6 +241,7 @@ internal static class VirtualCamSessionController
             {
                 _host = new VirtualCamHost();
                 _host.CreateReadyPipe();
+                _ = EnsureRegistrarLocked();
                 _activePeerId = peerId;
                 shouldRefresh = true;
             }
@@ -241,7 +261,7 @@ internal static class VirtualCamSessionController
                     _lastHeight = height;
                     string modeLabel = _host.IsGlobalFrameServerAttached
                         ? "已接入系统虚拟摄像头"
-                        : "本地实时预览 + 共享环模式";
+                        : (_registrar?.IsSystemCameraCreated == true ? "已注册系统源（待绑定）" : "本地实时预览 + 共享环模式");
                     string lens = _useFront ? "前置" : "后置";
                     _statusText = $"虚拟摄像头运行中 · {lens} · {modeLabel} · {width}×{height}（已接收 {_publishedFrames} 帧）";
                     Phase3MediaUiHelper.LogDiag($"VCam frame #{_publishedFrames} {width}x{height} front={_useFront}");
@@ -264,6 +284,8 @@ internal static class VirtualCamSessionController
                 _activePeerId = null;
                 oldPreview = _preview;
                 _preview = null;
+                _registrar?.Dispose();
+                _registrar = null;
                 _host?.Dispose();
                 _host = null;
                 _statusText = "虚拟摄像头流已结束";
