@@ -106,6 +106,17 @@ internal object AndroidClipboardImageHelper {
         return if (canonTarget.startsWith("$canonDir/") && target.exists() && target.isFile) target else null
     }
 
+    fun tryPushImageClipAsync(context: Context, clip: ClipData?, executor: java.util.concurrent.Executor): Boolean {
+        val imgRef = findImageClipUri(context, clip) ?: return false
+        executor.execute {
+            val bytes = readImageBytes(context, imgRef.first) ?: return@execute
+            AndroidSynergyHub.publishLocalImageClipboard(context, bytes) { hash, devName ->
+                buildImageClipboardPayload(context, bytes, imgRef.second, hash, devName)
+            }
+        }
+        return true
+    }
+
     private fun writeCachedBlob(context: Context, fileName: String, bytes: ByteArray): File? = runCatching {
         val blobDir = File(context.applicationContext.cacheDir, BLOB_DIR_NAME).apply { mkdirs() }
         val target = File(blobDir, fileName)

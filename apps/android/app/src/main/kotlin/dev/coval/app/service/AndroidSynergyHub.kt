@@ -151,18 +151,8 @@ object AndroidSynergyHub {
 
     fun autoSyncSystemClipboard(context: Context) {
         if (activeSenders.isEmpty()) return
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        val clip = runCatching { cm?.primaryClip }.getOrNull()
-        val imgRef = AndroidClipboardImageHelper.findImageClipUri(context, clip)
-        if (imgRef != null) {
-            ioExecutor.execute {
-                val bytes = AndroidClipboardImageHelper.readImageBytes(context, imgRef.first) ?: return@execute
-                publishLocalImageClipboard(context, bytes) { hash, devName ->
-                    AndroidClipboardImageHelper.buildImageClipboardPayload(context, bytes, imgRef.second, hash, devName)
-                }
-            }
-            return
-        }
+        val clip = runCatching { (context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)?.primaryClip }.getOrNull()
+        if (AndroidClipboardImageHelper.tryPushImageClipAsync(context, clip, ioExecutor)) return
         val text = readSafeClipboardText(context) ?: return
         val hash = sha256Hex(text.replace("\r\n", "\n"))
         if (isClipHashAlreadySynced(hash)) return
@@ -188,17 +178,10 @@ object AndroidSynergyHub {
             clip.description?.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
         ) return "已拦截敏感密码类剪贴板内容"
         if (clip.itemCount == 0) return "当前剪贴板为空"
-        val imgRef = AndroidClipboardImageHelper.findImageClipUri(context, clip)
-        if (imgRef != null) {
+        if (AndroidClipboardImageHelper.findImageClipUri(context, clip) != null) {
             if (activeSenders.isEmpty()) return "当前无在线设备"
-            val count = activeSenders.size
-            ioExecutor.execute {
-                val bytes = AndroidClipboardImageHelper.readImageBytes(context, imgRef.first) ?: return@execute
-                publishLocalImageClipboard(context, bytes) { hash, devName ->
-                    AndroidClipboardImageHelper.buildImageClipboardPayload(context, bytes, imgRef.second, hash, devName)
-                }
-            }
-            return "已同步图片至 $count 台在线设备"
+            AndroidClipboardImageHelper.tryPushImageClipAsync(context, clip, ioExecutor)
+            return "已同步图片至 ${activeSenders.size} 台在线设备"
         }
         val text = clip.getItemAt(0).coerceToText(context)?.toString().orEmpty()
         if (text.isBlank()) return "内容为空，未发送"
