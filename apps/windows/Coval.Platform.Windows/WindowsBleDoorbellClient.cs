@@ -41,6 +41,8 @@ public sealed class WindowsBleDoorbellClient : IDisposable
     }
 
     private readonly Func<IReadOnlyCollection<string>> _getTrustedDeviceIds;
+    private readonly Func<bool>? _isDeepStandby;
+    private readonly Func<bool>? _isLocalStandbyEnabled;
     private readonly ConcurrentDictionary<string, ActiveBleLink> _links = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _connecting = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, long> _retryAfterMs = new(StringComparer.Ordinal);
@@ -65,10 +67,11 @@ public sealed class WindowsBleDoorbellClient : IDisposable
 
     public int ActiveLinkCount => _links.Count;
 
-    public WindowsBleDoorbellClient(Func<IReadOnlyCollection<string>> getTrustedDeviceIds)
+    public WindowsBleDoorbellClient(Func<IReadOnlyCollection<string>> getTrustedDeviceIds, Func<bool>? isDeepStandby = null, Func<bool>? isLocalStandbyEnabled = null)
     {
-        _getTrustedDeviceIds = getTrustedDeviceIds;
+        _getTrustedDeviceIds = getTrustedDeviceIds; _isDeepStandby = isDeepStandby; _isLocalStandbyEnabled = isLocalStandbyEnabled;
     }
+    public void RefreshPowerState() => UpdateWatcherPowerState();
 
     public void Start()
     {
@@ -196,7 +199,7 @@ public sealed class WindowsBleDoorbellClient : IDisposable
 
     private void UpdateWatcherPowerState() {
         if (_disposed || _watcher is null) return;
-        bool pause = PowerAdaptivePolicy.ShouldPauseBleWatcher(_links.Count, _getTrustedDeviceIds().Count);
+        bool pause = PowerAdaptivePolicy.ShouldPauseBleWatcher(_links.Count, _getTrustedDeviceIds().Count, _isDeepStandby?.Invoke() == true, _isLocalStandbyEnabled?.Invoke() == true);
         try {
             if (pause && _watcher.Status == BluetoothLEAdvertisementWatcherStatus.Started) _watcher.Stop();
             else if (!pause && _watcher.Status is BluetoothLEAdvertisementWatcherStatus.Stopped or BluetoothLEAdvertisementWatcherStatus.Created) _watcher.Start();
@@ -208,7 +211,7 @@ public sealed class WindowsBleDoorbellClient : IDisposable
         try {
             while (await timer.WaitForNextTickAsync(_cts.Token).ConfigureAwait(false)) {
                 UpdateWatcherPowerState();
-                if (_getTrustedDeviceIds().Count > 0 && _links.Count < _getTrustedDeviceIds().Count) await ConnectKnownPairedGattServicesAsync().ConfigureAwait(false);
+                if (_isDeepStandby?.Invoke() != true && _getTrustedDeviceIds().Count > 0 && _links.Count < _getTrustedDeviceIds().Count) await ConnectKnownPairedGattServicesAsync().ConfigureAwait(false);
             }
         } catch { }
     }

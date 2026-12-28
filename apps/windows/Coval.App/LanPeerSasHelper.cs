@@ -50,15 +50,19 @@ internal static class LanPeerSasHelper
             {
                 while (!ct.IsCancellationRequested)
                 {
-                    try
+                    int delayMs = getBroadcastDelayMs();
+                    if (delayMs > 0)
                     {
-                        IPAddress? subnetBroadcast = getSubnetBroadcast();
-                        if (subnetBroadcast is not null)
-                            await discovery.BroadcastToEndpointAsync(beacon, subnetBroadcast, LanBeaconDiscovery.DefaultBeaconPort, ct);
-                        await discovery.BroadcastAsync(beacon, LanBeaconDiscovery.DefaultBeaconPort, ct);
+                        try
+                        {
+                            IPAddress? subnetBroadcast = getSubnetBroadcast();
+                            if (subnetBroadcast is not null)
+                                await discovery.BroadcastToEndpointAsync(beacon, subnetBroadcast, LanBeaconDiscovery.DefaultBeaconPort, ct);
+                            await discovery.BroadcastAsync(beacon, LanBeaconDiscovery.DefaultBeaconPort, ct);
+                        }
+                        catch { }
                     }
-                    catch { }
-                    try { await Task.Delay(Math.Max(1000, getBroadcastDelayMs()), ct); } catch { break; }
+                    try { await Task.Delay(delayMs > 0 ? Math.Max(1000, delayMs) : 30_000, ct); } catch { break; }
                 }
             });
             while (!ct.IsCancellationRequested)

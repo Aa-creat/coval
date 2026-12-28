@@ -73,7 +73,7 @@ public sealed class MainHubWindow : Window
         _lanEngine.SasVerificationRequested += (peerId, peerName, sasCode) =>
             DispatcherQueue.TryEnqueue(() => ShowSasVerificationDialogAsync(peerId, peerName, sasCode));
         _trayHost = new WindowsTrayHost(
-            onShow: () => DispatcherQueue.TryEnqueue(() => { _isWindowVisible = true; AppWindow.Show(); Activate(); if (_pendingUiRefresh) { _pendingUiRefresh = false; RefreshCurrentPageIfChanged(); } }),
+            onShow: () => DispatcherQueue.TryEnqueue(() => { _isWindowVisible = true; _lanEngine.WakeFromUserActivity(); AppWindow.Show(); Activate(); if (_pendingUiRefresh) { _pendingUiRefresh = false; RefreshCurrentPageIfChanged(); } }),
             onExit: () => DispatcherQueue.TryEnqueue(() =>
             {
                 PersistCurrentSettings();
@@ -437,7 +437,7 @@ public sealed class MainHubWindow : Window
             _luminosityOpacity,
             _themeMode,
             key => { _backdropMode = key; ApplyBackdrop(key); PersistCurrentSettings(); RenderSettingsView(); },
-            (t, l) => { _tintOpacity = t; _luminosityOpacity = l; ApplyBackdrop(_backdropMode); PersistCurrentSettings(); },
+            (t, l) => { _tintOpacity = t; _luminosityOpacity = l; ApplyBackdrop(_backdropMode); PersistCurrentSettings(); RenderSettingsView(); },
             theme => { _themeMode = theme; ApplyTheme(theme); PersistCurrentSettings(); RenderSettingsView(); });
     }
 }

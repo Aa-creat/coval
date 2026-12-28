@@ -6,7 +6,7 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace Coval.App;
 
-internal sealed record EdgeRelaySettings(string BaseUrl, string IssueToken);
+internal sealed record EdgeRelaySettings(string BaseUrl, string IssueToken, bool LocalStandbyListenerEnabled = false);
 
 internal static partial class EdgeSettingsStore
 {
@@ -21,6 +21,7 @@ internal static partial class EdgeSettingsStore
         }
         string url = string.Empty;
         string token = string.Empty;
+        bool localStandby = false;
         foreach (string line in File.ReadAllLines(ConfigPath))
         {
             int sep = line.IndexOf('=');
@@ -30,21 +31,22 @@ internal static partial class EdgeSettingsStore
             if (key == "base_url") url = val;
             else if (key == "issue_token_dpapi") token = UnprotectDpapiBase64(val);
             else if (key == "issue_token" && string.IsNullOrEmpty(token)) token = val;
+            else if (key == "local_standby_enabled") localStandby = val == "1" || string.Equals(val, "true", StringComparison.OrdinalIgnoreCase);
         }
-        return new EdgeRelaySettings(url, token);
+        return new EdgeRelaySettings(url, token, localStandby);
     }
 
     public static void Save(EdgeRelaySettings settings)
     {
         string url = settings.BaseUrl.Trim();
         string token = settings.IssueToken.Trim();
-        if (string.IsNullOrEmpty(url) && string.IsNullOrEmpty(token))
+        if (string.IsNullOrEmpty(url) && string.IsNullOrEmpty(token) && !settings.LocalStandbyListenerEnabled)
         {
             if (File.Exists(ConfigPath)) File.Delete(ConfigPath);
             return;
         }
         string protectedToken = string.IsNullOrEmpty(token) ? string.Empty : ProtectDpapiBase64(token);
-        File.WriteAllLines(ConfigPath, [$"base_url={url}", $"issue_token_dpapi={protectedToken}"]);
+        File.WriteAllLines(ConfigPath, [$"base_url={url}", $"issue_token_dpapi={protectedToken}", $"local_standby_enabled={(settings.LocalStandbyListenerEnabled ? "1" : "0")}"]);
     }
 
     private static unsafe string ProtectDpapiBase64(string plain)
@@ -157,6 +159,13 @@ internal static partial class EdgeSettingsStore
             PlaceholderText = "仅在启用自定义唤醒服务时填写",
             Password = current.IssueToken
         };
+        var localStandbyToggle = new ToggleSwitch
+        {
+            Header = "离线局域网被动监听（默认关闭，优先门铃唤醒）",
+            OnContent = "已开启（断联 30 分钟后保留本地被动监听）",
+            OffContent = "已关闭（断联 30 分钟后零监听，极致省电）",
+            IsOn = current.LocalStandbyListenerEnabled
+        };
         var statusText = new TextBlock
         {
             Text = string.IsNullOrWhiteSpace(current.BaseUrl) ? "当前状态：未配置（纯局域网模式）" : "当前状态：已配置自托管服务",
@@ -175,7 +184,7 @@ internal static partial class EdgeSettingsStore
                 statusText.Text = "服务地址必须以 https:// 开头";
                 return;
             }
-            Save(new EdgeRelaySettings(trimmedUrl, tokenBox.Password));
+            Save(new EdgeRelaySettings(trimmedUrl, tokenBox.Password, localStandbyToggle.IsOn));
             statusText.Text = string.IsNullOrEmpty(trimmedUrl) ? "已清空并切回纯局域网模式" : "已保存自托管配置";
             summaryText.Text = string.IsNullOrEmpty(trimmedUrl) ? "未配置（纯局域网与近场蓝牙模式）" : "已配置自托管远程唤醒服务";
         };
@@ -211,13 +220,14 @@ internal static partial class EdgeSettingsStore
         {
             urlBox.Text = string.Empty;
             tokenBox.Password = string.Empty;
-            Save(new EdgeRelaySettings(string.Empty, string.Empty));
+            Save(new EdgeRelaySettings(string.Empty, string.Empty, localStandbyToggle.IsOn));
             statusText.Text = "已清空并切回纯局域网模式";
             summaryText.Text = "未配置（纯局域网与近场蓝牙模式）";
         };
 
         panel.Children.Add(urlBox);
         panel.Children.Add(tokenBox);
+        panel.Children.Add(localStandbyToggle);
         panel.Children.Add(UiLayoutHelpers.CreateFlowGroup([saveBtn, testBtn, clearBtn], maxPerRow: 3));
         panel.Children.Add(statusText);
 
