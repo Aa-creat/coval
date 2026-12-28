@@ -311,7 +311,6 @@ object UsbHandshakeRunner {
                     }
                 }
                 if (isPeerTrusted) ensureTrustedSynergyRegistered()
-                var pongSeq = 0L
                 try {
                 while (activeClients[peerId] === live) {
                     val incomingRaw = live.receiveControlJsonOrNull() ?: error("Peer closed connection")
@@ -326,25 +325,9 @@ object UsbHandshakeRunner {
                                 )
                             }
                             ensureTrustedSynergyRegistered()
-                            pongSeq++
-                            blackBox.log(
-                                monoMs = SystemClock.elapsedRealtime(),
-                                level = "info",
-                                subsystem = "session",
-                                event = "heartbeat_pong_sent",
-                                peerDeviceId = peerId,
-                                details = mapOf("seq" to pongSeq.toString())
-                            )
                         }
                         "pong" -> {
                             ensureTrustedSynergyRegistered()
-                            blackBox.log(
-                                monoMs = SystemClock.elapsedRealtime(),
-                                level = "info",
-                                subsystem = "session",
-                                event = "heartbeat_pong_received",
-                                peerDeviceId = peerId
-                            )
                         }
                         "disconnect" -> {
                             userDisconnectedPeers.add(peerId)

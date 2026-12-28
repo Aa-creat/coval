@@ -6,7 +6,9 @@ import dev.coval.app.security.AndroidIdentityStore
 import dev.coval.app.security.AndroidTrustStore
 import dev.coval.app.service.AndroidPeerServer
 import dev.coval.app.service.AndroidSynergyHub
+import dev.coval.app.service.LinkForegroundService
 import dev.coval.app.service.UsbHandshakeRunner
+import dev.coval.core.session.PowerAdaptivePolicy
 import dev.coval.app.ui.EdgeRelayConfigStore
 import dev.coval.core.transport.EdgeDoorbellClient
 import dev.coval.core.transport.EdgeRelayWebSocketClient
@@ -28,6 +30,10 @@ object WanAutoDialCoordinator {
     private val activeClients = ConcurrentHashMap<String, EdgeRelayWebSocketClient>()
     private val activeSenders = ConcurrentHashMap<String, (String) -> Unit>()
     private val confirmedPeers = ConcurrentHashMap.newKeySet<String>()
+    private val guardLock = Object()
+    private var stateVersion: Long = 0L
+
+    fun notifyStateChanged() { synchronized(guardLock) { stateVersion++; guardLock.notifyAll() } }
 
     fun isWanConnected(peerId: String): Boolean =
         confirmedPeers.contains(peerId) && activeClients[peerId]?.isOpen == true
@@ -35,10 +41,12 @@ object WanAutoDialCoordinator {
     fun closeRelay(peerId: String) {
         confirmedPeers.remove(peerId)
         activeClients.remove(peerId)?.close()
+        notifyStateChanged()
     }
 
     fun closeAllRelays() {
         activeClients.keys.toList().forEach { closeRelay(it) }
+        notifyStateChanged()
     }
 
     fun derivePairKey32(localDeviceId: String, remoteDeviceId: String): ByteArray {
@@ -53,28 +61,32 @@ object WanAutoDialCoordinator {
         if (!passiveStarted.compareAndSet(false, true)) return
         val appCtx = context.applicationContext
         Thread({
-            var tick = 0
+            var retryTicks = 0
             while (true) {
+                val versionBeforeEval = synchronized(guardLock) { stateVersion }
+                var waitMs = PowerAdaptivePolicy.WAN_PARK_INDEFINITELY_MS
                 runCatching {
                     val cfg = EdgeRelayConfigStore.load(appCtx)
-                    if (cfg.baseUrl.isNotBlank()) {
-                        AndroidTrustStore.loadAll(appCtx).forEach { p ->
+                    val hasCfg = cfg.baseUrl.isNotBlank()
+                    val trusted = if (hasCfg) AndroidTrustStore.loadAll(appCtx) else emptyList()
+                    var allOnLan = true
+                    var anyWanOpen = false
+                    if (hasCfg) {
+                        for (p in trusted) {
                             val hasLan = UsbHandshakeRunner.hasActiveClient(p.deviceId) || AndroidPeerServer.hasActiveInbound(p.deviceId)
                             if (hasLan) {
-                                closeRelay(p.deviceId)
+                                if (activeClients.containsKey(p.deviceId)) closeRelay(p.deviceId)
                             } else if (!UsbHandshakeRunner.isUserDisconnected(p.deviceId)) {
+                                allOnLan = false
                                 val existing = activeClients[p.deviceId]
                                 if (existing == null || !existing.isOpen) {
                                     ensureRelayConnectedAsync(appCtx, p.deviceId, p.deviceName)
-                                } else if (tick % 2 == 0) {
-                                    // WS control ping gets an automatic Pong from Cloudflare DO even when
-                                    // the remote peer is temporarily offline, preventing 60s idle read timeouts.
+                                } else {
+                                    anyWanOpen = true
                                     val wsOk = existing.sendWsPing()
                                     val ping = JSONObject().apply {
-                                        put("v", 5)
-                                        put("id", "wan-ping-${System.nanoTime()}")
-                                        put("monoMs", SystemClock.elapsedRealtime())
-                                        put("type", "ping")
+                                        put("v", 5); put("id", "wan-ping-${System.nanoTime()}")
+                                        put("monoMs", SystemClock.elapsedRealtime()); put("type", "ping")
                                         put("payload", JSONObject().put("origin", "android-wan"))
                                     }.toString()
                                     if (!wsOk || !existing.sendPlaintext(ping)) existing.close()
@@ -82,9 +94,14 @@ object WanAutoDialCoordinator {
                             }
                         }
                     }
+                    retryTicks = if (anyWanOpen || allOnLan || !hasCfg) 0 else retryTicks + 1
+                    waitMs = PowerAdaptivePolicy.wanGuardWaitMs(hasCfg, allOnLan, anyWanOpen, LinkForegroundService.isScreenInteractive, retryTicks)
                 }
-                tick++
-                runCatching { Thread.sleep(8_000L) }
+                synchronized(guardLock) {
+                    if (stateVersion == versionBeforeEval) {
+                        runCatching { if (waitMs <= 0L) guardLock.wait() else guardLock.wait(waitMs) }
+                    }
+                }
             }
         }, "CovalWanRelayGuard").apply { isDaemon = true; start() }
     }
@@ -162,6 +179,7 @@ object WanAutoDialCoordinator {
                     if (wasConfirmed && !UsbHandshakeRunner.hasActiveClient(peerId) && !AndroidPeerServer.hasActiveInbound(peerId)) {
                         LivePeerRegistry.markDisconnected(peerId)
                     }
+                    notifyStateChanged()
                 },
                 onError = { err ->
                     android.util.Log.w("CovalWanRelay", "relay error peer=${peerId.take(8)}: $err")

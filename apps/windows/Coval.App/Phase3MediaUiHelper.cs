@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using Coval.Core.Media;
 using Coval.Core.Protocol;
 using Coval.Core.Security;
+using Coval.Core.Session;
 using Coval.Core.Transport;
 using Coval.Platform.Windows;
 using Microsoft.UI.Xaml;
@@ -17,12 +18,14 @@ internal static class Phase3MediaUiHelper
     private static string? _senderStatus;
     private static int _selectedMaxEdge = 0; // 0=原生, 1920=1080p, 1280=720p
     private static volatile bool _incomingAudioMuted;
-    private static PeriodicTimer? _deadmanTimer;
+    private static readonly SemaphoreSlim DeadmanWake = new(0, 1);
+    private static readonly bool DiagEnabled = PowerAdaptivePolicy.IsDiagLoggingEnabled(Environment.GetEnvironmentVariable("COVAL_DIAG_LOG"));
     private static CancellationTokenSource? _deadmanCts;
     private static int _runtimeAttached;
 
     public static void LogDiag(string msg)
     {
+        if (!DiagEnabled) return;
         try
         {
             string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "coval");
@@ -145,6 +148,7 @@ internal static class Phase3MediaUiHelper
         {
             if (evt.Kind is "mouse_move" or "mouse_abs" or "mouse_btn" or "mouse_wheel" or "key_down" or "key_up")
                 WindowsInputInjector.ApplyEvent(evt);
+            if (hub.MediaHub.HasActiveInputGuards && DeadmanWake.CurrentCount == 0) try { DeadmanWake.Release(); } catch { }
         };
         hub.MediaHub.DeadmanReleased += (_, keys, buttons) => WindowsInputInjector.ReleaseAll(keys, buttons);
         hub.MediaHub.RemoteSignalReceived += (peerId, sig) =>
@@ -180,8 +184,7 @@ internal static class Phase3MediaUiHelper
         };
 
         _deadmanCts = new CancellationTokenSource();
-        _deadmanTimer = new PeriodicTimer(TimeSpan.FromMilliseconds(250));
-        _ = RunDeadmanLoopAsync(hub, _deadmanTimer, _deadmanCts.Token);
+        _ = RunDeadmanLoopAsync(hub, _deadmanCts.Token);
     }
 
     public static void DetachRuntime()
@@ -190,8 +193,6 @@ internal static class Phase3MediaUiHelper
         _deadmanCts?.Cancel();
         _deadmanCts?.Dispose();
         _deadmanCts = null;
-        _deadmanTimer?.Dispose();
-        _deadmanTimer = null;
         Interlocked.Exchange(ref _runtimeAttached, 0);
     }
 
@@ -432,9 +433,17 @@ internal static class Phase3MediaUiHelper
         return AppLocalState.WrapFluentCard(panel);
     }
 
-    private static async Task RunDeadmanLoopAsync(Phase2SynergyHub hub, PeriodicTimer timer, CancellationToken ct)
+    private static async Task RunDeadmanLoopAsync(Phase2SynergyHub hub, CancellationToken ct)
     {
-        try { while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false)) hub.MediaHub.TickDeadmanGuards(Environment.TickCount64); }
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                if (!hub.MediaHub.HasActiveInputGuards) { await DeadmanWake.WaitAsync(ct).ConfigureAwait(false); continue; }
+                await Task.Delay(250, ct).ConfigureAwait(false);
+                hub.MediaHub.TickDeadmanGuards(Environment.TickCount64);
+            }
+        }
         catch (OperationCanceledException) { }
     }
 }

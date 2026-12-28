@@ -28,6 +28,7 @@ internal sealed partial class WindowsScreenCastWindow
     private readonly string _peerName;
     private readonly ConcurrentQueue<CvmdVideoFrame> _queue = new();
     private readonly SemaphoreSlim _frameSignal = new(0);
+    private CancellationTokenSource? _sampleCts = new();
     private readonly DispatcherQueue _dispatcher;
 
     private Window? _window;
@@ -88,7 +89,7 @@ internal sealed partial class WindowsScreenCastWindow
     {
         _dispatcher.TryEnqueue(() =>
         {
-            _closed = false;
+            _closed = false; while (_frameSignal.CurrentCount > 0) _frameSignal.Wait(0); _sampleCts?.Dispose(); _sampleCts = new CancellationTokenSource();
             _pipelineStarted = false;
             _gotFirstKeyframe = false;
             _startSwTicks = -1;
@@ -408,8 +409,7 @@ internal sealed partial class WindowsScreenCastWindow
                     request.Sample = sample;
                     return;
                 }
-                bool signaled = await _frameSignal.WaitAsync(150).ConfigureAwait(false);
-                if (!signaled && _closed) break;
+                try { await _frameSignal.WaitAsync(_sampleCts?.Token ?? CancellationToken.None).ConfigureAwait(false); } catch (OperationCanceledException) { break; }
             }
             request.Sample = null;
         }
@@ -434,7 +434,7 @@ internal sealed partial class WindowsScreenCastWindow
         if (_closed) return;
         _closed = true;
         _imeSink?.Dispose(); _imeSink = null; _ = _hub.SendImeControlAsync(_peerId, WinCastImeBridgeHelper.BuildImeResetEnvelope("window_closed"));
-        try { _frameSignal.Release(); } catch { }
+        try { _sampleCts?.Cancel(); } catch { }
         try { if (_streamSource is not null) _streamSource.SampleRequested -= OnSampleRequested; } catch { }
         try { _playerElement?.SetMediaPlayer(null); _player?.Pause(); if (_player is not null) _player.Source = null; _player?.Dispose(); } catch { }
         _player = null; _playerElement = null; _rootGrid = null; _metaText = null; _errorBanner = null; _streamSource = null; _window = null;

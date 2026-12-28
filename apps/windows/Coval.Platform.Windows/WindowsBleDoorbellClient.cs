@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices.WindowsRuntime;
+using Coval.Core.Session;
 using Windows.Devices.Bluetooth;
 using Windows.Devices.Bluetooth.Advertisement;
 using Windows.Devices.Bluetooth.GenericAttributeProfile;
@@ -48,10 +49,12 @@ public sealed class WindowsBleDoorbellClient : IDisposable
     private readonly string _diagPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Coval", "ble-diag.log");
     private BluetoothLEAdvertisementWatcher? _watcher;
+    private static readonly bool DiagEnabled = PowerAdaptivePolicy.IsDiagLoggingEnabled(Environment.GetEnvironmentVariable("COVAL_DIAG_LOG"));
     private volatile bool _disposed;
 
     private void LogDiag(string msg)
     {
+        if (!DiagEnabled) return;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_diagPath)!);
@@ -191,20 +194,23 @@ public sealed class WindowsBleDoorbellClient : IDisposable
         });
     }
 
-    private async Task PeriodicDiscoveryLoopAsync()
-    {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
-        try
-        {
-            while (await timer.WaitForNextTickAsync(_cts.Token).ConfigureAwait(false))
-            {
-                if (_getTrustedDeviceIds().Count > 0)
-                {
-                    await ConnectKnownPairedGattServicesAsync().ConfigureAwait(false);
-                }
+    private void UpdateWatcherPowerState() {
+        if (_disposed || _watcher is null) return;
+        bool pause = PowerAdaptivePolicy.ShouldPauseBleWatcher(_links.Count, _getTrustedDeviceIds().Count);
+        try {
+            if (pause && _watcher.Status == BluetoothLEAdvertisementWatcherStatus.Started) _watcher.Stop();
+            else if (!pause && _watcher.Status is BluetoothLEAdvertisementWatcherStatus.Stopped or BluetoothLEAdvertisementWatcherStatus.Created) _watcher.Start();
+        } catch { }
+    }
+
+    private async Task PeriodicDiscoveryLoopAsync() {
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(PowerAdaptivePolicy.BlePeriodicDiscoveryMs));
+        try {
+            while (await timer.WaitForNextTickAsync(_cts.Token).ConfigureAwait(false)) {
+                UpdateWatcherPowerState();
+                if (_getTrustedDeviceIds().Count > 0 && _links.Count < _getTrustedDeviceIds().Count) await ConnectKnownPairedGattServicesAsync().ConfigureAwait(false);
             }
-        }
-        catch { }
+        } catch { }
     }
 
     private async Task ConnectKnownPairedGattServicesAsync()
@@ -344,15 +350,12 @@ public sealed class WindowsBleDoorbellClient : IDisposable
             {
                 if (d.ConnectionStatus == BluetoothConnectionStatus.Disconnected)
                 {
-                    if (_links.TryRemove(key, out ActiveBleLink? removed))
-                    {
-                        removed.Dispose();
-                    }
+                    if (_links.TryRemove(key, out ActiveBleLink? removed)) { removed.Dispose(); UpdateWatcherPowerState(); }
                 }
             };
 
-            if (_links.TryAdd(key, link))
-            {
+            if (_links.TryAdd(key, link)) {
+                UpdateWatcherPowerState();
                 LogDiag($"BLE GATT connected key={key} dev={dev.Name} hasWakeChar={wakeChar is not null} hasP2pChar={p2pChar is not null} maintain={session?.MaintainConnection}");
                 if (wakeChar is not null)
                 {

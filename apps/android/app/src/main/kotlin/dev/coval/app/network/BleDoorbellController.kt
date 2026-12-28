@@ -48,6 +48,8 @@ class BleDoorbellController(
     private var gattServer: BluetoothGattServer? = null
     @Volatile
     private var isAdvertising = false
+    @Volatile
+    private var isLowPowerAdv = false
     private val isStarting = AtomicBoolean(false)
     private var receiverRegistered = false
 
@@ -177,12 +179,14 @@ class BleDoorbellController(
         startInternal()
     }
 
-    fun refreshAdvertisingIfPermitted() {
+    fun refreshAdvertisingIfPermitted(lowPower: Boolean = isLowPowerAdv) {
         if (!hasBlePermissions()) return
+        if (isAdvertising && isLowPowerAdv == lowPower) return
+        isLowPowerAdv = lowPower
         runCatching { advertiser?.stopAdvertising(advertiseCallback) }
         isAdvertising = false
         isStarting.set(false)
-        startInternal()
+        startInternal(lowPower)
     }
 
     fun stop() {
@@ -201,7 +205,7 @@ class BleDoorbellController(
     }
 
     @SuppressLint("MissingPermission")
-    private fun startInternal() {
+    private fun startInternal(lowPower: Boolean = isLowPowerAdv) {
         val btMgr = context.getSystemService(BluetoothManager::class.java) ?: return
         val adapter = btMgr.adapter ?: return
         if (!adapter.isEnabled) return
@@ -238,9 +242,11 @@ class BleDoorbellController(
                 AndroidIdentityStore.loadOrCreate().spkiFingerprint.copyOf(8)
             }.getOrElse { ByteArray(8) }
 
+            val advMode = if (lowPower) AdvertiseSettings.ADVERTISE_MODE_LOW_POWER else AdvertiseSettings.ADVERTISE_MODE_BALANCED
+            val txPower = if (lowPower) AdvertiseSettings.ADVERTISE_TX_POWER_LOW else AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM
             val settings = AdvertiseSettings.Builder()
-                .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED)
-                .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
+                .setAdvertiseMode(advMode)
+                .setTxPowerLevel(txPower)
                 .setConnectable(true)
                 .setTimeout(0)
                 .build()

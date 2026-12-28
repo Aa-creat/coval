@@ -37,6 +37,7 @@ internal static class LanPeerSasHelper
         string localDeviceId,
         int controlPort,
         Func<IPAddress?> getSubnetBroadcast,
+        Func<int> getBroadcastDelayMs,
         Action<PeerBeaconPayload, IPEndPoint> onBeacon,
         Action onError,
         CancellationToken ct)
@@ -57,7 +58,7 @@ internal static class LanPeerSasHelper
                         await discovery.BroadcastAsync(beacon, LanBeaconDiscovery.DefaultBeaconPort, ct);
                     }
                     catch { }
-                    try { await Task.Delay(2500, ct); } catch { break; }
+                    try { await Task.Delay(Math.Max(1000, getBroadcastDelayMs()), ct); } catch { break; }
                 }
             });
             while (!ct.IsCancellationRequested)

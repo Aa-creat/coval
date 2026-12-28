@@ -3,7 +3,9 @@ package dev.coval.app.network
 import android.os.Build
 import android.os.SystemClock
 import dev.coval.app.security.AndroidIdentityStore
+import dev.coval.app.security.AndroidTrustStore
 import dev.coval.core.session.BlackBoxLogger
+import dev.coval.core.session.PowerAdaptivePolicy
 import org.json.JSONObject
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -57,13 +59,19 @@ object LivePeerRegistry {
     var appForegroundActive: Boolean = false
         private set
 
+    @Volatile
+    internal var onBeaconModeChanged: (() -> Unit)? = null
+
     fun setStrangerDiscoveryActive(active: Boolean) {
         strangerDiscoveryActive = active
+        onBeaconModeChanged?.invoke()
         notifyChanged()
     }
 
     fun setAppForegroundActive(active: Boolean) {
+        if (appForegroundActive == active) return
         appForegroundActive = active
+        onBeaconModeChanged?.invoke()
     }
 
     fun onPeerDiscovered(peer: DiscoveredPeer) {
@@ -82,6 +90,7 @@ object LivePeerRegistry {
     fun markDisconnected(deviceId: String) {
         connectedIds.remove(deviceId)
         peerLinkKinds.remove(deviceId)
+        WanAutoDialCoordinator.notifyStateChanged()
         notifyChanged()
     }
 
@@ -143,17 +152,32 @@ class LanBeaconScanner(
                 val sock = DatagramSocket(null).apply {
                     reuseAddress = true
                     broadcast = true
-                    soTimeout = 1_500
                     bind(InetSocketAddress(beaconPort))
                 }
                 socket = sock
+                LivePeerRegistry.onBeaconModeChanged = { wakeReceiveLoop() }
                 val buf = ByteArray(2048)
                 var lastBroadcastMono = 0L
+                var currentTimeout = -1
 
                 while (running.get()) {
+                    val desiredTimeout = PowerAdaptivePolicy.lanBeaconSoTimeoutMs(
+                        LivePeerRegistry.strangerDiscoveryActive,
+                        LivePeerRegistry.appForegroundActive
+                    )
+                    if (desiredTimeout != currentTimeout) {
+                        sock.soTimeout = desiredTimeout
+                        currentTimeout = desiredTimeout
+                    }
                     val now = SystemClock.elapsedRealtime()
+                    val connected = LivePeerRegistry.connectedSnapshot()
+                    val hasDisconnectedTrusted = AndroidTrustStore.cachedSnapshot().any { it.deviceId !in connected }
                     if (localId.length == 64 &&
-                        (LivePeerRegistry.strangerDiscoveryActive || LivePeerRegistry.appForegroundActive) &&
+                        PowerAdaptivePolicy.shouldBroadcastLanBeacon(
+                            LivePeerRegistry.strangerDiscoveryActive,
+                            LivePeerRegistry.appForegroundActive,
+                            hasDisconnectedTrusted
+                        ) &&
                         now - lastBroadcastMono >= 2_500L
                     ) {
                         lastBroadcastMono = now
@@ -162,6 +186,7 @@ class LanBeaconScanner(
                     try {
                         val packet = DatagramPacket(buf, buf.size)
                         sock.receive(packet)
+                        if (packet.length <= 1) continue
                         val json = String(packet.data, 0, packet.length, StandardCharsets.UTF_8)
                         val obj = JSONObject(json)
                         if (obj.optInt("v") != 5) continue
@@ -197,8 +222,19 @@ class LanBeaconScanner(
 
     fun stop() {
         running.set(false)
+        LivePeerRegistry.onBeaconModeChanged = null
         runCatching { socket?.close() }
         socket = null
+    }
+
+    private fun wakeReceiveLoop() {
+        Thread({
+            runCatching {
+                DatagramSocket().use { tmp ->
+                    tmp.send(DatagramPacket(byteArrayOf(0), 1, InetAddress.getByName("127.0.0.1"), beaconPort))
+                }
+            }
+        }, "coval-beacon-wake").apply { isDaemon = true; start() }
     }
 
     private fun sendLocalBeacon(sock: DatagramSocket, localDeviceId: String) {

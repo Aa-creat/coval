@@ -73,6 +73,7 @@ object EdgeRelayConfigStore {
                 putString(KEY_TOKEN, token)
             }
         }.apply()
+        dev.coval.app.network.WanAutoDialCoordinator.notifyStateChanged()
     }
 }
 

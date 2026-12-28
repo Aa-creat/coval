@@ -1,5 +1,6 @@
 package dev.coval.app.service
 
+import java.util.concurrent.atomic.AtomicInteger
 import android.app.AlarmManager
 import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
@@ -30,6 +31,7 @@ import dev.coval.app.network.LivePeerRegistry
 import dev.coval.app.security.AndroidIdentityStore
 import dev.coval.app.security.AndroidTrustStore
 import dev.coval.core.session.BlackBoxLogger
+import dev.coval.core.session.PowerAdaptivePolicy
 import dev.coval.core.session.ReconnectStateMachine
 import java.io.File
 import java.net.Inet4Address
@@ -66,6 +68,8 @@ class LinkForegroundService : Service() {
         const val ACTION_USB_WAKE = "dev.coval.app.action.USB_WAKE"
         const val ACTION_ALARM_RECONNECT = "dev.coval.app.action.ALARM_RECONNECT"
         const val EXTRA_USB_PORT = "usb_port"
+        @Volatile var isScreenInteractive: Boolean = true
+            private set
 
         fun startSafely(context: Context, usbPort: Int = 0): Boolean {
             val intent = Intent(context, LinkForegroundService::class.java).apply {
@@ -90,6 +94,9 @@ class LinkForegroundService : Service() {
     private var powerManager: PowerManager? = null
     private var alarmManager: AlarmManager? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var shortWakeLock: PowerManager.WakeLock? = null
+    private val shortWakeLockRefCount = AtomicInteger(0)
+    private val shortWakeLockLock = Any()
     private val lastBgDialMono = HashMap<String, Long>()
     private val disconnectedSinceMono = HashMap<String, Long>()
     private val dialFailStreak = HashMap<String, Int>()
@@ -110,14 +117,17 @@ class LinkForegroundService : Service() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val action = intent?.action ?: return
             if (action == Intent.ACTION_SCREEN_OFF) {
-                bleDoorbell?.refreshAdvertisingIfPermitted()
+                isScreenInteractive = false
+                if (!PowerAdaptivePolicy.shouldHoldWifiLock(false, MediaCastForegroundService.isRunning)) releaseWifiLock()
+                bleDoorbell?.refreshAdvertisingIfPermitted(lowPower = true)
+                dev.coval.app.network.WanAutoDialCoordinator.notifyStateChanged()
                 return
             }
-            if (action == Intent.ACTION_SCREEN_ON ||
-                action == Intent.ACTION_USER_PRESENT ||
-                action == Intent.ACTION_POWER_CONNECTED
-            ) {
-                bleDoorbell?.startIfPermitted()
+            if (action == Intent.ACTION_SCREEN_ON || action == Intent.ACTION_USER_PRESENT || action == Intent.ACTION_POWER_CONNECTED) {
+                isScreenInteractive = true
+                if (PowerAdaptivePolicy.shouldHoldWifiLock(isScreenInteractive, MediaCastForegroundService.isRunning)) acquireWifiLock()
+                bleDoorbell?.refreshAdvertisingIfPermitted(lowPower = false)
+                dev.coval.app.network.WanAutoDialCoordinator.notifyStateChanged()
                 triggerReconnectNudge(action.substringAfterLast('.'))
             }
         }
@@ -152,6 +162,8 @@ class LinkForegroundService : Service() {
         blackBox = BlackBoxLogger(File(filesDir, "blackbox"))
         lanBeaconScanner = LanBeaconScanner(blackBox)
         powerManager = getSystemService(PowerManager::class.java)
+        isScreenInteractive = powerManager?.isInteractive ?: true
+        shortWakeLock = runCatching { powerManager?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "coval:short_op")?.apply { setReferenceCounted(false) } }.getOrNull()
         alarmManager = getSystemService(AlarmManager::class.java)
         connectivityManager = getSystemService(ConnectivityManager::class.java)
 
@@ -207,7 +219,7 @@ class LinkForegroundService : Service() {
         ContextCompat.registerReceiver(this, systemNudgeReceiver, nudgeFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
         runCatching { connectivityManager?.registerDefaultNetworkCallback(networkCallback) }
         WifiLinkFlusher.register(this, blackBox) { reason -> triggerReconnectNudge(reason) }
-        acquireWifiLock()
+        if (PowerAdaptivePolicy.shouldHoldWifiLock(isScreenInteractive, MediaCastForegroundService.isRunning)) acquireWifiLock()
 
         updateNotificationForConnectionState()
         attemptBackgroundReconnect(LivePeerRegistry.snapshot(), force = true)
@@ -271,8 +283,9 @@ class LinkForegroundService : Service() {
         runCatching { unregisterReceiver(systemNudgeReceiver) }
         runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
         WifiLinkFlusher.unregister(this)
-        runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
-        wifiLock = null
+        releaseWifiLock()
+        runCatching { if (shortWakeLock?.isHeld == true) shortWakeLock?.release() }
+        shortWakeLock = null
         blackBox.log(SystemClock.elapsedRealtime(), "info", "system", "link_fgs_stopped")
         super.onDestroy()
     }
@@ -280,32 +293,35 @@ class LinkForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun acquireWifiLock() {
+        if (wifiLock?.isHeld == true) return
         runCatching {
             val wm = applicationContext.getSystemService(WifiManager::class.java)
             @Suppress("DEPRECATION")
-            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-            } else {
-                WifiManager.WIFI_MODE_FULL_HIGH_PERF
-            }
-            wifiLock = wm?.createWifiLock(mode, "coval:link_keepalive")?.apply {
-                setReferenceCounted(false)
-                acquire()
-            }
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            wifiLock = (wifiLock ?: wm?.createWifiLock(mode, "coval:link_keepalive")?.apply { setReferenceCounted(false) })?.also { if (!it.isHeld) it.acquire() }
         }
     }
 
+    private fun releaseWifiLock() {
+        runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
+    }
+
     private fun withShortWakeLock(tag: String, timeoutMs: Long, block: () -> Unit) {
-        val wl = runCatching {
-            powerManager?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, tag)?.apply {
-                setReferenceCounted(false)
-                acquire(timeoutMs)
-            }
-        }.getOrNull()
+        if (powerManager?.isInteractive == true) { block(); return }
+        val wl = shortWakeLock
+        synchronized(shortWakeLockLock) {
+            shortWakeLockRefCount.incrementAndGet()
+            runCatching { wl?.acquire(timeoutMs) }
+        }
         try {
             block()
         } finally {
-            runCatching { if (wl?.isHeld == true) wl.release() }
+            synchronized(shortWakeLockLock) {
+                if (shortWakeLockRefCount.decrementAndGet() <= 0) {
+                    shortWakeLockRefCount.set(0)
+                    runCatching { if (wl?.isHeld == true) wl.release() }
+                }
+            }
         }
     }
 
