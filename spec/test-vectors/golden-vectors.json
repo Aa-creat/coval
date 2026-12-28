@@ -16,6 +16,12 @@
     "expectedScannerTagHex": "db7fd49e0f4cb6f2a9332ffd0128d44e0412b26abdccf17f1678afc748dcc9c0",
     "expectedHostTagHex": "754ef59e156e2040915f0c778beab6f97ae0f0c848188d9d3704324a15d351a4"
   },
+  "gboardBridgeSas": {
+    "clientNonceHex": "101112131415161718191a1b1c1d1e1f",
+    "hostNonceHex": "202122232425262728292a2b2c2d2e2f",
+    "covalCertSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "expectedSas4Digits": "9735"
+  },
   "fileIdentity": {
     "deviceId": "0f1e2d3c0f1e2d3c0f1e2d3c0f1e2d3c0f1e2d3c0f1e2d3c0f1e2d3c0f1e2d3c",
     "posixPath": "/storage/emulated/0/DCIM/2026:12:22*photo?.jpg ",

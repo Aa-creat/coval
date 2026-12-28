@@ -81,6 +81,7 @@ object EdgeRelayConfigStore {
             }
             putBoolean(KEY_LOCAL_STANDBY, config.localStandbyListenerEnabled)
         }.apply()
+        dev.coval.app.network.WanAutoDialCoordinator.notifyStateChanged()
     }
 }
 

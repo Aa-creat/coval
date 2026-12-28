@@ -15,7 +15,7 @@ internal sealed class LanHubEngine : IDisposable
 {
     public const int DefaultControlPort = 47820;
     public static readonly TimeSpan HeartbeatPingInterval = TimeSpan.FromSeconds(25);
-    public static readonly TimeSpan IdleReadTimeout = TimeSpan.FromSeconds(70);
+    public static readonly TimeSpan IdleReadTimeout = TimeSpan.FromSeconds(110);
     private readonly Dictionary<string, long> _lastAutoDialMonoMs = new(StringComparer.Ordinal);
     private readonly DeviceIdentity _identity;
     private readonly TrustStore _trustStore;

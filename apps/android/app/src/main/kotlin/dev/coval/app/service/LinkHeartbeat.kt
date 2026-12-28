@@ -11,7 +11,7 @@ import java.util.concurrent.atomic.AtomicLong
  * Application-level liveness probe for Android<->Android LAN links.
  * Kernel TCP keep-alive alone needs ~6 minutes to notice a peer that silently left
  * (e.g. tablet switched Wi-Fi while the phone is the hotspot), during which the stale link
- * blocks the cross-network relay. A 20s ping paired with a 50s read timeout bounds that to ~50s.
+ * blocks the cross-network relay. An adaptive 25s/45s ping paired with a 110s read timeout bounds silent link loss.
  */
 object LinkHeartbeat {
     const val PING_INTERVAL_MS = PowerAdaptivePolicy.MOBILE_HB_INTERACTIVE_MS

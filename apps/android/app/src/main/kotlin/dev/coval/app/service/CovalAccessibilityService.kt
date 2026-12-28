@@ -7,7 +7,9 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import dev.coval.app.media.AndroidScreenCastEngine
 import org.json.JSONObject
 import kotlin.math.hypot
@@ -141,5 +143,24 @@ class CovalAccessibilityService : AccessibilityService() {
                 svc.mainHandler.post { svc.handleInput(payload) }
             }
         }
-    }
+    
+        fun injectTextFallback(text: String): Boolean {
+            val svc = instance ?: return false
+            val focused = svc.rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+            val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
+            val ok = focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            @Suppress("DEPRECATION")
+            focused.recycle()
+            return ok
+        }
+
+        fun performPasteFallback(): Boolean {
+            val svc = instance ?: return false
+            val focused = svc.rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+            val ok = focused.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            @Suppress("DEPRECATION")
+            focused.recycle()
+            return ok
+        }
+}
 }

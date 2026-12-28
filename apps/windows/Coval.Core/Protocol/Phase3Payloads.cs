@@ -24,10 +24,50 @@ public sealed record InputEventPayload(
     [property: JsonPropertyName("dy")] float Dy = 0f,
     [property: JsonPropertyName("seq")] long Seq = 0);
 
+public sealed record ImeCommitPayload(
+    [property: JsonPropertyName("castSessionId")] string CastSessionId,
+    [property: JsonPropertyName("inputSeq")] long InputSeq,
+    [property: JsonPropertyName("text")] string Text);
+
+public sealed record ImeKeyPayload(
+    [property: JsonPropertyName("castSessionId")] string CastSessionId,
+    [property: JsonPropertyName("inputSeq")] long InputSeq,
+    [property: JsonPropertyName("key")] string Key,
+    [property: JsonPropertyName("mods")] IReadOnlyList<string>? Mods = null);
+
+public sealed record ImeActionPayload(
+    [property: JsonPropertyName("castSessionId")] string CastSessionId,
+    [property: JsonPropertyName("inputSeq")] long InputSeq,
+    [property: JsonPropertyName("action")] string Action,
+    [property: JsonPropertyName("waitClipSeq")] long WaitClipSeq = 0);
+
+public sealed record ImeStatePayload(
+    [property: JsonPropertyName("focused")] bool Focused,
+    [property: JsonPropertyName("inputSensitive")] bool InputSensitive = false,
+    [property: JsonPropertyName("isDefaultIme")] bool IsDefaultIme = false,
+    [property: JsonPropertyName("hideSoftInput")] bool HideSoftInput = false,
+    [property: JsonPropertyName("inputType")] int InputType = 0,
+    [property: JsonPropertyName("imeOptions")] int ImeOptions = 0);
+
+public sealed record ImeResetPayload(
+    [property: JsonPropertyName("castSessionId")] string CastSessionId,
+    [property: JsonPropertyName("reason")] string Reason);
+
+public sealed record ClipboardAckPayload(
+    [property: JsonPropertyName("sourcePeerId")] string SourcePeerId,
+    [property: JsonPropertyName("clipSeq")] long ClipSeq,
+    [property: JsonPropertyName("applied")] bool Applied);
+
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     WriteIndented = false)]
 [JsonSerializable(typeof(RtcSignalPayload))]
 [JsonSerializable(typeof(InputEventPayload))]
+[JsonSerializable(typeof(ImeCommitPayload))]
+[JsonSerializable(typeof(ImeKeyPayload))]
+[JsonSerializable(typeof(ImeActionPayload))]
+[JsonSerializable(typeof(ImeStatePayload))]
+[JsonSerializable(typeof(ImeResetPayload))]
+[JsonSerializable(typeof(ClipboardAckPayload))]
 public sealed partial class Phase3JsonContext : JsonSerializerContext;

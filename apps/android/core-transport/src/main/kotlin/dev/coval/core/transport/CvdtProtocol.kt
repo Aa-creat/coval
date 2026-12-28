@@ -61,7 +61,7 @@ data class DataTransportProfile(
     val maxConcurrentConns: Int
 ) {
     companion object {
-        val LAN_DEFAULT = DataTransportProfile(256 * 1024, 2, 4)
+        val LAN_DEFAULT = DataTransportProfile(256 * 1024, 10, 6)
         val WAN_MEDIA_ACTIVE = DataTransportProfile(32 * 1024, 0, 1)
     }
 }

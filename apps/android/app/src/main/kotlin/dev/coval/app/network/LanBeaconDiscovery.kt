@@ -90,6 +90,7 @@ object LivePeerRegistry {
     fun markDisconnected(deviceId: String) {
         connectedIds.remove(deviceId)
         peerLinkKinds.remove(deviceId)
+        WanAutoDialCoordinator.notifyStateChanged()
         notifyChanged()
     }
 

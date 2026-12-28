@@ -93,6 +93,15 @@
             </intent-filter>
         </provider>
 
+        <!-- Exported Gatekeeper Binder Service for Gboard Synergy Bridge (live single-signer SHA-256 cert pinning) -->
+        <service
+            android:name=".ime.CovalGboardBridgeService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="dev.coval.app.action.BIND_GBOARD_BRIDGE" />
+            </intent-filter>
+        </service>
+
         <!-- On-demand isolated IME process for native cross-screen Chinese/Unicode input -->
         <service
             android:name=".ime.BridgeInputMethodService"

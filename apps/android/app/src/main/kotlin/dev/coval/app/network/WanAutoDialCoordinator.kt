@@ -31,8 +31,9 @@ object WanAutoDialCoordinator {
     private val activeSenders = ConcurrentHashMap<String, (String) -> Unit>()
     private val confirmedPeers = ConcurrentHashMap.newKeySet<String>()
     private val guardLock = Object()
+    private var stateVersion: Long = 0L
 
-    fun notifyStateChanged() { synchronized(guardLock) { guardLock.notifyAll() } }
+    fun notifyStateChanged() { synchronized(guardLock) { stateVersion++; guardLock.notifyAll() } }
 
     fun isWanConnected(peerId: String): Boolean =
         confirmedPeers.contains(peerId) && activeClients[peerId]?.isOpen == true
@@ -45,6 +46,7 @@ object WanAutoDialCoordinator {
 
     fun closeAllRelays() {
         activeClients.keys.toList().forEach { closeRelay(it) }
+        notifyStateChanged()
     }
 
     fun derivePairKey32(localDeviceId: String, remoteDeviceId: String): ByteArray {
@@ -61,6 +63,7 @@ object WanAutoDialCoordinator {
         Thread({
             var retryTicks = 0
             while (true) {
+                val versionBeforeEval = synchronized(guardLock) { stateVersion }
                 var waitMs = PowerAdaptivePolicy.WAN_PARK_INDEFINITELY_MS
                 runCatching {
                     val cfg = EdgeRelayConfigStore.load(appCtx)
@@ -96,7 +99,9 @@ object WanAutoDialCoordinator {
                     waitMs = PowerAdaptivePolicy.wanGuardWaitMs(hasCfg, allOnLan, anyWanOpen, LinkForegroundService.isScreenInteractive, retryTicks, deepStandby)
                 }
                 synchronized(guardLock) {
-                    runCatching { if (waitMs <= 0L) guardLock.wait() else guardLock.wait(waitMs) }
+                    if (stateVersion == versionBeforeEval) {
+                        runCatching { if (waitMs <= 0L) guardLock.wait() else guardLock.wait(waitMs) }
+                    }
                 }
             }
         }, "CovalWanRelayGuard").apply { isDaemon = true; start() }
