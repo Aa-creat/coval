@@ -55,6 +55,7 @@ class MediaCastForegroundService : Service() {
         private const val CHANNEL_ID = "coval_media_channel"
         private const val NOTIFICATION_ID = 1002
         const val ACTION_STOP = "dev.coval.app.action.STOP_MEDIA_CAST"
+        const val ACTION_SWITCH_VCAM_FACING = "dev.coval.app.action.SWITCH_VCAM_FACING"
         const val EXTRA_STOP_TARGET = "stop_target"
         const val STOP_TARGET_ALL = "all"
         const val STOP_TARGET_CAST = "screen_cast"
@@ -74,13 +75,23 @@ class MediaCastForegroundService : Service() {
 
     private var castEngine: AndroidScreenCastEngine? = null
     private var virtualCamStreamer: dev.coval.app.media.AndroidVirtualCamStreamer? = null
+    private var vcamPeerId: String? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_SWITCH_VCAM_FACING) {
+            val peerId = vcamPeerId
+            if (virtualCamStreamer != null && !peerId.isNullOrBlank()) {
+                val useFront = intent.getBooleanExtra(EXTRA_USE_FRONT_CAMERA, false)
+                launchVirtualCam(peerId, useFront)
+            }
+            return START_NOT_STICKY
+        }
         if (intent?.action == ACTION_STOP) {
             val target = intent.getStringExtra(EXTRA_STOP_TARGET) ?: STOP_TARGET_ALL
             if (target == STOP_TARGET_VCAM || target == STOP_TARGET_ALL) {
                 virtualCamStreamer?.stop()
                 virtualCamStreamer = null
+                vcamPeerId = null
                 AndroidMediaSessionHub.setVirtualCamActive(false)
             }
             if (target == STOP_TARGET_CAST || target == STOP_TARGET_ALL) {
@@ -103,7 +114,7 @@ class MediaCastForegroundService : Service() {
             MediaFgsTypePolicy.computeDynamicTypeMask(
                 hasActiveMediaProjectionToken = hasProjection || castEngine != null,
                 isCameraStreamingAndGranted = hasCamera || virtualCamStreamer != null,
-                isMicStreamingAndGranted = hasMic
+                isMicStreamingAndGranted = hasMic && (hasProjection || castEngine != null)
             )
         }.getOrElse {
             stopSelf()
@@ -138,29 +149,38 @@ class MediaCastForegroundService : Service() {
 
         if (hasProjection) {
             startScreenProjectionIfProvided(intent)
-        } else if (hasCamera) {
-            startVirtualCameraIfProvided(intent, hasMic)
+        }
+        if (hasCamera) {
+            startVirtualCameraIfProvided(intent)
         }
         return START_NOT_STICKY
     }
 
-    private fun startVirtualCameraIfProvided(intent: Intent?, enableMic: Boolean) {
+    private fun startVirtualCameraIfProvided(intent: Intent?) {
         val peerId = intent?.getStringExtra(EXTRA_PEER_ID).orEmpty()
         if (peerId.isBlank()) {
-            stopSelf()
+            if (castEngine == null) stopSelf()
             return
         }
         val useFront = intent?.getBooleanExtra(EXTRA_USE_FRONT_CAMERA, false) ?: false
+        launchVirtualCam(peerId, useFront)
+    }
+
+    private fun launchVirtualCam(peerId: String, useFront: Boolean) {
         virtualCamStreamer?.stop()
+        vcamPeerId = peerId
         lateinit var streamer: dev.coval.app.media.AndroidVirtualCamStreamer
         streamer = dev.coval.app.media.AndroidVirtualCamStreamer(
             context = this,
             peerId = peerId,
             useFrontCamera = useFront,
-            enableMic = enableMic,
+            onError = { err ->
+                android.util.Log.e("CovalVCam", "Virtual cam error: $err (peer=$peerId front=$useFront)")
+            },
             onStopped = {
                 if (virtualCamStreamer === streamer) {
                     virtualCamStreamer = null
+                    vcamPeerId = null
                     AndroidMediaSessionHub.setVirtualCamActive(false)
                     if (castEngine == null) stopSelf()
                 }
@@ -171,6 +191,7 @@ class MediaCastForegroundService : Service() {
         AndroidMediaSessionHub.setVirtualCamActive(ok)
         if (!ok) {
             virtualCamStreamer = null
+            vcamPeerId = null
             if (castEngine == null) stopSelf()
         }
     }
