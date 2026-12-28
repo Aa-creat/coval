@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material3.Button
@@ -30,13 +31,14 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import dev.coval.app.ime.CovalGboardBridgeSecurity
 
 /**
  * Settings card for Gboard Synergy Bridge pairing & status.
- * Provides a dedicated focusable text field while pairing is active so users can summon Gboard,
- * tap the Coval Access Point, and verify the auto-entered 4-digit SAS code in place.
+ * Provides a dedicated focusable numeric text field while pairing is active so users can summon
+ * Gboard, tap the Coval Access Point, and verify the 4-digit SAS code in place.
  */
 @Composable
 fun GboardBridgeSettingsCard() {
@@ -50,12 +52,10 @@ fun GboardBridgeSettingsCard() {
         CovalGboardBridgeSecurity.init(context)
     }
 
-    LaunchedEffect(state.isPairingArmed) {
-        if (state.isPairingArmed) {
+    LaunchedEffect(state.isPairingArmed, state.pendingRequest) {
+        if (state.isPairingArmed && state.pendingRequest == null) {
             pairingInputText = ""
-            runCatching { pairingFocusRequester.requestFocus() }
-            keyboardController?.show()
-        } else if (state.pendingRequest == null) {
+        } else if (!state.isPairingArmed && state.pendingRequest == null) {
             pairingInputText = ""
         }
     }
@@ -104,22 +104,34 @@ fun GboardBridgeSettingsCard() {
 
             val pending = state.pendingRequest
             if (state.isPairingArmed || pending != null) {
+                LaunchedEffect(state.isPairingArmed) {
+                    if (state.isPairingArmed) {
+                        val focused = runCatching {
+                            pairingFocusRequester.requestFocus()
+                            true
+                        }.getOrDefault(false)
+                        if (focused) {
+                            keyboardController?.show()
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = pairingInputText,
-                    onValueChange = { pairingInputText = it.take(32) },
+                    onValueChange = { pairingInputText = it.take(16) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .focusRequester(pairingFocusRequester),
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     shape = RoundedCornerShape(16.dp),
                     label = { Text("拉起 Gboard 配对输入框") },
                     placeholder = { Text("点此拉起 Gboard，点击工具栏「Coval 协同」") },
                     supportingText = {
-                        val enteredCode = pairingInputText.filter { it.isDigit() }
-                        val matched = pending != null && enteredCode == pending.sas4Digits
+                        val matched = pending != null && pairingInputText.trim() == pending.sas4Digits
                         Text(
                             when {
-                                matched -> "Gboard 已自动填入配对码 ${pending.sas4Digits}，核对一致可直接批准。"
+                                matched -> "已匹配配对码 ${pending.sas4Digits}，核对一致可直接批准。"
                                 pending != null -> "核对上方 4 位配对码后点击批准即可完成配对。"
                                 else -> "点击工具栏「Coval 协同」后会自动发起握手并填入 4 位配对码。"
                             }
