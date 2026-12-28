@@ -2,7 +2,7 @@
 
 Coval 是一套面向个人多设备的原生跨平台协同套件，融合 **Tier 1（无特权常驻互联底座）** 与 **Tier 2（按需 UID 2000 特权深度控制）**，原生支持 **N-to-N 多设备协同拓扑**（Windows 11 ↔ Android、Android ↔ Android、Windows ↔ Windows 及 3+ 设备同时在线）。
 
-> **当前阶段**：`Phase 0 — 契约冻结与双端骨架`（架构冻结基线：[docs/architecture.md](docs/architecture.md)，阶段门禁与连续性追踪：[PROJECT_STATUS.md](PROJECT_STATUS.md)）。
+> **当前阶段**：`Phase 3 — 双端同栈 SCTP 音视频与跨网（收尾中）`（架构冻结基线：[docs/architecture.md](docs/architecture.md)，阶段门禁与连续性追踪：[PROJECT_STATUS.md](PROJECT_STATUS.md)）。
 
 ---
 
@@ -18,7 +18,7 @@ Coval 是一套面向个人多设备的原生跨平台协同套件，融合 **Ti
   - 薄 NDK 媒体与跨网传输核 `libcoval_rtc.so`（零上游源码 Fork 静态集成 `libdatachannel + MbedTLS 3.x + libopus`，链接期 `-Wl,--wrap=bind` 线程无关多网卡 `android_setsocknetwork` 绑定）；
   - Tier 2 单包三路激活（内置 `libadb.so` 无线调试 / PC USB / Shizuku）拉起 UID 2000 `CovalAgentMain` + `CleanupWatchdogMain`，走 SELinux 100% 合规的 `Binder + socketpair FD` 通道。
 - **零写盘边缘辅助层（`infra/coval-edge/`）**：
-  - Cloudflare Workers + 两类纯内存 RAM-only Durable Object（`WakeGateDO` 15 分钟原子冷却 FCM 唤醒 + `SignalBoxDO` 30 秒自毁端到端加密 ICE 信箱）；UnifiedPush 由拨号端直推（零 SSRF）；离线自动退化为局域网 + BLE 门铃。
+  - Cloudflare Workers + 两类纯内存 RAM-only Durable Object（`WakeGateDO` 15 分钟原子冷却 FCM 唤醒 + `SignalBoxDO` 30 秒自毁端到端加密 ICE 信箱与 `/v1/relay/{roomId}` WSS 443 Hibernation 加密中继 + `/v1/turn-credentials`）；双端 `WanAutoDialCoordinator` 支持 P2P WebRTC（`WanBackoffScheduler` 32 KiB 退让）优先、对称 NAT/无原生库自动无缝降级 WSS 443、同 Wi-Fi 恢复自动回切 LAN；离线自动退化为局域网 + BLE/Wi-Fi Direct 门铃。
 
 ---
 

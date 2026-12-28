@@ -12,6 +12,7 @@ import dev.coval.core.session.PowerAdaptivePolicy
 import dev.coval.app.ui.EdgeRelayConfigStore
 import dev.coval.core.transport.EdgeDoorbellClient
 import dev.coval.core.transport.EdgeRelayWebSocketClient
+import dev.coval.core.transport.WanBackoffScheduler
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
@@ -20,32 +21,43 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Cross-network E2EE WSS 443 relay coordinator (works through any Symmetric NAT, 5G, or proxy).
- * Automatically maintains a lightweight Hibernation-backed WebSocket relay for trusted peers
- * whenever they are not directly connected on LAN.
+ * Cross-network coordinator: prefers P2P WebRTC DataChannel (via SignalBoxDO ICE/STUN/TURN
+ * with WanBackoffScheduler 32 KiB backoff), seamlessly falling back to E2EE WSS 443 relay
+ * (works through any Symmetric NAT, 5G, or proxy) whenever native WebRTC is unavailable or
+ * ICE fails. Automatically yields back to LAN when the same Wi-Fi returns.
  */
 object WanAutoDialCoordinator {
     private val executor = Executors.newCachedThreadPool()
     private val passiveStarted = AtomicBoolean(false)
+    private val activeP2pSessions = ConcurrentHashMap<String, WanWebRtcSession>()
     private val activeClients = ConcurrentHashMap<String, EdgeRelayWebSocketClient>()
     private val activeSenders = ConcurrentHashMap<String, (String) -> Unit>()
     private val confirmedPeers = ConcurrentHashMap.newKeySet<String>()
     private val guardLock = Object()
     private var stateVersion: Long = 0L
 
+    val backoffScheduler = WanBackoffScheduler()
+
+    fun setMediaActive(active: Boolean) = backoffScheduler.setMediaActive(active)
+    fun updateRtt(srttMs: Double, minRttMs: Double) = backoffScheduler.updateRtt(srttMs, minRttMs)
+
     fun notifyStateChanged() { synchronized(guardLock) { stateVersion++; guardLock.notifyAll() } }
 
+    fun isP2pConnected(peerId: String): Boolean =
+        activeP2pSessions[peerId]?.isOpen == true
+
     fun isWanConnected(peerId: String): Boolean =
-        confirmedPeers.contains(peerId) && activeClients[peerId]?.isOpen == true
+        isP2pConnected(peerId) || (confirmedPeers.contains(peerId) && activeClients[peerId]?.isOpen == true)
 
     fun closeRelay(peerId: String) {
         confirmedPeers.remove(peerId)
+        activeP2pSessions.remove(peerId)?.close()
         activeClients.remove(peerId)?.close()
         notifyStateChanged()
     }
 
     fun closeAllRelays() {
-        activeClients.keys.toList().forEach { closeRelay(it) }
+        (activeP2pSessions.keys + activeClients.keys).distinct().forEach { closeRelay(it) }
         notifyStateChanged()
     }
 
@@ -76,11 +88,20 @@ object WanAutoDialCoordinator {
                         for (p in trusted) {
                             val hasLan = UsbHandshakeRunner.hasActiveClient(p.deviceId) || AndroidPeerServer.hasActiveInbound(p.deviceId)
                             if (hasLan) {
-                                if (activeClients.containsKey(p.deviceId)) closeRelay(p.deviceId)
+                                if (activeP2pSessions.containsKey(p.deviceId) || activeClients.containsKey(p.deviceId)) closeRelay(p.deviceId)
                             } else if (!UsbHandshakeRunner.isUserDisconnected(p.deviceId)) {
                                 allOnLan = false
+                                val existingP2p = activeP2pSessions[p.deviceId]
                                 val existing = activeClients[p.deviceId]
-                                if (existing == null || !existing.isOpen) {
+                                if (existingP2p?.isOpen == true) {
+                                    anyWanOpen = true
+                                    val ping = JSONObject().apply {
+                                        put("v", 5); put("id", "p2p-ping-${System.nanoTime()}")
+                                        put("monoMs", SystemClock.elapsedRealtime()); put("type", "ping")
+                                        put("payload", JSONObject().put("origin", "android-p2p"))
+                                    }.toString()
+                                    if (!existingP2p.sendControl(ping)) existingP2p.close()
+                                } else if (existing == null || !existing.isOpen) {
                                     ensureRelayConnectedAsync(appCtx, p.deviceId, p.deviceName)
                                 } else {
                                     anyWanOpen = true
@@ -109,7 +130,38 @@ object WanAutoDialCoordinator {
 
     fun pollIncomingOfferAsync(context: Context, peerId: String) {
         val peerName = AndroidTrustStore.loadAll(context).firstOrNull { it.deviceId == peerId }?.deviceName ?: "跨网设备"
-        ensureRelayConnectedAsync(context, peerId, peerName)
+        val cfg = EdgeRelayConfigStore.load(context)
+        if (cfg.baseUrl.isBlank()) return
+        if (isWanConnected(peerId)) return
+        val appCtx = context.applicationContext
+        executor.execute {
+            if (isWanConnected(peerId)) return@execute
+            val localId = runCatching { AndroidIdentityStore.loadOrCreate().deviceId }.getOrNull() ?: return@execute
+            val pairKey = derivePairKey32(localId, peerId)
+            val pfx = clientPfx(appCtx)
+            val p2p = WanWebRtcSession.tryAcceptIncomingOffer(
+                peerId = peerId,
+                peerName = peerName,
+                pairKey32 = pairKey,
+                baseUrl = cfg.baseUrl,
+                bearerToken = cfg.issueToken.takeIf { it.isNotBlank() },
+                clientPfxFile = pfx,
+                backoff = backoffScheduler,
+                onClosed = { pid ->
+                    activeP2pSessions.remove(pid)
+                    if (!isWanConnected(pid) && !UsbHandshakeRunner.hasActiveClient(pid) && !AndroidPeerServer.hasActiveInbound(pid)) {
+                        LivePeerRegistry.markDisconnected(pid)
+                    }
+                    notifyStateChanged()
+                }
+            )
+            if (p2p != null) {
+                activeP2pSessions.put(peerId, p2p)?.close()
+                notifyStateChanged()
+            } else {
+                ensureRelayConnectedAsync(appCtx, peerId, peerName)
+            }
+        }
     }
 
     fun tryStartWanOfferAsync(

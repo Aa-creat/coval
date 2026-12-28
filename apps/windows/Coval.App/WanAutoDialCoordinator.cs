@@ -8,13 +8,16 @@ using System.Text.Json;
 using Coval.Core.Doorbell;
 using Coval.Core.Protocol;
 using Coval.Core.Session;
+using Coval.Core.Transport;
 using Coval.Platform.Windows;
 
 namespace Coval.App;
 
 /// <summary>
-/// Cross-network E2EE WSS 443 relay coordinator (works through any Symmetric NAT, 5G, or proxy)
-/// while strictly preserving the PC's active Wi-Fi adapter (never disconnects or switches Wi-Fi).
+/// Cross-network coordinator: prefers P2P WebRTC DataChannel (via SignalBoxDO ICE/STUN/TURN
+/// with WanBackoffScheduler 32 KiB backoff), seamlessly falling back to E2EE WSS 443 relay
+/// when datachannel.dll is unavailable or ICE fails (Symmetric NAT, 5G, proxy).
+/// Strictly preserves the PC's active Wi-Fi adapter (never disconnects or switches Wi-Fi).
 /// </summary>
 internal static class WanAutoDialCoordinator
 {
@@ -41,6 +44,10 @@ internal static class WanAutoDialCoordinator
     private static readonly ConcurrentDictionary<string, long> LastFallbackMs = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> PeerDialLocks = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<string, ActiveWanRelay> ActiveRelays = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, WanWebRtcSession> ActiveP2pSessions = new(StringComparer.Ordinal);
+    public static WanBackoffScheduler BackoffScheduler { get; } = new();
+    public static void SetMediaActive(bool active) => BackoffScheduler.SetMediaActive(active);
+    public static void UpdateRtt(double srttMs, double minRttMs) => BackoffScheduler.UpdateRtt(srttMs, minRttMs);
     private static readonly string DiagPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Coval", "ble-diag.log");
 
@@ -56,11 +63,16 @@ internal static class WanAutoDialCoordinator
         catch { }
     }
 
+    public static bool IsP2pPeerConnected(string peerId) =>
+        ActiveP2pSessions.TryGetValue(peerId, out WanWebRtcSession? p) && p.IsConnected;
+
     public static bool IsWanPeerConnected(string peerId) =>
-        ActiveRelays.TryGetValue(peerId, out ActiveWanRelay? r) && r.PeerConfirmedOnline && r.Socket.State == WebSocketState.Open;
+        IsP2pPeerConnected(peerId) ||
+        (ActiveRelays.TryGetValue(peerId, out ActiveWanRelay? r) && r.PeerConfirmedOnline && r.Socket.State == WebSocketState.Open);
 
     public static string ResolveActiveLinkLabel(string peerId)
     {
+        if (IsP2pPeerConnected(peerId)) return "跨网 P2P";
         if (IsWanPeerConnected(peerId)) return "跨网直连";
         try
         {
@@ -85,12 +97,13 @@ internal static class WanAutoDialCoordinator
 
     public static void CloseWanSession(string peerId)
     {
+        if (ActiveP2pSessions.TryRemove(peerId, out WanWebRtcSession? p2p)) p2p.Dispose();
         if (ActiveRelays.TryRemove(peerId, out ActiveWanRelay? old)) old.Dispose();
     }
 
     public static void CloseAllWanSessions()
     {
-        foreach (string peerId in ActiveRelays.Keys.ToList()) CloseWanSession(peerId);
+        foreach (string peerId in ActiveP2pSessions.Keys.Union(ActiveRelays.Keys).ToList()) CloseWanSession(peerId);
     }
 
     public static byte[] DerivePairKey32(string localDeviceId, string remoteDeviceId)
@@ -141,6 +154,18 @@ internal static class WanAutoDialCoordinator
             }
 
             // Strict rule: NEVER switch or disconnect the PC's Wi-Fi adapter.
+            byte[] pairKey = DerivePairKey32(localDeviceId, peerId);
+            WanWebRtcSession? p2p = await WanWebRtcSession.TryConnectOfferAsync(
+                synergyHub, peerId, peerDisplayName, pairKey, baseUri, cfg.IssueToken, bleClient, BackoffScheduler,
+                onWanConnected, pid => { ActiveP2pSessions.TryRemove(pid, out _); onWanDisconnected(pid); }, LogWan, ct).ConfigureAwait(false);
+            if (p2p is not null)
+            {
+                if (ActiveP2pSessions.TryRemove(peerId, out WanWebRtcSession? prevP2p)) prevP2p.Dispose();
+                ActiveP2pSessions[peerId] = p2p;
+                onStatus($"已通过 P2P 直连「{peerDisplayName}」");
+                return true;
+            }
+
             return await ConnectWssRelayAsync(synergyHub, localDeviceId, peerId, peerDisplayName, baseUri, cfg.IssueToken, bleClient, onWanConnected, onWanDisconnected, onStatus, ct).ConfigureAwait(false);
         }
         finally { peerLock.Release(); }

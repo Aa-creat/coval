@@ -1,8 +1,19 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Coval.Core.Transport;
 
 namespace Coval.Transport.WebRtc;
+
+public static class RtcPeerState
+{
+    public const int New = 0;
+    public const int Connecting = 1;
+    public const int Connected = 2;
+    public const int Disconnected = 3;
+    public const int Failed = 4;
+    public const int Closed = 5;
+}
 
 /// <summary>
 /// Zero-reflection, PublishTrimmed-safe wrapper around libdatachannel PeerConnection
@@ -104,6 +115,29 @@ public sealed class RtcPeerSession : IDisposable
         int dc = _videoDcId;
         if (dc < 0 || Volatile.Read(ref _disposed) != 0) return 0;
         return Math.Max(0, RtcNative.RtcGetBufferedAmount(dc));
+    }
+
+    public long GetControlBufferedBytes()
+    {
+        int dc = _ctrlDcId;
+        if (dc < 0 || Volatile.Read(ref _disposed) != 0) return 0;
+        return Math.Max(0, RtcNative.RtcGetBufferedAmount(dc));
+    }
+
+    public bool TrySendControlWithBackoff(ReadOnlySpan<byte> payload, WanBackoffScheduler scheduler)
+    {
+        if (scheduler.ShouldPauseBulkData(GetControlBufferedBytes())) return false;
+        int allowed = scheduler.ComputeNextChunkSize(payload.Length, GetControlBufferedBytes());
+        if (allowed <= 0 || allowed < payload.Length) return false;
+        return TrySendControl(payload);
+    }
+
+    public bool TrySendVideoWithBackoff(ReadOnlySpan<byte> packet, WanBackoffScheduler scheduler)
+    {
+        if (scheduler.ShouldPauseBulkData(GetVideoBufferedBytes())) return false;
+        int allowed = scheduler.ComputeNextChunkSize(packet.Length, GetVideoBufferedBytes());
+        if (allowed <= 0) return false;
+        return TrySendVideoFragment(packet.Length <= allowed ? packet : packet[..allowed]);
     }
 
     public void Dispose()
