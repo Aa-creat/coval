@@ -67,7 +67,7 @@ internal static partial class EdgeSettingsStore
         }
     }
 
-    private static unsafe string UnprotectDpapiBase64(string b64)
+    internal static unsafe string UnprotectDpapiBase64(string b64)
     {
         if (string.IsNullOrWhiteSpace(b64)) return string.Empty;
         try

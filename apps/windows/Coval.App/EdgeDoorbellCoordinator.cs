@@ -4,6 +4,7 @@ using System.Text;
 using Coval.Core.Doorbell;
 using Coval.Core.Protocol;
 using Coval.Core.Security;
+using Coval.Platform.Windows;
 
 namespace Coval.App;
 
@@ -47,8 +48,8 @@ internal static class EdgeDoorbellCoordinator
         {
             try
             {
-                byte[] plain = ProtectedData.Unprotect(File.ReadAllBytes(DpapiTicketsPath), null, DataProtectionScope.CurrentUser);
-                return Encoding.UTF8.GetString(plain);
+                string decoded = EdgeSettingsStore.UnprotectDpapiBase64(Convert.ToBase64String(File.ReadAllBytes(DpapiTicketsPath)));
+                if (!string.IsNullOrEmpty(decoded)) return decoded;
             }
             catch { }
         }
