@@ -211,7 +211,7 @@ public sealed class WindowsBleDoorbellClient : IDisposable
         try {
             while (await timer.WaitForNextTickAsync(_cts.Token).ConfigureAwait(false)) {
                 UpdateWatcherPowerState();
-                if (_isDeepStandby?.Invoke() != true && _getTrustedDeviceIds().Count > 0 && _links.Count < _getTrustedDeviceIds().Count) await ConnectKnownPairedGattServicesAsync().ConfigureAwait(false);
+                if (PowerAdaptivePolicy.ShouldKeepLocalStandbyListeners(_isDeepStandby?.Invoke() == true, _isLocalStandbyEnabled?.Invoke() == true) && _getTrustedDeviceIds().Count > 0 && _links.Count < _getTrustedDeviceIds().Count) await ConnectKnownPairedGattServicesAsync().ConfigureAwait(false);
             }
         } catch { }
     }

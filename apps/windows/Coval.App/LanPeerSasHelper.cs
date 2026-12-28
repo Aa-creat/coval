@@ -40,7 +40,8 @@ internal static class LanPeerSasHelper
         Func<int> getBroadcastDelayMs,
         Action<PeerBeaconPayload, IPEndPoint> onBeacon,
         Action onError,
-        CancellationToken ct)
+        CancellationToken ct,
+        SemaphoreSlim? standbyWake = null)
     {
         try
         {
@@ -62,7 +63,7 @@ internal static class LanPeerSasHelper
                         }
                         catch { }
                     }
-                    try { await Task.Delay(delayMs > 0 ? Math.Max(1000, delayMs) : 30_000, ct); } catch { break; }
+                    try { if (delayMs > 0) await Task.Delay(Math.Max(1000, delayMs), ct); else if (standbyWake is not null) await standbyWake.WaitAsync(ct); else await Task.Delay(30_000, ct); } catch { break; }
                 }
             });
             while (!ct.IsCancellationRequested)

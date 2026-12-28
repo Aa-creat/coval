@@ -67,6 +67,8 @@ class LinkForegroundService : Service() {
             private set
         @Volatile var isDeepStandby: Boolean = false
             private set
+        @Volatile private var activeInstance: LinkForegroundService? = null
+        fun refreshStandbyListenersNow(context: Context) { activeInstance?.applyStandbyListenerSetting(dev.coval.app.ui.EdgeRelayConfigStore.load(context).localStandbyListenerEnabled) }
 
         fun startSafely(context: Context, usbPort: Int = 0): Boolean {
             val intent = Intent(context, LinkForegroundService::class.java).apply {
@@ -154,6 +156,7 @@ class LinkForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         dev.coval.app.security.AndroidDeviceInfo.init(applicationContext)
         dev.coval.app.security.AndroidTrustStore.init(applicationContext)
         AndroidSynergyHub.init(applicationContext)
@@ -284,6 +287,7 @@ class LinkForegroundService : Service() {
         WifiLinkFlusher.unregister(this)
         releaseWifiLock()
         runCatching { if (shortWakeLock?.isHeld == true) shortWakeLock?.release() }
+        activeInstance = null
         shortWakeLock = null
         blackBox.log(SystemClock.elapsedRealtime(), "info", "system", "link_fgs_stopped")
         super.onDestroy()
@@ -306,29 +310,22 @@ class LinkForegroundService : Service() {
     private fun withShortWakeLock(tag: String, timeoutMs: Long, block: () -> Unit) {
         if (powerManager?.isInteractive == true) { block(); return }
         val wl = shortWakeLock
-        synchronized(shortWakeLockLock) {
-            shortWakeLockRefCount.incrementAndGet()
-            runCatching { wl?.acquire(timeoutMs) }
-        }
-        try {
-            block()
-        } finally {
-            synchronized(shortWakeLockLock) {
-                if (shortWakeLockRefCount.decrementAndGet() <= 0) {
-                    shortWakeLockRefCount.set(0)
-                    runCatching { if (wl?.isHeld == true) wl.release() }
-                }
-            }
-        }
+        synchronized(shortWakeLockLock) { shortWakeLockRefCount.incrementAndGet(); runCatching { wl?.acquire(timeoutMs) } }
+        try { block() } finally { synchronized(shortWakeLockLock) { if (shortWakeLockRefCount.decrementAndGet() <= 0) { shortWakeLockRefCount.set(0); runCatching { if (wl?.isHeld == true) wl.release() } } } }
     }
 
     private fun exitDeepStandby() {
         allDisconnectedSinceMono = 0L
-        if (isDeepStandby) {
-            isDeepStandby = false
-            lanBeaconScanner.start(); bleDoorbell?.startIfPermitted()
-            dev.coval.app.network.WanAutoDialCoordinator.notifyStateChanged()
+        if (isDeepStandby) { isDeepStandby = false; lanBeaconScanner.start(); bleDoorbell?.startIfPermitted(); dev.coval.app.network.WanAutoDialCoordinator.notifyStateChanged() }
+    }
+
+    private fun applyStandbyListenerSetting(localEnabled: Boolean) {
+        if (localEnabled) {
+            if (isDeepStandby) { isDeepStandby = false; lanBeaconScanner.start(); bleDoorbell?.startIfPermitted() }
+        } else if (allDisconnectedSinceMono > 0L && PowerAdaptivePolicy.isDeepStandby(SystemClock.elapsedRealtime() - allDisconnectedSinceMono)) {
+            isDeepStandby = true; cancelReconnectAlarm(); bleDoorbell?.stop(); lanBeaconScanner.stop()
         }
+        dev.coval.app.network.WanAutoDialCoordinator.notifyStateChanged()
     }
 
     private fun triggerReconnectNudge(reason: String) {
@@ -350,12 +347,12 @@ class LinkForegroundService : Service() {
         } else {
             if (allDisconnectedSinceMono == 0L) allDisconnectedSinceMono = now
             if (!force && PowerAdaptivePolicy.isDeepStandby(now - allDisconnectedSinceMono)) {
-                if (!isDeepStandby) {
-                    isDeepStandby = true; cancelReconnectAlarm()
-                    if (!PowerAdaptivePolicy.shouldKeepLocalStandbyListeners(true, dev.coval.app.ui.EdgeRelayConfigStore.load(this).localStandbyListenerEnabled)) { bleDoorbell?.stop(); lanBeaconScanner.stop() }
-                    dev.coval.app.network.WanAutoDialCoordinator.notifyStateChanged()
+                val keepLocal = PowerAdaptivePolicy.shouldKeepLocalStandbyListeners(true, dev.coval.app.ui.EdgeRelayConfigStore.load(this).localStandbyListenerEnabled)
+                if (!keepLocal) {
+                    if (!isDeepStandby) { isDeepStandby = true; cancelReconnectAlarm(); bleDoorbell?.stop(); lanBeaconScanner.stop(); dev.coval.app.network.WanAutoDialCoordinator.notifyStateChanged() }
+                    return
                 }
-                return
+                if (isDeepStandby) { isDeepStandby = false; lanBeaconScanner.start(); bleDoorbell?.startIfPermitted(); dev.coval.app.network.WanAutoDialCoordinator.notifyStateChanged() }
             }
         }
         val discoveredById = peers.associateBy { it.deviceId }
@@ -439,21 +436,6 @@ class LinkForegroundService : Service() {
         }
     }
 
-    private fun ensureChannel() {
-        val mgr = getSystemService(NotificationManager::class.java)
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "多设备协同连接",
-            NotificationManager.IMPORTANCE_LOW
-        )
-        mgr.createNotificationChannel(channel)
-    }
-
-    private fun buildNotification(title: String, content: String): Notification =
-        NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(title)
-            .setContentText(content)
-            .setSmallIcon(dev.coval.app.R.mipmap.ic_launcher)
-            .setOngoing(true)
-            .build()
+    private fun ensureChannel() { getSystemService(NotificationManager::class.java)?.createNotificationChannel(NotificationChannel(CHANNEL_ID, "多设备协同连接", NotificationManager.IMPORTANCE_LOW)) }
+    private fun buildNotification(title: String, content: String): Notification = NotificationCompat.Builder(this, CHANNEL_ID).setContentTitle(title).setContentText(content).setSmallIcon(dev.coval.app.R.mipmap.ic_launcher).setOngoing(true).build()
 }

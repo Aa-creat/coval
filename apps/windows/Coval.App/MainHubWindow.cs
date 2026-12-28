@@ -437,7 +437,7 @@ public sealed class MainHubWindow : Window
             _luminosityOpacity,
             _themeMode,
             key => { _backdropMode = key; ApplyBackdrop(key); PersistCurrentSettings(); RenderSettingsView(); },
-            (t, l) => { _tintOpacity = t; _luminosityOpacity = l; ApplyBackdrop(_backdropMode); PersistCurrentSettings(); RenderSettingsView(); },
+            (t, l) => { _tintOpacity = t; _luminosityOpacity = l; ApplyBackdrop(_backdropMode); PersistCurrentSettings(); },
             theme => { _themeMode = theme; ApplyTheme(theme); PersistCurrentSettings(); RenderSettingsView(); });
     }
 }

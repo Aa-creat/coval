@@ -1,22 +1,35 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using Coval.Core.Doorbell;
+using Coval.Core.Protocol;
 using Coval.Core.Security;
 
 namespace Coval.App;
 
 /// <summary>
 /// Doorbell-first remote wake coordinator (PublishTrimmed-safe, zero reflection).
-/// Rings the configured Cloudflare Edge WakeGateDO for offline trusted peers when a wake ticket is stored.
+/// Reuses a shared EdgeDoorbellClient, enforces per-peer cooldown/in-flight dedup,
+/// and supports DPAPI-protected wake ticket storage.
 /// </summary>
 internal static class EdgeDoorbellCoordinator
 {
-    private static string TicketsPath => Path.Combine(AppLocalState.GetDataDir(), "wake-tickets.txt");
+    private const long RingCooldownMs = 60_000L;
+    private static readonly object ClientLock = new();
+    private static readonly ConcurrentDictionary<string, long> LastRingMonoMs = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, byte> InFlightPeers = new(StringComparer.OrdinalIgnoreCase);
+    private static EdgeDoorbellClient? _cachedClient;
+    private static string? _cachedPfxPath;
+
+    private static string DpapiTicketsPath => Path.Combine(AppLocalState.GetDataDir(), "wake-tickets.dpapi");
+    private static string LegacyTicketsPath => Path.Combine(AppLocalState.GetDataDir(), "wake-tickets.txt");
 
     public static string? LoadWakeTicket(string peerDeviceId)
     {
-        if (!File.Exists(TicketsPath)) return null;
-        foreach (string line in File.ReadAllLines(TicketsPath))
+        string? raw = TryReadTicketsText();
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        foreach (string line in raw.Split('
+'))
         {
             int sep = line.IndexOf('=');
             if (sep <= 0) continue;
@@ -29,26 +42,58 @@ internal static class EdgeDoorbellCoordinator
         return null;
     }
 
+    private static string? TryReadTicketsText()
+    {
+        if (File.Exists(DpapiTicketsPath))
+        {
+            try
+            {
+                byte[] plain = ProtectedData.Unprotect(File.ReadAllBytes(DpapiTicketsPath), null, DataProtectionScope.CurrentUser);
+                return Encoding.UTF8.GetString(plain);
+            }
+            catch { }
+        }
+        return File.Exists(LegacyTicketsPath) ? File.ReadAllText(LegacyTicketsPath, Encoding.UTF8) : null;
+    }
+
+    private static EdgeDoorbellClient GetOrCreateClient(string? pfxPath)
+    {
+        lock (ClientLock)
+        {
+            if (_cachedClient is not null && string.Equals(_cachedPfxPath, pfxPath, StringComparison.OrdinalIgnoreCase))
+                return _cachedClient;
+            _cachedClient?.Dispose();
+            _cachedPfxPath = pfxPath;
+            _cachedClient = EdgeDoorbellClient.CreateWithOptionalPfx(pfxPath);
+            return _cachedClient;
+        }
+    }
+
     public static async Task<bool> RingPeerIfConfiguredAsync(
         string localDeviceId,
         TrustedPeerRecord peer,
         CancellationToken ct = default)
     {
-        EdgeRelaySettings settings = EdgeSettingsStore.Load();
-        if (string.IsNullOrWhiteSpace(settings.BaseUrl)) return false;
-        if (!Uri.TryCreate(settings.BaseUrl.Trim(), UriKind.Absolute, out Uri? baseUri) ||
-            !string.Equals(baseUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
-            return false;
-
-        string? wakeTicket = LoadWakeTicket(peer.DeviceId);
-        if (string.IsNullOrWhiteSpace(wakeTicket)) return false;
+        long now = MonotonicClock.NowMs();
+        if (LastRingMonoMs.TryGetValue(peer.DeviceId, out long prev) && now - prev < RingCooldownMs) return false;
+        if (!InFlightPeers.TryAdd(peer.DeviceId, 0)) return false;
 
         try
         {
-            byte[] pairKey = DerivePairKey32(localDeviceId, peer.DeviceId);
+            EdgeRelaySettings settings = EdgeSettingsStore.Load();
+            if (string.IsNullOrWhiteSpace(settings.BaseUrl)) return false;
+            if (!Uri.TryCreate(settings.BaseUrl.Trim(), UriKind.Absolute, out Uri? baseUri) ||
+                !string.Equals(baseUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            string? wakeTicket = LoadWakeTicket(peer.DeviceId);
+            if (string.IsNullOrWhiteSpace(wakeTicket)) return false;
+
+            LastRingMonoMs[peer.DeviceId] = now;
+            byte[] pairKey = WanAutoDialCoordinator.DerivePairKey32(localDeviceId, peer.DeviceId);
             string wakeMsg = $"wake|{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
             string? pfxPath = EdgeDoorbellClient.ResolveClientCertPath(AppLocalState.GetDataDir());
-            using EdgeDoorbellClient client = EdgeDoorbellClient.CreateWithOptionalPfx(pfxPath);
+            EdgeDoorbellClient client = GetOrCreateClient(pfxPath);
             EdgeWakeResult result = await client.SendWakeAsync(
                 baseUri,
                 peer.DeviceId,
@@ -64,13 +109,9 @@ internal static class EdgeDoorbellCoordinator
         {
             return false;
         }
-    }
-
-    private static byte[] DerivePairKey32(string localDeviceId, string remoteDeviceId)
-    {
-        (string a, string b) = string.CompareOrdinal(localDeviceId, remoteDeviceId) <= 0
-            ? (localDeviceId, remoteDeviceId)
-            : (remoteDeviceId, localDeviceId);
-        return SHA256.HashData(Encoding.UTF8.GetBytes($"coval-pair-v5|{a}|{b}"));
+        finally
+        {
+            InFlightPeers.TryRemove(peer.DeviceId, out _);
+        }
     }
 }

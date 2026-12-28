@@ -171,6 +171,7 @@ fun EdgeRelaySettingsCard() {
                         Switch(checked = localStandbyEnabled, onCheckedChange = {
                             localStandbyEnabled = it
                             EdgeRelayConfigStore.save(context, EdgeRelayConfig(baseUrl, issueToken, it))
+                            dev.coval.app.service.LinkForegroundService.refreshStandbyListenersNow(context)
                         })
                     }
                     Text(text = statusText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

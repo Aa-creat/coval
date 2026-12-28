@@ -33,6 +33,7 @@ internal sealed class LanHubEngine : IDisposable
     private string _statusBanner = "正在等待附近设备连接";
     private volatile bool _strangerDiscoveryActive;
     private readonly SemaphoreSlim _standbyWake = new(0, 1);
+    private readonly SemaphoreSlim _discoveryWake = new(0, 1);
     private long _allDisconnectedSinceMonoMs;
 
     public event Action? StateChanged;
@@ -141,7 +142,8 @@ internal sealed class LanHubEngine : IDisposable
 
     private bool HasDisconnectedTrustedPeer() => _trustStore.ListTrusted().Any(p => !IsPeerConnected(p.DeviceId));
     private bool IsDeepStandby { get { var t = _trustStore.ListTrusted(); if (t.Count == 0 || t.Any(p => IsPeerConnected(p.DeviceId))) { Volatile.Write(ref _allDisconnectedSinceMonoMs, 0); return false; } long since = Volatile.Read(ref _allDisconnectedSinceMonoMs); long now = MonotonicClock.NowMs(); if (since == 0) { Interlocked.CompareExchange(ref _allDisconnectedSinceMonoMs, now, 0); return false; } return PowerAdaptivePolicy.IsDeepStandby(now - since); } }
-    public void WakeFromUserActivity() { Volatile.Write(ref _allDisconnectedSinceMonoMs, 0); if (_standbyWake.CurrentCount == 0) try { _standbyWake.Release(); } catch { } _bleClient.RefreshPowerState(); foreach (TrustedPeerRecord p in _trustStore.ListTrusted()) if (!IsPeerConnected(p.DeviceId)) _ = EdgeDoorbellCoordinator.RingPeerIfConfiguredAsync(_identity.DeviceId, p, _cts.Token); }
+    private void ResetLocalStandbyState() { Volatile.Write(ref _allDisconnectedSinceMonoMs, 0); if (_standbyWake.CurrentCount == 0) try { _standbyWake.Release(); } catch { } if (_discoveryWake.CurrentCount == 0) try { _discoveryWake.Release(); } catch { } _bleClient.RefreshPowerState(); }
+    public void WakeFromUserActivity() { ResetLocalStandbyState(); foreach (TrustedPeerRecord p in _trustStore.ListTrusted()) if (!IsPeerConnected(p.DeviceId)) _ = EdgeDoorbellCoordinator.RingPeerIfConfiguredAsync(_identity.DeviceId, p, _cts.Token); }
     private void StartWanGuardLoop() => _ = Task.Run(async () => {
         try {
             while (!_cts.IsCancellationRequested) {
@@ -167,7 +169,7 @@ internal sealed class LanHubEngine : IDisposable
         _ = Task.Run(() => LanPeerSasHelper.RunDiscoveryLoopAsync(
             _identity.DeviceId, DefaultControlPort, () => _subnetBroadcastIp,
             () => PowerAdaptivePolicy.LanBroadcastDelayMs(_strangerDiscoveryActive, HasDisconnectedTrustedPeer(), IsDeepStandby),
-            OnBeaconReceived, () => SetStatus($"已就绪 · 本机地址 {_localLanIp}"), _cts.Token));
+            OnBeaconReceived, () => SetStatus($"已就绪 · 本机地址 {_localLanIp}"), _cts.Token, _discoveryWake));
     }
 
     private void OnBeaconReceived(PeerBeaconPayload peer, IPEndPoint ep)
@@ -184,7 +186,7 @@ internal sealed class LanHubEngine : IDisposable
         }
         if (_trustStore.IsTrusted(peer.DeviceId))
         {
-            WakeFromUserActivity();
+            ResetLocalStandbyState();
             RememberPeerEndpoint(peer.DeviceId, ep.Address.ToString(), peer.ControlPort);
             TryAutoDialTrustedPeer(peer.DeviceId, ep.Address.ToString(), peer.ControlPort);
         }
