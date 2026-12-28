@@ -95,21 +95,43 @@ bool SignalAnonymousReadyPipe(const std::wstring& nonce) {
 }
 
 HRESULT RegisterVirtualCamComServer(HMODULE hModule) {
-    wchar_t path[MAX_PATH] = {};
-    if (!hModule || GetModuleFileNameW(hModule, path, MAX_PATH) == 0) return E_FAIL;
+    if (!hModule) return E_INVALIDARG;
+    std::vector<wchar_t> path(MAX_PATH, L'\0');
+    DWORD len = GetModuleFileNameW(hModule, path.data(), static_cast<DWORD>(path.size()));
+    while (len == path.size() && path.size() < 32768) {
+        path.resize(path.size() * 2, L'\0');
+        len = GetModuleFileNameW(hModule, path.data(), static_cast<DWORD>(path.size()));
+    }
+    if (len == 0 || len >= path.size()) return HRESULT_FROM_WIN32(GetLastError());
+
     HKEY hKey = nullptr;
     LONG rc = RegCreateKeyExW(HKEY_CLASSES_ROOT, kClsidSubKey, 0, nullptr, 0, KEY_WRITE, nullptr, &hKey, nullptr);
     if (rc != ERROR_SUCCESS) return HRESULT_FROM_WIN32(rc);
     const wchar_t* desc = L"Coval Virtual Camera Source";
-    RegSetValueExW(hKey, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(desc), static_cast<DWORD>((wcslen(desc) + 1) * sizeof(wchar_t)));
+    rc = RegSetValueExW(hKey, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(desc), static_cast<DWORD>((wcslen(desc) + 1) * sizeof(wchar_t)));
     RegCloseKey(hKey);
+    if (rc != ERROR_SUCCESS) {
+        RegDeleteKeyW(HKEY_CLASSES_ROOT, kClsidSubKey);
+        return HRESULT_FROM_WIN32(rc);
+    }
 
+    hKey = nullptr;
     rc = RegCreateKeyExW(HKEY_CLASSES_ROOT, kInprocSubKey, 0, nullptr, 0, KEY_WRITE, nullptr, &hKey, nullptr);
-    if (rc != ERROR_SUCCESS) return HRESULT_FROM_WIN32(rc);
-    RegSetValueExW(hKey, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(path), static_cast<DWORD>((wcslen(path) + 1) * sizeof(wchar_t)));
-    const wchar_t* model = L"Both";
-    RegSetValueExW(hKey, L"ThreadingModel", 0, REG_SZ, reinterpret_cast<const BYTE*>(model), static_cast<DWORD>((wcslen(model) + 1) * sizeof(wchar_t)));
+    if (rc != ERROR_SUCCESS) {
+        RegDeleteKeyW(HKEY_CLASSES_ROOT, kClsidSubKey);
+        return HRESULT_FROM_WIN32(rc);
+    }
+    rc = RegSetValueExW(hKey, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(path.data()), static_cast<DWORD>((len + 1) * sizeof(wchar_t)));
+    if (rc == ERROR_SUCCESS) {
+        const wchar_t* model = L"Both";
+        rc = RegSetValueExW(hKey, L"ThreadingModel", 0, REG_SZ, reinterpret_cast<const BYTE*>(model), static_cast<DWORD>((wcslen(model) + 1) * sizeof(wchar_t)));
+    }
     RegCloseKey(hKey);
+    if (rc != ERROR_SUCCESS) {
+        RegDeleteKeyW(HKEY_CLASSES_ROOT, kInprocSubKey);
+        RegDeleteKeyW(HKEY_CLASSES_ROOT, kClsidSubKey);
+        return HRESULT_FROM_WIN32(rc);
+    }
     return S_OK;
 }
 

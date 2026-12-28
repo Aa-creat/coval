@@ -75,6 +75,7 @@ public:
     HRESULT Start(const PROPVARIANT* pvarStartPosition);
     HRESULT Stop();
     HRESULT Shutdown();
+    void DetachParent();
 
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override;
     STDMETHODIMP_(ULONG) AddRef() override;
@@ -95,11 +96,12 @@ private:
 
     std::atomic<long> m_refCount{1};
     CRITICAL_SECTION m_cs{};
-    CovalVirtualCamMediaSource* m_parent = nullptr;
+    CovalVirtualCamMediaSource* m_parent = nullptr; // Non-owning; cleared on Shutdown/DetachParent to avoid COM cycle
     IMFMediaEventQueue* m_eventQueue = nullptr;
     IMFStreamDescriptor* m_streamDesc = nullptr;
     HANDLE m_ringMap = nullptr;
     void* m_ringView = nullptr;
+    size_t m_ringTotalBytes = 0;
     uint32_t m_width = kCovalVCamDefaultWidth;
     uint32_t m_height = kCovalVCamDefaultHeight;
     uint32_t m_frameIndex = 0;
@@ -144,6 +146,7 @@ private:
     IMFPresentationDescriptor* m_presDesc = nullptr;
     CovalVirtualCamStream* m_stream = nullptr;
     bool m_isStarted = false;
+    bool m_streamAnnounced = false;
     bool m_isShutdown = false;
 };
 

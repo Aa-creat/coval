@@ -38,23 +38,29 @@ static HRESULT CreateNv12MediaType(uint32_t width, uint32_t height, IMFMediaType
 CovalVirtualCamStream::CovalVirtualCamStream(CovalVirtualCamMediaSource* parent) : m_parent(parent) {
     InitializeCriticalSection(&m_cs);
     g_vcamRefCount.fetch_add(1);
-    if (m_parent) m_parent->AddRef();
 }
 
 CovalVirtualCamStream::~CovalVirtualCamStream() {
     EnterCriticalSection(&m_cs);
     ReleaseRingLocked();
+    m_parent = nullptr;
     if (m_streamDesc) { m_streamDesc->Release(); m_streamDesc = nullptr; }
     if (m_eventQueue) { m_eventQueue->Release(); m_eventQueue = nullptr; }
     LeaveCriticalSection(&m_cs);
-    if (m_parent) { m_parent->Release(); m_parent = nullptr; }
     DeleteCriticalSection(&m_cs);
     g_vcamRefCount.fetch_sub(1);
+}
+
+void CovalVirtualCamStream::DetachParent() {
+    EnterCriticalSection(&m_cs);
+    m_parent = nullptr;
+    LeaveCriticalSection(&m_cs);
 }
 
 void CovalVirtualCamStream::ReleaseRingLocked() {
     if (m_ringView) { UnmapViewOfFile(m_ringView); m_ringView = nullptr; }
     if (m_ringMap) { CloseHandle(m_ringMap); m_ringMap = nullptr; }
+    m_ringTotalBytes = 0;
 }
 
 HRESULT CovalVirtualCamStream::Initialize(uint32_t width, uint32_t height) {
@@ -80,13 +86,15 @@ HRESULT CovalVirtualCamStream::Initialize(uint32_t width, uint32_t height) {
 
 HRESULT CovalVirtualCamStream::AttachRing(HANDLE hMap, uint32_t width, uint32_t height) {
     if (!hMap) return E_INVALIDARG;
-    const SIZE_T total = sizeof(CovalVCamRingHeader) + kCovalVCamSlotCount * ((width * height * 3u) / 2u);
+    const size_t slotBytes = (static_cast<size_t>(width) * height * 3u) / 2u;
+    const size_t total = sizeof(CovalVCamRingHeader) + static_cast<size_t>(kCovalVCamSlotCount) * slotBytes;
     void* view = MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, total);
     if (!view) return HRESULT_FROM_WIN32(GetLastError());
     EnterCriticalSection(&m_cs);
     ReleaseRingLocked();
     m_ringMap = hMap;
     m_ringView = view;
+    m_ringTotalBytes = total;
     m_width = width;
     m_height = height;
     LeaveCriticalSection(&m_cs);
@@ -115,6 +123,7 @@ HRESULT CovalVirtualCamStream::Shutdown() {
     EnterCriticalSection(&m_cs);
     m_isShutdown = true;
     m_isActive = false;
+    m_parent = nullptr;
     ReleaseRingLocked();
     if (m_eventQueue) m_eventQueue->Shutdown();
     LeaveCriticalSection(&m_cs);
@@ -146,9 +155,12 @@ STDMETHODIMP CovalVirtualCamStream::QueueEvent(MediaEventType m, REFGUID g, HRES
 
 STDMETHODIMP CovalVirtualCamStream::GetMediaSource(IMFMediaSource** ppMediaSource) {
     if (!ppMediaSource) return E_POINTER;
-    if (!m_parent) return MF_E_SHUTDOWN;
+    *ppMediaSource = nullptr;
+    EnterCriticalSection(&m_cs);
+    if (m_isShutdown || !m_parent) { LeaveCriticalSection(&m_cs); return MF_E_SHUTDOWN; }
     *ppMediaSource = static_cast<IMFMediaSource*>(m_parent);
     (*ppMediaSource)->AddRef();
+    LeaveCriticalSection(&m_cs);
     return S_OK;
 }
 
@@ -161,15 +173,32 @@ STDMETHODIMP CovalVirtualCamStream::GetStreamDescriptor(IMFStreamDescriptor** pp
 }
 
 HRESULT CovalVirtualCamStream::FillNv12Frame(BYTE* dst, uint32_t strideBytes) {
-    if (m_ringView) {
-        const auto* hdr = reinterpret_cast<const CovalVCamRingHeader*>(m_ringView);
-        if (hdr->magic == kCovalVCamMagic && hdr->version == kCovalVCamVersion &&
-            hdr->slotCount > 0 && hdr->slotStrideBytes == strideBytes &&
-            (hdr->flags & kCovalVCamFlagStopped) == 0 && hdr->writeSequence > 0) {
-            const uint32_t slot = hdr->activeSlotIndex % hdr->slotCount;
-            const auto* src = reinterpret_cast<const BYTE*>(m_ringView) + sizeof(CovalVCamRingHeader) + slot * strideBytes;
+    if (m_ringView && m_ringTotalBytes >= sizeof(CovalVCamRingHeader)) {
+        const auto* sharedHdr = reinterpret_cast<const volatile CovalVCamRingHeader*>(m_ringView);
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            const int64_t seqBefore = sharedHdr->writeSequence;
+            std::atomic_thread_fence(std::memory_order_acquire);
+            const uint32_t magic = sharedHdr->magic;
+            const uint32_t version = sharedHdr->version;
+            const uint32_t slotCount = sharedHdr->slotCount;
+            const uint32_t slotStride = sharedHdr->slotStrideBytes;
+            const uint32_t activeSlot = sharedHdr->activeSlotIndex;
+            const uint32_t flags = sharedHdr->flags;
+            if (magic != kCovalVCamMagic || version != kCovalVCamVersion ||
+                slotCount != kCovalVCamSlotCount || activeSlot >= kCovalVCamSlotCount ||
+                slotStride != strideBytes || (flags & kCovalVCamFlagStopped) != 0 || seqBefore <= 0) {
+                break;
+            }
+            const size_t offset = sizeof(CovalVCamRingHeader) + static_cast<size_t>(activeSlot) * static_cast<size_t>(strideBytes);
+            if (offset > m_ringTotalBytes || static_cast<size_t>(strideBytes) > m_ringTotalBytes - offset) {
+                break;
+            }
+            const auto* src = reinterpret_cast<const BYTE*>(m_ringView) + offset;
             std::memcpy(dst, src, strideBytes);
-            return S_OK;
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (sharedHdr->writeSequence == seqBefore) {
+                return S_OK;
+            }
         }
     }
     const uint32_t yBytes = m_width * m_height;
@@ -218,7 +247,7 @@ CovalVirtualCamMediaSource::CovalVirtualCamMediaSource() {
 
 CovalVirtualCamMediaSource::~CovalVirtualCamMediaSource() {
     Shutdown();
-    if (m_stream) { m_stream->Release(); m_stream = nullptr; }
+    if (m_stream) { m_stream->DetachParent(); m_stream->Release(); m_stream = nullptr; }
     if (m_presDesc) { m_presDesc->Release(); m_presDesc = nullptr; }
     if (m_sourceAttributes) { m_sourceAttributes->Release(); m_sourceAttributes = nullptr; }
     if (m_eventQueue) { m_eventQueue->Release(); m_eventQueue = nullptr; }
@@ -296,8 +325,12 @@ STDMETHODIMP CovalVirtualCamMediaSource::Start(IMFPresentationDescriptor*, const
     if (m_isShutdown) { LeaveCriticalSection(&m_cs); return MF_E_SHUTDOWN; }
     if (!m_isStarted) TryAttachFrameServerRingLocked();
     m_isStarted = true;
-    HRESULT hr = m_eventQueue->QueueEventParamUnk(MENewStream, GUID_NULL, S_OK, m_stream);
-    if (SUCCEEDED(hr)) hr = m_stream->Start(pvarStart);
+    const MediaEventType streamEvt = m_streamAnnounced ? MEUpdatedStream : MENewStream;
+    HRESULT hr = m_eventQueue->QueueEventParamUnk(streamEvt, GUID_NULL, S_OK, m_stream);
+    if (SUCCEEDED(hr)) {
+        m_streamAnnounced = true;
+        hr = m_stream->Start(pvarStart);
+    }
     if (SUCCEEDED(hr)) hr = m_eventQueue->QueueEventParamVar(MESourceStarted, GUID_NULL, S_OK, pvarStart);
     LeaveCriticalSection(&m_cs);
     return hr;
