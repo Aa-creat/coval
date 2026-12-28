@@ -232,7 +232,7 @@ internal sealed partial class WindowsScreenCastWindow
         };
     }
 
-    public void OnRemoteImeState(ImeStatePayload state) { if (state.Focused && !_drawerOpen && !IsClosed) _dispatcher.TryEnqueue(() => _imeSink?.AcquireFocusIfParentActive()); }
+    public void OnRemoteImeState(ImeStatePayload state) { if (state.Focused && !state.InputSensitive && !_drawerOpen && !IsClosed) _dispatcher.TryEnqueue(() => _imeSink?.AcquireFocusIfParentActive()); }
     private void SetDrawerOpen(bool open)
     {
         _drawerOpen = open;
@@ -431,9 +431,9 @@ internal sealed partial class WindowsScreenCastWindow
 
     private void CloseInternal()
     {
-        _imeSink?.Dispose(); _imeSink = null; _ = _hub.SendImeControlAsync(_peerId, WinCastImeBridgeHelper.BuildImeResetEnvelope("window_closed"));
         if (_closed) return;
         _closed = true;
+        _imeSink?.Dispose(); _imeSink = null; _ = _hub.SendImeControlAsync(_peerId, WinCastImeBridgeHelper.BuildImeResetEnvelope("window_closed"));
         try { _frameSignal.Release(); } catch { }
         try { if (_streamSource is not null) _streamSource.SampleRequested -= OnSampleRequested; } catch { }
         try { _playerElement?.SetMediaPlayer(null); _player?.Pause(); if (_player is not null) _player.Source = null; _player?.Dispose(); } catch { }

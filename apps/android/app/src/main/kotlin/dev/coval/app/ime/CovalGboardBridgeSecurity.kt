@@ -144,6 +144,7 @@ object CovalGboardBridgeSecurity {
     }
 
     fun approvePendingPair(context: Context, nowMonoMs: Long = SystemClock.elapsedRealtime()): Boolean {
+        val ownCert = getSingleSignerSha256Hex(context, context.packageName) ?: return false
         val req = synchronized(lock) {
             val current = pendingPair ?: return false
             if (nowMonoMs > current.expiresAtMonoMs) {
@@ -158,7 +159,6 @@ object CovalGboardBridgeSecurity {
             pairingArmedUntilMonoMs = 0L
             current
         }
-        val ownCert = getSingleSignerSha256Hex(context, context.packageName) ?: return false
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putString(KEY_PAIRED_PKG, req.callerPkg)
             .putString(KEY_PAIRED_CERT, req.callerCertSha256)

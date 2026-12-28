@@ -176,9 +176,10 @@ class CovalGboardBridgeService : Service() {
     companion object {
         private val ioExecutor = Executors.newSingleThreadExecutor()
         private val frozenTracker = FrozenStateTracker(ioExecutor)
+        private val callbackLock = Any()
         private val callbackRef = AtomicReference<IBinder?>(null)
         private val serviceContextRef = AtomicReference<android.content.Context?>(null)
-        private var deathRecipient: IBinder.DeathRecipient? = null
+        private val deathRecipientRef = AtomicReference<IBinder.DeathRecipient?>(null)
         @Volatile var clientCapabilities: Int = 0
             private set
         @Volatile var connectedClientPkg: String = ""
@@ -190,20 +191,25 @@ class CovalGboardBridgeService : Service() {
         }
 
         private fun attachCallback(cb: IBinder?) {
-            detachCallback()
-            if (cb == null) return
-            val dr = IBinder.DeathRecipient { detachCallback() }
-            runCatching { cb.linkToDeath(dr, 0) }
-            deathRecipient = dr
-            callbackRef.set(cb)
-            frozenTracker.attach(cb)
-            CovalGboardBridgeSecurity.setBridgeConnected(true)
+            synchronized(callbackLock) {
+                detachCallbackLocked()
+                if (cb == null) return
+                val dr = IBinder.DeathRecipient { detachCallback() }
+                runCatching { cb.linkToDeath(dr, 0) }
+                deathRecipientRef.set(dr)
+                callbackRef.set(cb)
+                frozenTracker.attach(cb)
+                CovalGboardBridgeSecurity.setBridgeConnected(true)
+            }
         }
 
         fun detachCallback() {
+            synchronized(callbackLock) { detachCallbackLocked() }
+        }
+
+        private fun detachCallbackLocked() {
             val prev = callbackRef.getAndSet(null)
-            val dr = deathRecipient
-            deathRecipient = null
+            val dr = deathRecipientRef.getAndSet(null)
             if (prev != null && dr != null) {
                 runCatching { prev.unlinkToDeath(dr, 0) }
             }
@@ -272,29 +278,33 @@ class CovalGboardBridgeService : Service() {
             }
         }
 
-        fun applyRemoteTextClip(text: String, clipSeq: Long): Boolean {
+        fun applyRemoteTextClip(text: String, clipSeq: Long, onApplied: ((Boolean) -> Unit)? = null): Boolean {
             val cb = callbackRef.get() ?: return false
-            return frozenTracker.runOrDeferLatest {
+            frozenTracker.runOrDeferLatest(FrozenStateTracker.Slot.CLIPBOARD) {
                 val data = Parcel.obtain()
+                var ok = false
                 try {
                     data.writeInterfaceToken(CovalGboardBridgeContract.DESCRIPTOR_CALLBACK)
                     data.writeString(text)
                     data.writeLong(clipSeq)
-                    cb.transact(CovalGboardBridgeContract.CB_APPLY_REMOTE_TEXT_CLIP, data, null, IBinder.FLAG_ONEWAY)
+                    ok = cb.transact(CovalGboardBridgeContract.CB_APPLY_REMOTE_TEXT_CLIP, data, null, IBinder.FLAG_ONEWAY)
                 } catch (_: Exception) {
                 } finally {
                     data.recycle()
+                    onApplied?.invoke(ok)
                 }
             }
+            return true
         }
 
-        fun applyRemoteImageClip(bytes: ByteArray, mimeType: String, clipSeq: Long): Boolean {
+        fun applyRemoteImageClip(bytes: ByteArray, mimeType: String, clipSeq: Long, onApplied: ((Boolean) -> Unit)? = null): Boolean {
             val cb = callbackRef.get() ?: return false
             val ctx = serviceContextRef.get() ?: return false
             if (bytes.isEmpty() || bytes.size > CovalGboardBridgeContract.MAX_CLIPBOARD_IMAGE_BYTES) return false
-            return frozenTracker.runOrDeferLatest {
+            frozenTracker.runOrDeferLatest(FrozenStateTracker.Slot.CLIPBOARD) {
                 var pfd: ParcelFileDescriptor? = null
                 val data = Parcel.obtain()
+                var ok = false
                 try {
                     pfd = createUnlinkedReadOnlyPfd(ctx, bytes)
                     data.writeInterfaceToken(CovalGboardBridgeContract.DESCRIPTOR_CALLBACK)
@@ -306,18 +316,20 @@ class CovalGboardBridgeService : Service() {
                     } else {
                         data.writeInt(0)
                     }
-                    cb.transact(CovalGboardBridgeContract.CB_APPLY_REMOTE_IMAGE_CLIP, data, null, IBinder.FLAG_ONEWAY)
+                    ok = cb.transact(CovalGboardBridgeContract.CB_APPLY_REMOTE_IMAGE_CLIP, data, null, IBinder.FLAG_ONEWAY)
                 } catch (_: Exception) {
                 } finally {
                     data.recycle()
                     runCatching { pfd?.close() }
+                    onApplied?.invoke(ok)
                 }
             }
+            return true
         }
 
         fun updateHideLease(hideUntilMonoMs: Long) {
             val cb = callbackRef.get() ?: return
-            frozenTracker.runOrDeferLatest {
+            frozenTracker.runOrDeferLatest(FrozenStateTracker.Slot.HIDE_LEASE) {
                 val data = Parcel.obtain()
                 try {
                     data.writeInterfaceToken(CovalGboardBridgeContract.DESCRIPTOR_CALLBACK)

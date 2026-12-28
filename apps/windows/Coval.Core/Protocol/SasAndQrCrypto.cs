@@ -73,8 +73,12 @@ public static class SasAndQrCrypto
         ReadOnlySpan<byte> hostNonce,
         string covalCertSha256)
     {
+        ValidateLength(clientNonce, 16, nameof(clientNonce));
+        ValidateLength(hostNonce, 16, nameof(hostNonce));
         ArgumentException.ThrowIfNullOrWhiteSpace(covalCertSha256);
-        byte[] certBytes = Encoding.UTF8.GetBytes(covalCertSha256.ToLowerInvariant());
+        string normalizedCert = covalCertSha256.Trim().ToLowerInvariant();
+        if (normalizedCert.Length != 64) throw new ArgumentException("covalCertSha256 must be 64 hex chars.", nameof(covalCertSha256));
+        byte[] certBytes = Encoding.UTF8.GetBytes(normalizedCert);
         byte[] buf = new byte[GboardBridgeSasDomain.Length + clientNonce.Length + hostNonce.Length + certBytes.Length];
         int pos = 0;
         GboardBridgeSasDomain.CopyTo(buf.AsSpan(pos)); pos += GboardBridgeSasDomain.Length;

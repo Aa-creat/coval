@@ -2,6 +2,7 @@ package dev.coval.app.ime
 
 import android.os.Build
 import android.os.IBinder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
@@ -10,15 +11,17 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Tracks whether the remote Gboard callback Binder is in Android's Cached App Freezer (API 36+).
- * Never sends synchronous Binder transactions to a frozen process; holds a Latest-1 deferred slot
- * for oneway state/clipboard updates and flushes them as soon as the process unfreezes.
+ * Never sends synchronous Binder transactions to a frozen process; holds independent Latest-1
+ * deferred slots (clipboard vs hide-lease) so updates from one feature never overwrite another.
  */
 class FrozenStateTracker(
     private val callbackExecutor: Executor
 ) {
+    enum class Slot { CLIPBOARD, HIDE_LEASE }
+
     private val frozen = AtomicBoolean(false)
     private val unfreezeLatchRef = AtomicReference<CountDownLatch?>(null)
-    private val latestDeferredTask = AtomicReference<Runnable?>(null)
+    private val deferredSlots = ConcurrentHashMap<Slot, Runnable>()
     private var attachedBinder: IBinder? = null
     private var registeredCallback: Any? = null
 
@@ -46,7 +49,7 @@ class FrozenStateTracker(
         attachedBinder = null
         registeredCallback = null
         frozen.set(false)
-        latestDeferredTask.set(null)
+        deferredSlots.clear()
         unfreezeLatchRef.getAndSet(null)?.countDown()
         if (Build.VERSION.SDK_INT >= 36 && binder != null && cb is IBinder.FrozenStateChangeCallback) {
             runCatching { binder.removeFrozenStateChangeCallback(cb) }
@@ -60,9 +63,11 @@ class FrozenStateTracker(
             unfreezeLatchRef.compareAndSet(null, CountDownLatch(1))
         } else if (wasFrozen) {
             unfreezeLatchRef.getAndSet(null)?.countDown()
-            val pending = latestDeferredTask.getAndSet(null)
-            if (pending != null) {
-                callbackExecutor.execute { runCatching { pending.run() } }
+            for (slot in Slot.values()) {
+                val pending = deferredSlots.remove(slot)
+                if (pending != null) {
+                    callbackExecutor.execute { runCatching { pending.run() } }
+                }
             }
         }
     }
@@ -79,17 +84,18 @@ class FrozenStateTracker(
     }
 
     /**
-     * Runs [task] immediately if unfrozen; otherwise stores it in the Latest-1 slot to run once unfrozen.
+     * Runs [task] immediately if unfrozen; otherwise stores it in [slot]'s Latest-1 slot to run once unfrozen.
+     * Returns true if executed immediately, false if deferred until unfreeze.
      */
-    fun runOrDeferLatest(task: Runnable): Boolean {
+    fun runOrDeferLatest(slot: Slot = Slot.CLIPBOARD, task: Runnable): Boolean {
         if (!frozen.get()) {
             task.run()
             return true
         }
-        latestDeferredTask.set(task)
-        // Re-check in case unfreeze raced with set()
+        deferredSlots[slot] = task
+        // Re-check in case unfreeze raced with put()
         if (!frozen.get()) {
-            val raced = latestDeferredTask.getAndSet(null)
+            val raced = deferredSlots.remove(slot)
             if (raced != null) {
                 raced.run()
                 return true

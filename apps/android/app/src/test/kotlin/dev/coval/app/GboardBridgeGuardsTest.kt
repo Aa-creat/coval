@@ -63,14 +63,18 @@ class GboardBridgeGuardsTest {
         // Sync wait returns false immediately when maxWaitMs=0 while frozen
         assertFalse(tracker.awaitUnfrozenForSync(maxWaitMs = 0L))
 
-        // Queue two deferred tasks; only the latest (Latest-1 slot) should execute on unfreeze
-        assertFalse(tracker.runOrDeferLatest { ran.set(1) })
-        assertFalse(tracker.runOrDeferLatest { ran.set(2) })
+        // Queue two clipboard tasks plus an independent hide-lease task; neither slot overwrites the other
+        val hideRan = AtomicInteger(0)
+        assertFalse(tracker.runOrDeferLatest(FrozenStateTracker.Slot.CLIPBOARD) { ran.set(1) })
+        assertFalse(tracker.runOrDeferLatest(FrozenStateTracker.Slot.CLIPBOARD) { ran.set(2) })
+        assertFalse(tracker.runOrDeferLatest(FrozenStateTracker.Slot.HIDE_LEASE) { hideRan.set(9) })
         assertEquals(0, ran.get())
+        assertEquals(0, hideRan.get())
 
         tracker.onFrozenStateChanged(false)
         assertFalse(tracker.isFrozen())
         assertEquals(2, ran.get())
+        assertEquals(9, hideRan.get())
     }
 
     @Test

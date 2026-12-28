@@ -91,9 +91,11 @@ object RemoteImeRouter {
         lastPrivacyBlocked = privacyBlocked
         val payload = JSONObject().apply {
             put("focused", focused)
+            put("inputSensitive", privacyBlocked)
+            put("isDefaultIme", false)
+            put("hideSoftInput", false)
             put("inputType", inputType)
             put("imeOptions", imeOptions)
-            put("privacyBlocked", privacyBlocked)
             put("bridgeReady", CovalGboardBridgeService.isBridgeReady())
         }
         AndroidSynergyHub.broadcastControlToOnlinePeers("ime_state", payload)
@@ -138,20 +140,16 @@ object RemoteImeRouter {
      */
     fun onRemoteClipboardTextReceived(peerId: String, text: String, clipSeq: Long): Boolean {
         if (!CovalGboardBridgeService.isBridgeReady()) return false
-        val ok = CovalGboardBridgeService.applyRemoteTextClip(text, clipSeq)
-        if (clipSeq > 0L) {
-            sendClipboardAck(peerId, clipSeq, ok)
+        return CovalGboardBridgeService.applyRemoteTextClip(text, clipSeq) { applied ->
+            if (clipSeq > 0L) sendClipboardAck(peerId, clipSeq, applied)
         }
-        return ok
     }
 
     fun onRemoteClipboardImageReceived(peerId: String, bytes: ByteArray, mimeType: String, clipSeq: Long): Boolean {
         if (!CovalGboardBridgeService.isBridgeReady()) return false
-        val ok = CovalGboardBridgeService.applyRemoteImageClip(bytes, mimeType, clipSeq)
-        if (clipSeq > 0L) {
-            sendClipboardAck(peerId, clipSeq, ok)
+        return CovalGboardBridgeService.applyRemoteImageClip(bytes, mimeType, clipSeq) { applied ->
+            if (clipSeq > 0L) sendClipboardAck(peerId, clipSeq, applied)
         }
-        return ok
     }
 
     private fun sendClipboardAck(peerId: String, clipSeq: Long, applied: Boolean) {
