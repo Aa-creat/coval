@@ -50,7 +50,7 @@ public sealed class LanTlsSessionTransport : ISessionTransport
         string? expectedRemoteDeviceId = null,
         CancellationToken cancellationToken = default)
     {
-        var tcp = new TcpClient { NoDelay = true };
+        var tcp = new TcpClient { NoDelay = true, SendBufferSize = 1024 * 1024, ReceiveBufferSize = 1024 * 1024 };
         ConfigureTcpKeepAlive(tcp.Client);
         try
         {
@@ -100,6 +100,8 @@ public sealed class LanTlsSessionTransport : ISessionTransport
         CancellationToken cancellationToken = default)
     {
         acceptedClient.NoDelay = true;
+        acceptedClient.SendBufferSize = 1024 * 1024;
+        acceptedClient.ReceiveBufferSize = 1024 * 1024;
         ConfigureTcpKeepAlive(acceptedClient.Client);
         try
         {

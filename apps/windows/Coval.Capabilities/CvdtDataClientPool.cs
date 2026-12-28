@@ -9,14 +9,15 @@ namespace Coval.Capabilities;
 
 /// <summary>
 /// High-speed CVDT binary data client pool for Windows.
-/// Features: 1-4 warm mTLS data connections per peer, full-duplex frame draining,
-/// 16 MiB versioned RAM LRU cache (deviceId, path, size, mtime, blockIndex),
+/// Features: 1-6 warm mTLS data connections per peer, full-duplex frame draining,
+/// 64 MiB versioned RAM LRU cache (deviceId, path, size, mtime, blockIndex),
 /// Singleflight request deduplication, 64 KiB light head-read (no read-ahead amplification),
-/// sequential read-ahead (N+2, N+3) with instant CANCEL_REQ preemption on seek.
+/// sequential read-ahead with instant CANCEL_REQ preemption on seek.
 /// </summary>
 public sealed class CvdtDataClientPool : IDisposable
 {
-    private const int MaxCacheBlocks = 256; // 256 * 256 KiB = 64 MiB
+    private const long MaxCacheBytes = 64L * 1024 * 1024;
+    private static readonly int MaxCacheBlocks = (int)(MaxCacheBytes / DataTransportProfile.LanDefault.MaxChunkSize);
     private const long ConnIdleTimeoutMs = 60_000;
     private readonly DeviceIdentity _identity;
     private readonly TrustStore _trustStore;
@@ -65,19 +66,35 @@ public sealed class CvdtDataClientPool : IDisposable
         string trackerKey = $"{peerId}:{posixPath}";
         if (_seqTrackers.Count > 2048) _seqTrackers.Clear();
         SeqTracker tracker = _seqTrackers.GetOrAdd(trackerKey, _ => new SeqTracker());
-        bool isSequential = tracker.ObserveAndCheckSequential(startBlock);
+        bool isSequential = tracker.ObserveAndCheckSequential(startBlock, endBlock);
         if (!isSequential)
         {
             CancelActiveReads(peerId, posixPath);
         }
 
+        int blockCount = (int)(endBlock - startBlock + 1);
+        Task<CvdtReadResult>[] blockTasks = new Task<CvdtReadResult>[blockCount];
+        for (int i = 0; i < blockCount; i++)
+        {
+            blockTasks[i] = ReadBlockSingleflightAsync(peerId, posixPath, startBlock + i, blockSize, knownSize, knownMtimeMs, priority, ct);
+        }
+
+        if (isSequential && profile.PrefetchBlocks > 0 && knownSize > 0)
+        {
+            SchedulePrefetch(peerId, posixPath, endBlock, blockSize, knownSize, knownMtimeMs, profile.PrefetchBlocks);
+        }
+
+        CvdtReadResult[] results = blockCount == 1
+            ? [await blockTasks[0].ConfigureAwait(false)]
+            : await Task.WhenAll(blockTasks).ConfigureAwait(false);
+
         using var ms = new MemoryStream(length);
         bool eof = false;
-        for (long b = startBlock; b <= endBlock; b++)
+        for (int i = 0; i < blockCount; i++)
         {
-            CvdtReadResult blkRes = await ReadBlockSingleflightAsync(peerId, posixPath, b, blockSize, knownSize, knownMtimeMs, priority, ct).ConfigureAwait(false);
+            CvdtReadResult blkRes = results[i];
             if (!blkRes.Ok) return blkRes;
-            long blkStart = b * blockSize;
+            long blkStart = (startBlock + i) * blockSize;
             int relStart = (int)Math.Max(0, offset - blkStart);
             int avail = Math.Max(0, blkRes.Data.Length - relStart);
             int need = (int)Math.Min(avail, length - ms.Length);
@@ -85,17 +102,25 @@ public sealed class CvdtDataClientPool : IDisposable
             if (blkRes.Eof || blkRes.Data.Length < blockSize) { eof = true; break; }
         }
 
-        if (isSequential && !eof && profile.PrefetchBlocks > 0)
+        if (isSequential && profile.PrefetchBlocks > 0 && knownSize <= 0 && !eof)
         {
-            for (int p = 1; p <= profile.PrefetchBlocks; p++)
-            {
-                long nextBlk = endBlock + p;
-                if (knownSize > 0 && nextBlk * blockSize >= knownSize) break;
-                _ = Task.Run(() => ReadBlockSingleflightAsync(peerId, posixPath, nextBlk, blockSize, knownSize, knownMtimeMs, priority: 100, CancellationToken.None));
-            }
+            SchedulePrefetch(peerId, posixPath, endBlock, blockSize, knownSize, knownMtimeMs, profile.PrefetchBlocks);
         }
 
         return new CvdtReadResult(true, CovalFsError.Ok, ms.ToArray(), eof);
+    }
+
+    private void SchedulePrefetch(string peerId, string posixPath, long endBlock, int blockSize, long knownSize, long knownMtimeMs, int count)
+    {
+        _ = Task.Run(() =>
+        {
+            for (int p = 1; p <= count; p++)
+            {
+                long nextBlk = endBlock + p;
+                if (knownSize > 0 && nextBlk * blockSize >= knownSize) break;
+                _ = ReadBlockSingleflightAsync(peerId, posixPath, nextBlk, blockSize, knownSize, knownMtimeMs, priority: 100, CancellationToken.None);
+            }
+        });
     }
 
     public async Task<CovalFsError> WriteAsync(string peerId, string posixPath, long offset, ReadOnlyMemory<byte> data, CvdtWriteFlags flags = CvdtWriteFlags.None, CancellationToken ct = default)
@@ -343,11 +368,25 @@ public sealed class CvdtDataClientPool : IDisposable
 
     private sealed class SeqTracker
     {
-        private long _lastBlock = -100;
-        public bool ObserveAndCheckSequential(long block)
+        private long _lastEndBlock = -100;
+        public bool ObserveAndCheckSequential(long startBlock, long endBlock)
         {
-            long prev = Interlocked.Exchange(ref _lastBlock, block);
-            return block == prev || block == prev + 1;
+            while (true)
+            {
+                long prevEnd = Volatile.Read(ref _lastEndBlock);
+                bool isSeq = startBlock >= prevEnd && startBlock <= prevEnd + 2;
+                bool isLateOverlap = prevEnd >= 0 && startBlock < prevEnd && endBlock >= prevEnd - 2;
+                if (isSeq || isLateOverlap)
+                {
+                    long nextEnd = Math.Max(prevEnd, endBlock);
+                    if (nextEnd == prevEnd || Interlocked.CompareExchange(ref _lastEndBlock, nextEnd, prevEnd) == prevEnd)
+                        return true;
+                }
+                else if (Interlocked.CompareExchange(ref _lastEndBlock, endBlock, prevEnd) == prevEnd)
+                {
+                    return false;
+                }
+            }
         }
     }
 }

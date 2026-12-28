@@ -53,6 +53,7 @@ class LanTlsServer private constructor(
             if (preferred.isNotEmpty()) {
                 srv.enabledProtocols = preferred.toTypedArray()
             }
+            runCatching { srv.receiveBufferSize = 1024 * 1024 }
             srv.bind(InetSocketAddress(port))
             return LanTlsServer(srv, isRevoked)
         }
@@ -62,6 +63,7 @@ class LanTlsServer private constructor(
         val sock = serverSocket.accept() as SSLSocket
         try {
             sock.tcpNoDelay = true
+            runCatching { sock.sendBufferSize = 1024 * 1024; sock.receiveBufferSize = 1024 * 1024 }
             sock.keepAlive = true
             sock.soTimeout = handshakeTimeoutMs
             sock.startHandshake()

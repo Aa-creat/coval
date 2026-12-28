@@ -11,6 +11,7 @@ import dev.coval.core.transport.CvdtSessionCredentials
 import dev.coval.core.transport.CvdtWriteFlags
 import dev.coval.core.transport.DataChunkFlags
 import dev.coval.core.transport.DataChunkHeader
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -62,6 +63,7 @@ object CvdtDataServer {
         output.flush()
         if (status != CvdtHandshakeStatus.OK) return
 
+        val bufferedOut = BufferedOutputStream(output, DataChunkHeader.MAX_CHUNK_PAYLOAD_BYTES.toInt() + DataChunkHeader.SIZE_BYTES)
         val writeLock = Any()
         val readConcurrency = Semaphore(MAX_CONCURRENT_READS)
         val cancelledStreams = ConcurrentHashMap<Int, Boolean>()
@@ -75,10 +77,10 @@ object CvdtDataServer {
                 val streamId = ByteBuffer.wrap(opBuf, 1, 4).order(ByteOrder.BIG_ENDIAN).int
                 when (op) {
                     CvdtOp.CANCEL_REQ -> cancelledStreams[streamId] = true
-                    CvdtOp.READ_REQ -> if (!dispatchReadReq(input, output, streamId, writeLock, readConcurrency, cancelledStreams, readPool)) break
-                    CvdtOp.WRITE_REQ -> if (!handleWriteReq(input, output, streamId, writeLock, readPool, writeHandles)) break
-                    CvdtOp.TRUNCATE_REQ -> if (!handleTruncateReq(input, output, streamId, writeLock, readPool, writeHandles)) break
-                    CvdtOp.FLUSH_CLOSE_REQ -> if (!handleFlushCloseReq(input, output, streamId, writeLock, writeHandles)) break
+                    CvdtOp.READ_REQ -> if (!dispatchReadReq(input, bufferedOut, streamId, writeLock, readConcurrency, cancelledStreams, readPool)) break
+                    CvdtOp.WRITE_REQ -> if (!handleWriteReq(input, bufferedOut, streamId, writeLock, readPool, writeHandles)) break
+                    CvdtOp.TRUNCATE_REQ -> if (!handleTruncateReq(input, bufferedOut, streamId, writeLock, readPool, writeHandles)) break
+                    CvdtOp.FLUSH_CLOSE_REQ -> if (!handleFlushCloseReq(input, bufferedOut, streamId, writeLock, writeHandles)) break
                     else -> break
                 }
             }
@@ -321,6 +323,8 @@ object CvdtDataServer {
 
     private class PooledReadRaf(file: File) {
         private val raf = RandomAccessFile(file, "r")
+        private val channel = raf.channel
+        @Volatile private var cachedLength: Long = channel.size()
         private val refCount = AtomicInteger(1) // Pool ownership counts as 1
         @Volatile var lastAccessMonoMs: Long = SystemClock.elapsedRealtime()
 
@@ -332,19 +336,27 @@ object CvdtDataServer {
             }
         }
 
-        @Synchronized
         fun readAt(offset: Long, buf: ByteArray, count: Int): Pair<Int, Boolean> {
             lastAccessMonoMs = SystemClock.elapsedRealtime()
-            val len = raf.length()
+            var len = cachedLength
+            if (offset + count > len) {
+                len = channel.size()
+                cachedLength = len
+            }
             if (offset >= len) return 0 to true
-            raf.seek(offset)
-            val n = raf.read(buf, 0, count).coerceAtLeast(0)
-            return n to (offset + n >= len)
+            val bb = ByteBuffer.wrap(buf, 0, count)
+            var total = 0
+            while (bb.hasRemaining()) {
+                val n = channel.read(bb, offset + total)
+                if (n <= 0) return total to true
+                total += n
+            }
+            return total to (offset + total >= len)
         }
 
         fun release() {
             if (refCount.decrementAndGet() == 0) {
-                synchronized(this) { runCatching { raf.close() } }
+                runCatching { raf.close() }
             }
         }
     }

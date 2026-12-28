@@ -63,7 +63,7 @@ public readonly record struct DataTransportProfile(
     int PrefetchBlocks,
     int MaxConcurrentConns)
 {
-    public static readonly DataTransportProfile LanDefault = new(256 * 1024, 2, 4);
+    public static readonly DataTransportProfile LanDefault = new(256 * 1024, 10, 6);
     public static readonly DataTransportProfile WanMediaActive = new(32 * 1024, 0, 1);
 }
 
