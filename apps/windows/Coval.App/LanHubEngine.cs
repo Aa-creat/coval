@@ -434,5 +434,5 @@ internal sealed class LanHubEngine : IDisposable
         _ = Task.Run(async () => { await Task.Delay(2_500).ConfigureAwait(false); if (IsPeerConnected(peerId)) return; await WanAutoDialCoordinator.TryConnectFallbackAsync(_bleClient, _synergyHub, _identity.DeviceId, peerId, peerName, DialPeerAsync, IsPeerConnected, MarkTrustedPeerConnected, p => HandleWanDisconnected(p, peerName), SetStatus, _cts.Token).ConfigureAwait(false); });
     }
 
-    public void Dispose() { NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged; _bleClient.Dispose(); _cts.Cancel(); _cts.Dispose(); _standbyWake.Dispose(); }
+    public void Dispose() { NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged; _bleClient.Dispose(); _cts.Cancel(); _cts.Dispose(); _standbyWake.Dispose(); _discoveryWake.Dispose(); }
 }
