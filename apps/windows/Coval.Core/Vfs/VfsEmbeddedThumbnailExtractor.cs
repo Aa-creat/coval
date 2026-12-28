@@ -68,14 +68,14 @@ public static class VfsEmbeddedThumbnailExtractor
 
         if (ReadU16(tiff.Slice(2, 2), littleEndian) != 42) return false;
         uint ifd0Offset = ReadU32(tiff.Slice(4, 4), littleEndian);
-        if (ifd0Offset > (uint)(tiff.Length - 2)) return false;
+        if (ifd0Offset < 8 || ifd0Offset > (uint)(tiff.Length - 2)) return false;
 
         int ifd0Count = ReadU16(tiff.Slice((int)ifd0Offset, 2), littleEndian);
         long nextIfdPos = ifd0Offset + 2L + (long)ifd0Count * 12L;
-        if (nextIfdPos < 0 || nextIfdPos + 4 > tiff.Length) return false;
+        if (nextIfdPos < 8 || nextIfdPos + 4 > tiff.Length) return false;
 
         uint ifd1Offset = ReadU32(tiff.Slice((int)nextIfdPos, 4), littleEndian);
-        if (ifd1Offset == 0 || ifd1Offset > (uint)(tiff.Length - 2)) return false;
+        if (ifd1Offset < 8 || ifd1Offset > (uint)(tiff.Length - 2)) return false;
 
         int ifd1Count = ReadU16(tiff.Slice((int)ifd1Offset, 2), littleEndian);
         int entryBase = (int)ifd1Offset + 2;
@@ -98,12 +98,12 @@ public static class VfsEmbeddedThumbnailExtractor
             }
         }
 
-        if (thumbOffset == 0 || thumbLength < 4 || (long)thumbOffset + thumbLength > tiff.Length)
+        if (thumbOffset < 8 || thumbLength < 4 || (long)thumbOffset + thumbLength > tiff.Length)
         {
             return false;
         }
         ReadOnlySpan<byte> thumb = tiff.Slice((int)thumbOffset, (int)thumbLength);
-        if (thumb[0] != 0xFF || thumb[1] != 0xD8) return false;
+        if (thumb[0] != 0xFF || thumb[1] != 0xD8 || thumb[^2] != 0xFF || thumb[^1] != 0xD9) return false;
 
         jpegThumbnail = thumb.ToArray();
         return true;

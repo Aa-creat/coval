@@ -19,10 +19,15 @@ public sealed class VfsThumbnailDirectReadTests
     }
 
     [Fact]
-    public void ReturnsFalse_ForPlainOrNonJpegInput()
+    public void ReturnsFalse_ForPlainNonJpegOrTruncatedThumbnail()
     {
         Assert.False(VfsEmbeddedThumbnailExtractor.TryExtractEmbeddedJpegThumbnail([0x89, 0x50, 0x4E, 0x47], out _));
         Assert.False(VfsEmbeddedThumbnailExtractor.TryExtractEmbeddedJpegThumbnail([0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x02, 0xFF, 0xD9], out _));
+
+        // Truncated thumbnail missing trailing EOI (0xFF 0xD9) must be rejected
+        byte[] truncatedThumb = [0xFF, 0xD8, 0xFF, 0xDB, 0x00, 0x04, 0x11, 0x22];
+        byte[] jpeg = BuildSyntheticExifJpeg(truncatedThumb, le: true);
+        Assert.False(VfsEmbeddedThumbnailExtractor.TryExtractEmbeddedJpegThumbnail(jpeg, out _));
     }
 
     private static byte[] BuildSyntheticExifJpeg(byte[] thumb, bool le)
