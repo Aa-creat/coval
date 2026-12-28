@@ -47,7 +47,9 @@ internal object CovalSafThumbnailHelper {
         val knownSize = cachedMeta?.sizeBytes?.takeIf { it > 0L }
             ?: AndroidSynergyHub.requestRemoteVfsStatBlocking(peerId, posixPath)?.sizeBytes
             ?: MAX_IMAGE_BYTES
-        val raw = readRemoteImageBytes(peerId, posixPath, knownSize, mtime, signal)
+        // Fast path: 64 KiB light head read to extract embedded EXIF JPEG thumbnail without full download.
+        val raw = tryReadEmbeddedExifThumbnail(peerId, posixPath, knownSize, mtime, signal)
+            ?: readRemoteImageBytes(peerId, posixPath, knownSize, mtime, signal)
             ?: throw FileNotFoundException("Failed to read remote image")
         val bmp = decodeSampled(raw, targetW, targetH)
             ?: throw FileNotFoundException("Failed to decode thumbnail")
@@ -64,6 +66,92 @@ internal object CovalSafThumbnailHelper {
         }
         val pfd = ParcelFileDescriptor.open(thumbFile, ParcelFileDescriptor.MODE_READ_ONLY)
         return AssetFileDescriptor(pfd, 0L, AssetFileDescriptor.UNKNOWN_LENGTH)
+    }
+
+    private fun tryReadEmbeddedExifThumbnail(
+        peerId: String,
+        posixPath: String,
+        knownSize: Long,
+        mtimeMs: Long,
+        signal: CancellationSignal?
+    ): ByteArray? = runCatching {
+        if (signal?.isCanceled == true || !posixPath.endsWith(".jpg", ignoreCase = true) && !posixPath.endsWith(".jpeg", ignoreCase = true)) {
+            return null
+        }
+        val want = minOf(65_536L, knownSize.coerceAtLeast(1L)).toInt()
+        val head = if (CvdtDataClientPool.hasEndpoint(peerId)) {
+            CvdtDataClientPool.readBlocking(peerId, posixPath, 0L, want, knownSize, mtimeMs, priority = 20)
+                .takeIf { it.ok && it.data.size >= 32 }?.data
+        } else {
+            AndroidSynergyHub.requestRemoteVfsReadBlocking(peerId, posixPath, 0L, want)
+                ?.takeIf { it.ok && it.data.size >= 32 }?.data
+        } ?: return null
+        extractEmbeddedJpegFromExif(head)
+    }.getOrNull()
+
+    internal fun extractEmbeddedJpegFromExif(head: ByteArray): ByteArray? {
+        if (head.size < 32 || (head[0].toInt() and 0xFF) != 0xFF || (head[1].toInt() and 0xFF) != 0xD8) return null
+        var pos = 2
+        while (pos + 4 <= head.size) {
+            if ((head[pos].toInt() and 0xFF) != 0xFF) return null
+            while (pos < head.size && (head[pos].toInt() and 0xFF) == 0xFF) pos++
+            if (pos >= head.size) return null
+            val marker = head[pos++].toInt() and 0xFF
+            if (marker == 0xD9 || marker == 0xDA) return null
+            if (marker in 0xD0..0xD8 || marker == 0x01) continue
+            if (pos + 2 > head.size) return null
+            val segLen = ((head[pos].toInt() and 0xFF) shl 8) or (head[pos + 1].toInt() and 0xFF)
+            if (segLen < 2 || pos + segLen > head.size) return null
+            if (marker == 0xE1 && segLen >= 16) {
+                val base = pos + 2
+                if (head[base] == 'E'.code.toByte() && head[base + 1] == 'x'.code.toByte() &&
+                    head[base + 2] == 'i'.code.toByte() && head[base + 3] == 'f'.code.toByte() &&
+                    head[base + 4].toInt() == 0 && head[base + 5].toInt() == 0
+                ) {
+                    val tiff = base + 6
+                    val tiffLen = segLen - 8
+                    if (tiffLen >= 8) {
+                        val le = head[tiff] == 'I'.code.toByte() && head[tiff + 1] == 'I'.code.toByte()
+                        val be = head[tiff] == 'M'.code.toByte() && head[tiff + 1] == 'M'.code.toByte()
+                        if (le || be) {
+                            fun u16(o: Int): Int = if (le) ((head[o].toInt() and 0xFF) or ((head[o + 1].toInt() and 0xFF) shl 8))
+                            else (((head[o].toInt() and 0xFF) shl 8) or (head[o + 1].toInt() and 0xFF))
+                            fun u32(o: Int): Long = if (le) ((u16(o).toLong()) or (u16(o + 2).toLong() shl 16))
+                            else ((u16(o).toLong() shl 16) or u16(o + 2).toLong())
+                            val ifd0 = u32(tiff + 4).toInt()
+                            if (ifd0 in 8..(tiffLen - 2)) {
+                                val c0 = u16(tiff + ifd0)
+                                val nextPos = ifd0 + 2 + c0 * 12
+                                if (nextPos in 0..(tiffLen - 4)) {
+                                    val ifd1 = u32(tiff + nextPos).toInt()
+                                    if (ifd1 in 8..(tiffLen - 2)) {
+                                        val c1 = u16(tiff + ifd1)
+                                        var tOff = 0
+                                        var tLen = 0
+                                        for (i in 0 until c1) {
+                                            val eo = tiff + ifd1 + 2 + i * 12
+                                            if (eo + 12 > tiff + tiffLen) break
+                                            val tag = u16(eo)
+                                            val type = u16(eo + 2)
+                                            if (tag == 0x0201) tOff = if (type == 3) u16(eo + 8) else u32(eo + 8).toInt()
+                                            if (tag == 0x0202) tLen = if (type == 3) u16(eo + 8) else u32(eo + 8).toInt()
+                                        }
+                                        if (tOff > 0 && tLen >= 4 && tOff + tLen <= tiffLen &&
+                                            (head[tiff + tOff].toInt() and 0xFF) == 0xFF &&
+                                            (head[tiff + tOff + 1].toInt() and 0xFF) == 0xD8
+                                        ) {
+                                            return head.copyOfRange(tiff + tOff, tiff + tOff + tLen)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            pos += segLen
+        }
+        return null
     }
 
     private fun readRemoteImageBytes(
