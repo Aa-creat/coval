@@ -12,17 +12,17 @@
 | :--- | :--- | :--- | :--- |
 | **Windows 挂载底座** | Dokan 2.3 内核驱动（`RFDriveFs2.sys`）+ `dokanfuse2.dll` + 独立盘符 | **WinFsp 用户态驱动**（`WinFspDriveHost.cs` + `WinFspDeviceVolume.cs`）+ 独立盘符 `M:`–`Z:`，非提权进程内动态加载 | **Coval 更轻**（免自签内核驱动、免 Session 0 服务） |
 | **Windows 单次最大 I/O** | `-omax_read=4194304` / `-omax_write=4194304`（**4 MiB**） | `DataTransportProfile.LanDefault` = **`256 KiB`** 块（`MaxChunkSize = 262144`） | **明显差距**（局域网吞吐受限于单块尺寸与同步 RTT） |
-| **Windows 超时与防卡死** | `-odaemon_timeout=30` + `-oforce_stop_notify=%p` | `TransactTimeout = 8000` / `IrpTimeout = 8000`（**8s**）+ `FileInfoTimeout = 1000` | **Coval 更激进防卡死**（但大文件弱网写入可能偏紧） |
+| **Windows 超时与防卡死** | `-odaemon_timeout=30` + `-oforce_stop_notify=%p` | `TransactTimeout = 25000` / `IrpTimeout = 25000`（**25s**，PR 1 已由 8s 放宽）+ `FileInfoTimeout = 10000` | **已接近对齐**（抗局域网瞬时抖动，仍保留有界超时） |
 | **Android 挂载/打开** | `SelectFileProvider` + `NFSFileProvider` + `PFDCallback`（`openProxyFileDescriptor`），**`BLOCK_SIZE = 524288`（512 KiB）** | `CovalDocumentsProvider.kt` + `StorageManager.openProxyFileDescriptor`（4 线程 `HandlerThread` 池），**`256 KiB`** 块 | **持平偏弱**（缺少专用缩略图/分类与磁盘缓存） |
 | **手机↔手机底座** | `libnativenfs.so`（`com.lenovo.nfsserver`）+ `libnativenfsclient.so`（魔改 `com.emc.ecs.nfsclient`）共走 `libdt2socket.so` | 对称 `CvdtDataServer.kt` + `CvdtDataClientPool.kt` 共走 `47820` `"CVDT"` 魔数分流 | **架构已对齐**（但传输与缓存层有提升空间） |
 | **L0 底层传输协议** | **`dt2socket.dll`（MsQuic QUIC + OpenSSL mTLS 指纹固定）**，支持多路复用流、`Dt2Writev` scatter-gather 写、MTU 探测、无 TCP 队头阻塞 | **TCP + TLS 1.3 mTLS**（每对端 1–4 条长连接池） | **关键性能差距**（弱网丢包下 TCP 存在队头阻塞，且连接数少时大读易堵小元数据） |
 | **L1 协议扩展能力** | 定制 `libnfs.dll`：`nfs_pread_thumb`（缩略图直读）、`nfs_readcategorydir`（分类分页）、`nfs_transfer_heic`（远端 HEIC→JPEG）、`nfs_remove_files`（批量删）、`nfs_file_change_notify_async`（异步变更通知） | `"CVDT"` 纯二进制：`READ_REQ`、`CANCEL_REQ`、`WRITE_REQ`、`TRUNCATE_REQ`、`FLUSH_CLOSE_REQ`；控制面 `vfs_list`/`vfs_stat`/`vfs_mutate` | **体验差距大**（缺缩略图直读、缺变更主动推送、缺批量删、缺 HEIC 转码） |
 | **L2 目录与属性缓存** | `VDirCache`（TTL + `MAX_VDIR_CACHE_ENTRIES` 淘汰）+ `AttrBlockCacheEntry` + 远端推送 `InvalidateDirCache` 精准击穿 | Windows `_dirCache` **固定 3s TTL**（`DirCacheTtlMs = 3_000`，**无容量上限**、无远端主动推送）；`SpaceCacheTtlMs = 30_000` | **中度差距**（Explorer 浏览大目录 3s 后反复重拉，且缺少主动失效导致改完可能延迟看到） |
-| **L3 块缓存架构** | **双层缓存**：`MemoryCache` + `.DiskCache` 磁盘块缓存（**SQLite `WITHOUT ROWID` 索引 + LRU**）+ **三粒度精准清理**（单块/单盘/单文件） | **纯内存 LRU**：Win **16 MiB**（64 × 256 KiB），Android **8 MiB**（32 × 256 KiB，注释仍误写 `4 MiB`）；**无磁盘缓存** | **明显差距**（看大图/翻视频进度/重开文件需反复走网络） |
+| **L3 块缓存架构** | **双层缓存**：`MemoryCache` + `.DiskCache` 磁盘块缓存（**SQLite `WITHOUT ROWID` 索引 + LRU**）+ **三粒度精准清理**（单块/单盘/单文件） | **纯内存 LRU**：Win **64 MiB**（256 × 256 KiB），Android **16 MiB**（64 × 256 KiB，PR 1 已修正旧 `4 MiB` 注释）；**无磁盘缓存** | **明显差距**（看大图/翻视频进度/重开文件需反复走网络） |
 | **L3 部分命中 Gap 补读** | 追踪每块 `valid_end`，计算 `first_hit`/`first_miss`/`gap_len` **只补拉缺失区间** | 仅整块缓存，未命中则重拉完整 256 KiB 块 | **中度差距**（随机读跨块或局部预读被中断时浪费带宽） |
 | **L4 预读与取消** | `DoReadAhead[Rebase]`（跳过已缓存区间）+ 异步队列去重（`cTaskMgr::is_being_prefetched`）+ 卸载即刻中止 | 顺序检测（`SeqTracker`）+ 预读 `N+1`/`N+2`（`priority=100`）+ `CANCEL_REQ` 打断预读 | **Coval 取消机制已很好**（可增强 Rebase 跳过与动态预读深度） |
 | **写入管道** | `-omax_write=4194304` + QUIC `Dt2Writev` 聚合并发 | `WinFspDeviceVolume.OnWrite` **逐次同步等待 ACK**，无写合并（Write Coalescing）/异步写回缓冲 | **重大性能短板**（小块顺序写入如复制/解压/保存文件极慢） |
-| **本地盘噪声与属性打磨** | 过滤 `/desktop.ini`，区分 OS 虚拟目录策略，缩略图 `readThumb` 独立缓存 | 已短路 `$RECYCLE.BIN` / `System Volume Information` / `desktop.ini` / `autorun.inf` / `Thumbs.db` / `folder.jpg` / `folder.gif`；`.` 开头标 `HIDDEN` | **细节缺口**：`OnCreate`/`OnRename` 漏设 `HIDDEN` 属性（见下文） |
+| **本地盘噪声与属性打磨** | 过滤 `/desktop.ini`，区分 OS 虚拟目录策略，缩略图 `readThumb` 独立缓存 | 已短路 `$RECYCLE.BIN` / `System Volume Information` / `desktop.ini` / `autorun.inf` / `Thumbs.db` / `folder.jpg` / `folder.gif`；`.` 开头标 `HIDDEN` | **PR 1 已修复**：`OnCreate`/`OnOverwrite`/`OnWrite`/`OnFlush`/`OnSetFileSize` 均透传 `IsHiddenDotName`，`OnRename` 后自动刷新 |
 
 ---
 
@@ -61,9 +61,9 @@
 
 ### P0：立刻提升“像本地硬盘一样快与稳”
 
-1. **修复 `OnCanDelete` / `OnCreate` 语义偏差 + 修正注释**
-   - `WinFspDeviceVolume.cs`：`OnCanDelete` 仅返回 `STATUS_SUCCESS`（不再提前修改 `ctx.DeleteOnClose`）；`OnCreate` 的 `FillFileInfo` 补传 `WinFspNative.IsHiddenDotName(normWin)`。
-   - `CvdtDataClientPool.kt`：将注释中的 `4 MiB` 与实际 `8 MiB`（`32 * 256 KiB`）对齐。
+1. **~~修复 `OnCanDelete` / `OnCreate` 语义偏差 + 修正注释~~（PR 1 `fix/vfs-retry-and-semantics` 已完成）**
+   - `WinFspDeviceVolume.cs`：`TransactTimeout` / `IrpTimeout` 提升至 `25000ms`；核验 `OnCanDelete` 仅做可行性校验返回 `STATUS_SUCCESS`（不再提前修改 `DeleteOnClose`）；`OnCreate`、`OnOverwrite`、`OnWrite`、`OnFlush`、`OnSetFileSize` 均透传 `WinFspNative.IsHiddenDotName(...)`，`OnRename` 后刷新隐藏属性语义。
+   - `CvdtDataClientPool.cs` / `CvdtDataClientPool.kt`：补齐最多 3 次瞬态重连重试（`100ms / 300ms / 800ms` 退避、驱逐损坏连接重拨），仅在对端仍注册时重试；将 `CvdtDataClientPool.kt` 注释修正为 `16 MiB (64 * 256 KiB)`。
 2. **落地写合并缓冲（Write Coalescing / Windowed Write）**
    - 在 `WinFspDeviceVolume` 的 `OpenFileCtx` 或 `CvdtDataClientPool` 增加每句柄 **256 KiB–1 MiB 顺序写合并缓冲**（满缓冲、`OnFlush`、`OnCleanup`、`OnSetFileSize`、非顺序写偏移跳转时自动刷盘）。
    - 目标：复制/解压/保存中大文件时，将小包同步 RTT 压降一个数量级。

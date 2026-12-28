@@ -28,7 +28,7 @@ data class PeerDataEndpoint(val peerId: String, val host: String, val port: Int,
 /**
  * High-speed CVDT binary data client pool for Android.
  * Features: 1-4 warm mTLS data connections per peer, full-duplex frame draining,
- * 4 MiB versioned RAM LRU cache (peerId, path, size, mtime, blockIndex),
+ * 16 MiB (64 * 256 KiB) versioned RAM LRU cache (peerId, path, size, mtime, blockIndex),
  * Singleflight dedup, 64 KiB light head-read, sequential read-ahead (N+2, N+3),
  * and instant CANCEL_REQ preemption on seek/release.
  */
@@ -36,6 +36,9 @@ object CvdtDataClientPool {
     private const val MAX_CACHE_BLOCKS = 64 // 64 * 256 KiB = 16 MiB
     private const val MAX_STREAM_BUFFER_BYTES = 16 * 1024 * 1024
     private const val CONN_IDLE_TIMEOUT_MS = 60_000L
+    internal val TRANSIENT_RETRY_BACKOFF_MS = longArrayOf(100L, 300L, 800L)
+    internal fun isTransientError(error: Int): Boolean =
+        error == CovalFsError.ESTALE || error == CovalFsError.ETIMEDOUT || error == CovalFsError.EBUSY
     private val ioPool = Executors.newCachedThreadPool()
     private val endpoints = ConcurrentHashMap<String, PeerDataEndpoint>()
     private val peerConns = ConcurrentHashMap<String, MutableList<PooledConn>>()
@@ -123,25 +126,49 @@ object CvdtDataClientPool {
 
     fun writeBlocking(peerId: String, posixPath: String, offset: Long, data: ByteArray, flags: Int = CvdtWriteFlags.NONE): Int {
         invalidatePath(peerId, posixPath)
-        val conn = acquireConn(peerId) ?: return CovalFsError.ESTALE
         var pos = 0
         do {
             val sliceLen = minOf(data.size - pos, DataChunkHeader.MAX_CHUNK_PAYLOAD_BYTES.toInt())
             val slice = if (pos == 0 && sliceLen == data.size) data else data.copyOfRange(pos, pos + sliceLen)
-            val sid = nextId()
+            val sliceOffset = offset + pos
             val chunkFlags = if (pos == 0) flags else (flags and CvdtWriteFlags.CREATE_TRUNCATE.inv())
-            val res = conn.executeStream(sid, CvdtProtocol.buildWriteReq(sid, chunkFlags, offset + pos, posixPath, slice))
-            if (!res.ok) return res.error
+            val err = executeMutateWithRetry(peerId) { sid ->
+                CvdtProtocol.buildWriteReq(sid, chunkFlags, sliceOffset, posixPath, slice)
+            }
+            if (err != CovalFsError.OK) return err
             pos += sliceLen
         } while (pos < data.size)
         return CovalFsError.OK
     }
 
-    fun flushCloseBlocking(peerId: String, posixPath: String): Int {
-        val conn = acquireConn(peerId) ?: return CovalFsError.ESTALE
-        val sid = nextId()
-        val res = conn.executeStream(sid, CvdtProtocol.buildFlushCloseReq(sid, posixPath))
-        return if (res.ok) CovalFsError.OK else res.error
+    fun flushCloseBlocking(peerId: String, posixPath: String): Int =
+        executeMutateWithRetry(peerId) { sid -> CvdtProtocol.buildFlushCloseReq(sid, posixPath) }
+
+    private fun executeMutateWithRetry(peerId: String, frameBuilder: (Int) -> ByteArray): Int {
+        var lastErr = CovalFsError.ESTALE
+        for (attempt in 0..TRANSIENT_RETRY_BACKOFF_MS.size) {
+            if (!hasEndpoint(peerId)) return CovalFsError.ESTALE
+            val conn = acquireConn(peerId)
+            if (conn != null) {
+                val sid = nextId()
+                val res = conn.executeStream(sid, frameBuilder(sid))
+                if (res.ok) return CovalFsError.OK
+                lastErr = res.error
+                if (!isTransientError(lastErr)) return lastErr
+                if (lastErr == CovalFsError.ESTALE || lastErr == CovalFsError.ETIMEDOUT) evictConn(peerId, conn)
+            } else {
+                lastErr = CovalFsError.ESTALE
+            }
+            if (attempt < TRANSIENT_RETRY_BACKOFF_MS.size && hasEndpoint(peerId)) {
+                runCatching { Thread.sleep(TRANSIENT_RETRY_BACKOFF_MS[attempt]) }
+            }
+        }
+        return lastErr
+    }
+
+    private fun evictConn(peerId: String, conn: PooledConn) {
+        peerConns[peerId]?.let { list -> synchronized(list) { list.remove(conn) } }
+        conn.close()
     }
 
     fun cancelActiveReads(peerId: String, posixPath: String) {
@@ -188,24 +215,32 @@ object CvdtDataClientPool {
         val trackPrefetch = priority >= 100
         if (trackPrefetch && activePrefetchStreams.size > 2048) activePrefetchStreams.clear()
         val streamMap = if (trackPrefetch) activePrefetchStreams.computeIfAbsent("$peerId:$posixPath") { ConcurrentHashMap() } else null
-        val maxAttempts = if (trackPrefetch) 2 else 4
+        val maxAttempts = if (trackPrefetch) 2 else TRANSIENT_RETRY_BACKOFF_MS.size + 1
+        var lastErr = CovalFsError.ESTALE
         for (attempt in 0 until maxAttempts) {
-            val conn = acquireConn(peerId) ?: return CvdtReadResult(false, CovalFsError.ESTALE, ByteArray(0), true)
-            val sid = nextId()
-            streamMap?.put(sid, conn)
-            try {
-                val res = conn.executeStream(sid, CvdtProtocol.buildReadReq(sid, priority, offset, length, posixPath))
-                if (res.ok) return res
-                if (res.error == CovalFsError.EBUSY && !trackPrefetch && attempt + 1 < maxAttempts) {
-                    runCatching { Thread.sleep(40L * (attempt + 1)) }
-                    continue
+            if (!hasEndpoint(peerId)) return CvdtReadResult(false, CovalFsError.ESTALE, ByteArray(0), true)
+            val conn = acquireConn(peerId)
+            if (conn != null) {
+                val sid = nextId()
+                streamMap?.put(sid, conn)
+                try {
+                    val res = conn.executeStream(sid, CvdtProtocol.buildReadReq(sid, priority, offset, length, posixPath))
+                    if (res.ok) return res
+                    lastErr = res.error
+                    if (!isTransientError(lastErr)) return res
+                    if (lastErr == CovalFsError.ESTALE || lastErr == CovalFsError.ETIMEDOUT) evictConn(peerId, conn)
+                } finally {
+                    streamMap?.remove(sid)
                 }
-                if (res.error != CovalFsError.ESTALE) return res
-            } finally {
-                streamMap?.remove(sid)
+            } else {
+                lastErr = CovalFsError.ESTALE
+            }
+            if (attempt + 1 < maxAttempts && hasEndpoint(peerId)) {
+                val delayMs = TRANSIENT_RETRY_BACKOFF_MS[minOf(attempt, TRANSIENT_RETRY_BACKOFF_MS.lastIndex)]
+                runCatching { Thread.sleep(delayMs) }
             }
         }
-        return CvdtReadResult(false, CovalFsError.EIO, ByteArray(0), true)
+        return CvdtReadResult(false, lastErr, ByteArray(0), true)
     }
 
     private fun acquireConn(peerId: String): PooledConn? {

@@ -82,4 +82,18 @@ class AppComplianceGuardsTest {
         CvdtDataClientPool.unregisterEndpoint(peerId)
         assertNull(CvdtDataServer.getSession(peerId))
     }
+
+    @Test
+    fun cvdtRetryBackoffAndTransientClassificationMatchContract() {
+        org.junit.Assert.assertArrayEquals(
+            longArrayOf(100L, 300L, 800L),
+            CvdtDataClientPool.TRANSIENT_RETRY_BACKOFF_MS
+        )
+        org.junit.Assert.assertTrue(CvdtDataClientPool.isTransientError(dev.coval.core.transport.CovalFsError.ESTALE))
+        org.junit.Assert.assertTrue(CvdtDataClientPool.isTransientError(dev.coval.core.transport.CovalFsError.ETIMEDOUT))
+        org.junit.Assert.assertTrue(CvdtDataClientPool.isTransientError(dev.coval.core.transport.CovalFsError.EBUSY))
+        assertFalse(CvdtDataClientPool.isTransientError(dev.coval.core.transport.CovalFsError.ENOENT))
+        assertFalse(CvdtDataClientPool.isTransientError(dev.coval.core.transport.CovalFsError.EACCES))
+        assertFalse(CvdtDataClientPool.isTransientError(dev.coval.core.transport.CovalFsError.EIO))
+    }
 }

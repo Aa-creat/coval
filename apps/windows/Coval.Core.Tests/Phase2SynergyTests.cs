@@ -159,4 +159,47 @@ public sealed class Phase2SynergyTests
         Assert.Equal(256, flushed.SizeBytes);
         Assert.False(table.TryConsumeFlush(writer, out _));
     }
+
+    [Fact]
+    public void WinFspHandleTable_CleanupWithoutSetDeleteDoesNotDeleteAndRenameRefreshesWinPath()
+    {
+        var table = new WinFspHandleTable();
+        IntPtr h = table.Open("\\Download\\note.txt", "/Download/note.txt", isDirectory: false, sizeBytes: 42, modifiedMs: 1000);
+
+        // Strict NT semantics: Cleanup(FspCleanupDelete) must not delete unless SetDelete marked it first.
+        Assert.True(table.TryCleanup(h, cleanupDeleteFlag: true, out WinFspCleanupAction cNoMark));
+        Assert.False(cNoMark.ShouldDelete);
+
+        // Rename across hidden-dot boundary updates FCB WinPath for subsequent FileInfo queries.
+        Assert.True(table.TryRename(h, "\\Download\\.note.txt", "/Download/.note.txt", out _, out _));
+        Assert.True(table.TryGetSnapshot(h, out WinFspPathSnapshot hiddenSnap));
+        Assert.Equal("\\Download\\.note.txt", hiddenSnap.WinPath);
+        Assert.StartsWith(".", System.IO.Path.GetFileName(hiddenSnap.WinPath));
+
+        Assert.True(table.TryRename(h, "\\Download\\visible.txt", "/Download/visible.txt", out _, out _));
+        Assert.True(table.TryGetSnapshot(h, out WinFspPathSnapshot visibleSnap));
+        Assert.Equal("\\Download\\visible.txt", visibleSnap.WinPath);
+        Assert.False(System.IO.Path.GetFileName(visibleSnap.WinPath).StartsWith('.'));
+
+        // Explicit SetDelete followed by Cleanup(FspCleanupDelete) performs the delete.
+        Assert.True(table.TrySetDelete(h, deleteFile: true));
+        Assert.True(table.TryCleanup(h, cleanupDeleteFlag: true, out WinFspCleanupAction cMarked));
+        Assert.True(cMarked.ShouldDelete);
+        Assert.Equal("/Download/visible.txt", cMarked.PosixPath);
+    }
+
+    [Fact]
+    public void CvdtProtocol_WriteTruncateAndFlushFramesRoundtripStreamId()
+    {
+        byte[] writeReq = CvdtProtocol.BuildWriteReq(11, CvdtWriteFlags.CreateTruncate, 4096, "/Download/big.bin", [1, 2, 3, 4]);
+        byte[] truncReq = CvdtProtocol.BuildTruncateReq(13, 1024, "/Download/big.bin");
+        byte[] flushReq = CvdtProtocol.BuildFlushCloseReq(15, "/Download/big.bin");
+
+        Assert.Equal((byte)CvdtOp.WriteReq, writeReq[0]);
+        Assert.Equal(11u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(writeReq.AsSpan(1, 4)));
+        Assert.Equal((byte)CvdtOp.TruncateReq, truncReq[0]);
+        Assert.Equal(13u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(truncReq.AsSpan(1, 4)));
+        Assert.Equal((byte)CvdtOp.FlushCloseReq, flushReq[0]);
+        Assert.Equal(15u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(flushReq.AsSpan(1, 4)));
+    }
 }
