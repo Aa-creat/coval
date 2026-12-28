@@ -44,8 +44,10 @@ internal static class WanAutoDialCoordinator
     private static readonly string DiagPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Coval", "ble-diag.log");
 
+    private static readonly bool DiagEnabled = PowerAdaptivePolicy.IsDiagLoggingEnabled(Environment.GetEnvironmentVariable("COVAL_DIAG_LOG"));
     private static void LogWan(string msg)
     {
+        if (!DiagEnabled) return;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(DiagPath)!);

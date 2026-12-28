@@ -161,8 +161,10 @@ public sealed partial class WindowsScreenCastSender : IDisposable
             }
 
             byte[] frameBuf = new byte[4 * 1024 * 1024];
+            int baseIntervalMs = Math.Max(1, 1000 / _fps);
             long frameIntervalTicks = Stopwatch.Frequency / _fps;
             long nextTick = Stopwatch.GetTimestamp();
+            int emptyFrames = 0;
 
             while (!ct.IsCancellationRequested)
             {
@@ -176,22 +178,36 @@ public sealed partial class WindowsScreenCastSender : IDisposable
                 int len = coval_enc_capture_frame(enc, frameBuf, frameBuf.Length, out int flags, out int fw, out int fh);
                 if (len > 0)
                 {
+                    emptyFrames = 0;
                     byte[] payload = new byte[len];
                     Buffer.BlockCopy(frameBuf, 0, payload, 0, len);
                     long monoUs = Stopwatch.GetTimestamp() * 1_000_000L / Stopwatch.Frequency;
                     var frame = new CvmdVideoFrame((byte)(flags & 0xFF), fw, fh, monoUs, payload);
                     await CvmdStreamProtocol.WriteFrameAsync(transport.RawStream, frame, ct).ConfigureAwait(false);
                 }
-                nextTick += frameIntervalTicks;
-                long now = Stopwatch.GetTimestamp();
-                if (nextTick > now)
+                else
                 {
-                    int sleepMs = (int)((nextTick - now) * 1000L / Stopwatch.Frequency);
-                    if (sleepMs > 0) await Task.Delay(sleepMs, ct).ConfigureAwait(false);
+                    emptyFrames++;
+                }
+                if (emptyFrames > 2)
+                {
+                    int backoffMs = PowerAdaptivePolicy.ScreenCastNextFrameDelayMs(baseIntervalMs, emptyFrames);
+                    await Task.Delay(backoffMs, ct).ConfigureAwait(false);
+                    nextTick = Stopwatch.GetTimestamp();
                 }
                 else
                 {
-                    nextTick = now;
+                    nextTick += frameIntervalTicks;
+                    long now = Stopwatch.GetTimestamp();
+                    if (nextTick > now)
+                    {
+                        int sleepMs = (int)((nextTick - now) * 1000L / Stopwatch.Frequency);
+                        if (sleepMs > 0) await Task.Delay(sleepMs, ct).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        nextTick = now;
+                    }
                 }
             }
         }

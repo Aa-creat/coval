@@ -27,6 +27,7 @@ public sealed class Phase3MediaSessionHub
     private long _msgSeq;
 
     public WanBackoffScheduler WanBackoff { get; } = new();
+    public bool HasActiveInputGuards => _peers.Values.Any(p => p.InputGuard.IsActive);
 
     public event Action<string, AssembledMediaFrame>? FrameAssembled;
     public event Action<string, RtcSignalPayload>? SignalRequested;

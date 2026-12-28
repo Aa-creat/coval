@@ -14,8 +14,8 @@ internal sealed record LiveDiscoveredPeer(string DeviceId, string DeviceName, st
 internal sealed class LanHubEngine : IDisposable
 {
     public const int DefaultControlPort = 47820;
-    public static readonly TimeSpan HeartbeatPingInterval = TimeSpan.FromSeconds(10);
-    public static readonly TimeSpan IdleReadTimeout = TimeSpan.FromSeconds(32);
+    public static readonly TimeSpan HeartbeatPingInterval = TimeSpan.FromSeconds(25);
+    public static readonly TimeSpan IdleReadTimeout = TimeSpan.FromSeconds(70);
     private readonly Dictionary<string, long> _lastAutoDialMonoMs = new(StringComparer.Ordinal);
     private readonly DeviceIdentity _identity;
     private readonly TrustStore _trustStore;
@@ -147,26 +147,21 @@ internal sealed class LanHubEngine : IDisposable
         if (connectedCount == 0) SetStatus($"已就绪 · 本机地址 {_localLanIp}");
     }
 
-    private void StartWanGuardLoop()
-    {
-        _ = Task.Run(async () =>
-        {
-            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(20));
-            try
-            {
-                while (await timer.WaitForNextTickAsync(_cts.Token).ConfigureAwait(false))
-                    foreach (TrustedPeerRecord p in _trustStore.ListTrusted())
-                    {
-                        if (IsPeerConnected(p.DeviceId)) continue;
-                        bool userDisc; lock (_userDisconnectedPeers) { userDisc = _userDisconnectedPeers.Contains(p.DeviceId); }
-                        if (userDisc) continue;
-                        string pid = p.DeviceId, pname = p.DisplayName;
-                        _ = WanAutoDialCoordinator.TryConnectFallbackAsync(_bleClient, _synergyHub, _identity.DeviceId, pid, pname, DialPeerAsync, IsPeerConnected, MarkTrustedPeerConnected, id => HandleWanDisconnected(id, pname), SetStatus, _cts.Token);
-                    }
+    private bool HasDisconnectedTrustedPeer() => _trustStore.ListTrusted().Any(p => !IsPeerConnected(p.DeviceId));
+    private void StartWanGuardLoop() => _ = Task.Run(async () => {
+        try {
+            while (!_cts.IsCancellationRequested) {
+                await Task.Delay(PowerAdaptivePolicy.WanGuardIntervalMs(HasDisconnectedTrustedPeer()), _cts.Token).ConfigureAwait(false);
+                foreach (TrustedPeerRecord p in _trustStore.ListTrusted()) {
+                    if (IsPeerConnected(p.DeviceId)) continue;
+                    bool userDisc; lock (_userDisconnectedPeers) { userDisc = _userDisconnectedPeers.Contains(p.DeviceId); }
+                    if (userDisc) continue;
+                    string pid = p.DeviceId, pname = p.DisplayName;
+                    _ = WanAutoDialCoordinator.TryConnectFallbackAsync(_bleClient, _synergyHub, _identity.DeviceId, pid, pname, DialPeerAsync, IsPeerConnected, MarkTrustedPeerConnected, id => HandleWanDisconnected(id, pname), SetStatus, _cts.Token);
+                }
             }
-            catch { }
-        });
-    }
+        } catch { }
+    });
 
     private void SetStatus(string banner)
     {
@@ -177,8 +172,9 @@ internal sealed class LanHubEngine : IDisposable
     private void StartDiscoveryLoop()
     {
         _ = Task.Run(() => LanPeerSasHelper.RunDiscoveryLoopAsync(
-            _identity.DeviceId, DefaultControlPort, () => _subnetBroadcastIp, OnBeaconReceived,
-            () => SetStatus($"已就绪 · 本机地址 {_localLanIp}"), _cts.Token));
+            _identity.DeviceId, DefaultControlPort, () => _subnetBroadcastIp,
+            () => PowerAdaptivePolicy.LanBroadcastDelayMs(_strangerDiscoveryActive, HasDisconnectedTrustedPeer()),
+            OnBeaconReceived, () => SetStatus($"已就绪 · 本机地址 {_localLanIp}"), _cts.Token));
     }
 
     private void OnBeaconReceived(PeerBeaconPayload peer, IPEndPoint ep)

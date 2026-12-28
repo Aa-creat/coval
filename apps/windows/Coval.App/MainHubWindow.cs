@@ -30,6 +30,8 @@ public sealed class MainHubWindow : Window
     private string _currentPageTag;
     private bool _isInitialized;
     private bool _isNarrowLayout;
+    private bool _isWindowVisible = true;
+    private bool _pendingUiRefresh;
     private ContentDialog? _activeAddDeviceDialog;
     private string _lastDevicesSignature = string.Empty;
     private string _lastFeaturesSignature = string.Empty;
@@ -71,7 +73,7 @@ public sealed class MainHubWindow : Window
         _lanEngine.SasVerificationRequested += (peerId, peerName, sasCode) =>
             DispatcherQueue.TryEnqueue(() => ShowSasVerificationDialogAsync(peerId, peerName, sasCode));
         _trayHost = new WindowsTrayHost(
-            onShow: () => DispatcherQueue.TryEnqueue(() => { AppWindow.Show(); Activate(); }),
+            onShow: () => DispatcherQueue.TryEnqueue(() => { _isWindowVisible = true; AppWindow.Show(); Activate(); if (_pendingUiRefresh) { _pendingUiRefresh = false; RefreshCurrentPageIfChanged(); } }),
             onExit: () => DispatcherQueue.TryEnqueue(() =>
             {
                 PersistCurrentSettings();
@@ -129,12 +131,7 @@ public sealed class MainHubWindow : Window
             }
             if (args.DidPositionChange || args.DidSizeChange) PersistCurrentSettings();
         };
-        AppWindow.Closing += (sender, closingArgs) =>
-        {
-            PersistCurrentSettings();
-            closingArgs.Cancel = true;
-            sender.Hide();
-        };
+        AppWindow.Closing += (sender, closingArgs) => { PersistCurrentSettings(); _isWindowVisible = false; closingArgs.Cancel = true; sender.Hide(); };
 
         _lanEngine.Start();
         RenderCurrentPage();
@@ -237,6 +234,7 @@ public sealed class MainHubWindow : Window
 
     private void RefreshCurrentPageIfChanged()
     {
+        if (!_isWindowVisible) { _pendingUiRefresh = true; return; }
         if (_activeAddDeviceDialog is not null || SynergyOverlaysHelper.IsOverlayOpen) return;
         if (_currentPageTag == "features") { RefreshFeaturesIfChanged(); return; }
         if (_currentPageTag != "devices") return;
@@ -248,6 +246,7 @@ public sealed class MainHubWindow : Window
 
     private void RefreshFeaturesIfChanged()
     {
+        if (!_isWindowVisible) { _pendingUiRefresh = true; return; }
         if (_currentPageTag != "features" || _activeAddDeviceDialog is not null || SynergyOverlaysHelper.IsOverlayOpen) return;
         string sig = SynergyHubViewBuilder.ComputeSignature(_synergyHub, _trustStore.ListTrusted(), _lanEngine.IsPeerConnected);
         if (sig == _lastFeaturesSignature) return;
