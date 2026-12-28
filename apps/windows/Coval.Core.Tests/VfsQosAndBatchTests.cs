@@ -27,7 +27,23 @@ public sealed class VfsQosAndBatchTests
         using var i1 = await gate.AcquireAsync(VfsQosLane.Interactive);
         using var i2 = await gate.AcquireAsync(VfsQosLane.Interactive);
 
-        foreach (var l in bulkLeases) l.Dispose();
+        foreach (var l in bulkLeases)
+        {
+            l.Dispose();
+            l.Dispose(); // Must be idempotent
+        }
+    }
+
+    [Fact]
+    public async Task QosGate_SafeDisposeWhileLeasesInFlight()
+    {
+        var gate = new VfsQosGate(maxTotal: 4, reservedInteractive: 1);
+        var lease = await gate.AcquireAsync(VfsQosLane.Bulk);
+        gate.Dispose();
+        // Releasing lease after gate.Dispose() must not throw ObjectDisposedException
+        lease.Dispose();
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () =>
+            await gate.AcquireAsync(VfsQosLane.Interactive));
     }
 
     [Fact]
