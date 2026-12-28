@@ -131,3 +131,9 @@
 - **Android Foreground**: `AndroidScreenCastEngine` output dequeue timeout raised `5ms -> 50ms` and `KEY_I_FRAME_INTERVAL 1s -> 4s`; `MainActivity` Compose state equality guards prevent redundant recompositions.
 - **Windows Background**: Event-driven `Phase3MediaUiHelper` deadman loop (0 idle wakeups/hr when no remote input guard is active), adaptive LAN UDP broadcast (`2.5s / 10s / 60s`), relaxed LAN heartbeat (`25s / 70s` watchdog), adaptive WAN guard (`20s / 60s`), `WindowsBleDoorbellClient` auto-pause watcher when all trusted peers are GATT-linked + `60s` periodic check, and `COVAL_DIAG_LOG=1` opt-in gating for diagnostic SSD writes.
 - **Windows Foreground**: `MainHubWindow` skips XAML visual-tree rebuilds while hidden in system tray; `WindowsScreenCastWindow` uses cancellation-driven `_frameSignal.WaitAsync(ct)` (0 static-frame polling); `WindowsScreenCastSender` uses adaptive VFR backoff (`16ms -> 33ms -> 50ms`, instant snap-back on first changed frame).
+
+## VFS Disk LRU Cache (PR 3 — `feat/vfs-disk-lru-cache`)
+
+- **Persistent L2 Disk Block Cache**: Added zero-reflection [VfsDiskBlockCache.cs](apps/windows/Coval.Core/Vfs/VfsDiskBlockCache.cs) (default 512 MiB bounded LRU quota under `%LOCALAPPDATA%\Coval\vfs-cache`, atomic temp-file writes, versioned by `(peerId, posixPath, fileSize, mtimeMs, blockIndex)`) and extracted [VfsSeqTracker.cs](apps/windows/Coval.Core/Vfs/VfsSeqTracker.cs).
+- **CVDT Integration**: Wired `VfsDiskBlockCache` into [CvdtDataClientPool.cs](apps/windows/Coval.Capabilities/CvdtDataClientPool.cs) behind the 64 MiB L1 RAM cache (promoting L2 hits to L1, persisting network hits, and invalidating on write/truncate).
+- **Unit Tests**: Added [VfsDiskCacheTests.cs](apps/windows/Coval.Core.Tests/VfsDiskCacheTests.cs) covering versioned hit/miss, `InvalidatePath`, and LRU quota eviction.
