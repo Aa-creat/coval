@@ -154,6 +154,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
     public void RegisterWanSender(string peerId, Func<ControlEnvelope, CancellationToken, Task> sender) { _wanSenders[peerId] = sender; _dispatcher?.TryEnqueue(() => StateChanged?.Invoke()); }
     public void UnregisterWanSender(string peerId, Func<ControlEnvelope, CancellationToken, Task> sender) { if (_wanSenders.TryRemove(new KeyValuePair<string, Func<ControlEnvelope, CancellationToken, Task>>(peerId, sender))) _dispatcher?.TryEnqueue(() => StateChanged?.Invoke()); }
 
+    public Task SendImeControlAsync(string peerId, ControlEnvelope env) => TrySendPeerControlAsync(peerId, env, CancellationToken.None);
     private async Task<bool> TrySendPeerControlAsync(string peerId, ControlEnvelope env, CancellationToken ct)
     {
         if (_activeTransports.TryGetValue(peerId, out LanTlsSessionTransport? t) && t.IsConnected) { await t.SendControlAsync(env, ct).ConfigureAwait(false); return true; }
@@ -172,6 +173,8 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
             case "notification_event": HandleIncomingNotification(peerId, peerName, env.Payload); break;
             case "rtc_signal": MediaHub.HandleIncomingSignal(peerId, env.Payload); break;
             case "input_event": MediaHub.HandleIncomingInput(peerId, env.Payload, MonotonicClock.NowMs()); break;
+            case "ime_state": WinCastImeBridgeHelper.HandleIncomingImeState(peerId, env.Payload); break;
+            case "clipboard_ack": WinCastImeBridgeHelper.HandleIncomingClipboardAck(peerId, env.Payload); break;
             case "vfs_list": await HandleIncomingVfsListAsync(sendReply, env, ct).ConfigureAwait(false); break;
             case "vfs_list_result":
                 if (env.ReplyTo is not null && _pendingVfsList.TryRemove(env.ReplyTo, out var listTcs) && env.Payload.Deserialize(Phase2JsonContext.Default.VfsListResultPayload) is { } listRes) listTcs.TrySetResult(listRes);
@@ -220,6 +223,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
         ClipboardPushPayload? msg = payload.Deserialize(Phase2JsonContext.Default.ClipboardPushPayload);
         if (msg is null || msg.IsSensitive) return;
         string srcName = string.IsNullOrWhiteSpace(msg.SourceDeviceName) ? peerName : msg.SourceDeviceName;
+        if (msg.ClipSeq > 0) _ = TrySendPeerControlAsync(peerId, WinCastImeBridgeHelper.BuildClipboardAckEnvelope(peerId, msg.ClipSeq, true), CancellationToken.None);
 
         if (!string.IsNullOrEmpty(msg.BlobPath))
         {
@@ -281,8 +285,8 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
                 string hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
                 bool isNew = RecordClipAndCheckNew(hash, srcName, "[图片]", bytes);
                 ClipboardPushPayload imgPayload = bytes.Length > ClipboardBlobHelper.InlineImageThresholdBytes
-                    ? new ClipboardPushPayload("", hash, srcName, false, null, mime, false, ClipboardBlobHelper.WriteLocalBlobPosixPath(bytes, hash, mime), bytes.Length)
-                    : new ClipboardPushPayload("", hash, srcName, false, Convert.ToBase64String(bytes), mime);
+                    ? new ClipboardPushPayload("", hash, srcName, false, null, mime, false, ClipboardBlobHelper.WriteLocalBlobPosixPath(bytes, hash, mime), bytes.Length, ClipSeq: WinCastImeBridgeHelper.NextClipSeq())
+                    : new ClipboardPushPayload("", hash, srcName, false, Convert.ToBase64String(bytes), mime, ClipSeq: WinCastImeBridgeHelper.NextClipSeq());
                 if (targetTransport is not null && targetTransport.IsConnected) await SendClipPayloadAsync(targetTransport, imgPayload).ConfigureAwait(false);
                 else if (broadcastAll && isNew) await BroadcastClipPayloadAsync(imgPayload).ConfigureAwait(false);
                 return;
@@ -293,7 +297,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
         if (ClipboardGuard.ShouldBlockSensitive(text, false) || !ClipboardGuard.IsWithinInlineLimit(text)) return;
         string textHash = ClipboardGuard.ComputeSha256Hex(text.Replace("\r\n", "\n"));
         bool isNewText = RecordClipAndCheckNew(textHash, srcName, text);
-        var payload = new ClipboardPushPayload(text, textHash, srcName, false);
+        var payload = new ClipboardPushPayload(text, textHash, srcName, false, ClipSeq: WinCastImeBridgeHelper.NextClipSeq());
         if (targetTransport is not null && targetTransport.IsConnected) await SendClipPayloadAsync(targetTransport, payload).ConfigureAwait(false);
         else if (broadcastAll && isNewText) await BroadcastClipPayloadAsync(payload).ConfigureAwait(false);
     }

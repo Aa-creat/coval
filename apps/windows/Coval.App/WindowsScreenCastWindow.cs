@@ -52,6 +52,8 @@ internal sealed partial class WindowsScreenCastWindow
     private bool _pipelineStarted;
     private bool _gotFirstKeyframe;
     private bool _suppressSliderSend;
+    private bool _drawerOpen;
+    private WinCastImeSink? _imeSink;
     private long _lastSliderSendMonoMs;
     private volatile bool _closed;
 
@@ -137,7 +139,9 @@ internal sealed partial class WindowsScreenCastWindow
         _floatingDrawer = BuildFloatingDrawer();
         root.Children.Add(_floatingDrawer);
         var win = new Window { Title = $"屏幕共享 · {_peerName}", Content = root };
-        WinCastInputForwarder.Attach(win, inputHitLayer, _hub, _peerId, () => (_streamWidth, _streamHeight));
+        _imeSink?.Dispose();
+        _imeSink = new WinCastImeSink(WindowNative.GetWindowHandle(win), t => _ = _hub.SendImeControlAsync(_peerId, WinCastImeBridgeHelper.BuildImeCommitEnvelope(t)), (k, m) => _ = _hub.SendImeControlAsync(_peerId, WinCastImeBridgeHelper.BuildImeKeyEnvelope(k, m)));
+        WinCastInputForwarder.Attach(win, inputHitLayer, _hub, _peerId, () => (_streamWidth, _streamHeight), (cx, cy) => { if (!_drawerOpen) _imeSink?.UpdateAnchorAndFocus(cx, cy, true); });
         ResizeToMonitorSpace(win, 1080, 2400);
         win.Closed += (_, _) => CloseInternal();
         _window = win;
@@ -193,12 +197,7 @@ internal sealed partial class WindowsScreenCastWindow
         panel.Children.Add(_bitrateLabel);
         panel.Children.Add(_bitrateSlider);
 
-        _recBitrateBtn = new Button
-        {
-            Content = "应用动态推荐码率",
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            CornerRadius = new CornerRadius(8)
-        };
+        _recBitrateBtn = new Button { Content = "应用动态推荐码率", HorizontalAlignment = HorizontalAlignment.Stretch, CornerRadius = new CornerRadius(8) };
         _recBitrateBtn.Click += async (_, _) =>
         {
             try
@@ -214,12 +213,7 @@ internal sealed partial class WindowsScreenCastWindow
         };
         panel.Children.Add(_recBitrateBtn);
 
-        var closeBtn = new Button
-        {
-            Content = "关闭投屏窗口",
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            CornerRadius = new CornerRadius(8)
-        };
+        var closeBtn = new Button { Content = "关闭投屏窗口", HorizontalAlignment = HorizontalAlignment.Stretch, CornerRadius = new CornerRadius(8) };
         closeBtn.Click += async (_, _) => { try { await _hub.SendMediaSignalAsync(_peerId, new RtcSignalPayload("win-close", "stop")); } catch { } Close(); };
         panel.Children.Add(closeBtn);
 
@@ -238,8 +232,10 @@ internal sealed partial class WindowsScreenCastWindow
         };
     }
 
+    public void OnRemoteImeState(ImeStatePayload state) { if (state.Focused && !_drawerOpen && !IsClosed) _dispatcher.TryEnqueue(() => _imeSink?.AcquireFocusIfParentActive()); }
     private void SetDrawerOpen(bool open)
     {
+        _drawerOpen = open;
         if (_floatingDrawer is not null) _floatingDrawer.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         if (_scrimOverlay is not null) _scrimOverlay.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         if (_edgeHandleBtn is not null) _edgeHandleBtn.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
@@ -435,6 +431,7 @@ internal sealed partial class WindowsScreenCastWindow
 
     private void CloseInternal()
     {
+        _imeSink?.Dispose(); _imeSink = null; _ = _hub.SendImeControlAsync(_peerId, WinCastImeBridgeHelper.BuildImeResetEnvelope("window_closed"));
         if (_closed) return;
         _closed = true;
         try { _frameSignal.Release(); } catch { }
