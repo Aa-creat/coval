@@ -254,10 +254,8 @@ internal sealed class WanWebRtcSession : IDisposable
             {
                 await Task.Delay(25, ct).ConfigureAwait(false);
             }
-            if (!_rtc.TrySendControlWithBackoff(utf8, _backoff))
-            {
-                _rtc.TrySendControl(utf8);
-            }
+            // Enforce WanBackoffScheduler strictly: never bypass backoff by force-sending oversized/congested payloads.
+            _ = _rtc.TrySendControlWithBackoff(utf8, _backoff);
         }
         finally
         {
@@ -297,14 +295,17 @@ internal sealed class WanWebRtcSession : IDisposable
 
     private void NotifyClosed()
     {
-        if (Volatile.Read(ref _disposed) != 0) return;
-        Dispose();
-        _onDisconnected(_peerId);
+        if (DisposeInternal())
+        {
+            _onDisconnected(_peerId);
+        }
     }
 
-    public void Dispose()
+    public void Dispose() => _ = DisposeInternal();
+
+    private bool DisposeInternal()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return false;
         _rtc.BinaryMessageReceived -= OnBinaryMessageReceived;
         _rtc.ControlChannelClosed -= OnChannelClosed;
         _rtc.StateChanged -= OnStateChanged;
@@ -313,6 +314,7 @@ internal sealed class WanWebRtcSession : IDisposable
         try { _rtc.Dispose(); } catch { }
         try { _cts.Dispose(); } catch { }
         try { _sendGate.Dispose(); } catch { }
+        return true;
     }
 
     private static HttpClient CreateHttpClientWithOptionalCert(string? pfxPath, out X509Certificate2? cert)

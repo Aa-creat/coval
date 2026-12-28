@@ -15,6 +15,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.Closeable
 import java.io.File
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -44,7 +45,7 @@ class WanWebRtcSession private constructor(
 
     val isOpen: Boolean get() = !closed.get() && ctrlOpen
 
-    private fun attachCallbacks() {
+    private fun attachCallbacks(bufferedMessages: ConcurrentLinkedQueue<ByteArray>, earlyClosed: AtomicBoolean) {
         val dc = ctrlDcId
         if (dc >= 0) {
             CovalRtcNative.registerDataChannelCallback(dc, object : RtcDataChannelCallback {
@@ -76,6 +77,13 @@ class WanWebRtcSession private constructor(
             }
         })
         AndroidSynergyHub.registerSender(peerId, senderFn)
+        while (true) {
+            val pending = bufferedMessages.poll() ?: break
+            handleIncomingMessage(pending)
+        }
+        if (earlyClosed.get()) {
+            close()
+        }
     }
 
     private fun handleIncomingMessage(payload: ByteArray) {
@@ -112,7 +120,7 @@ class WanWebRtcSession private constructor(
             }
             return runCatching {
                 val allowed = backoff.computeNextChunkSize(bytes.size, safeBufferedBytes(dc))
-                if (allowed <= 0) return false
+                if (allowed <= 0 || allowed < bytes.size) return false
                 CovalRtcNative.nativeSendBinary(dc, bytes, bytes.size) >= 0
             }.getOrDefault(false)
         }
@@ -182,8 +190,10 @@ class WanWebRtcSession private constructor(
             if (pcId < 0) return null
 
             val answerLatch = CountDownLatch(1)
-            val openLatch = CountDownLatch(1)
-            val failLatch = CountDownLatch(1)
+            val outcomeLatch = CountDownLatch(1)
+            val openedFlag = AtomicBoolean(false)
+            val earlyClosed = AtomicBoolean(false)
+            val earlyMessages = ConcurrentLinkedQueue<ByteArray>()
             val candArray = JSONArray()
             val answerSdp = AtomicReference<String?>(null)
             val ctrlDcId = AtomicInteger(-1)
@@ -203,15 +213,28 @@ class WanWebRtcSession private constructor(
                     }
                 }
                 override fun onStateChange(pcId: Int, state: Int) {
-                    if (state in intArrayOf(4, 5)) failLatch.countDown()
+                    if (state in intArrayOf(4, 5)) {
+                        earlyClosed.set(true)
+                        outcomeLatch.countDown()
+                    }
                 }
                 override fun onIncomingDataChannel(pcId: Int, dcId: Int, label: String) {
                     if (label == "media-ctrl") {
                         ctrlDcId.set(dcId)
                         CovalRtcNative.registerDataChannelCallback(dcId, object : RtcDataChannelCallback {
-                            override fun onOpen(dcId: Int) { openLatch.countDown() }
-                            override fun onClosed(dcId: Int) { failLatch.countDown() }
-                            override fun onMessage(dcId: Int, payload: ByteArray, isBinary: Boolean) {}
+                            override fun onOpen(dcId: Int) {
+                                openedFlag.set(true)
+                                outcomeLatch.countDown()
+                            }
+                            override fun onClosed(dcId: Int) {
+                                earlyClosed.set(true)
+                                outcomeLatch.countDown()
+                            }
+                            override fun onMessage(dcId: Int, payload: ByteArray, isBinary: Boolean) {
+                                if (earlyMessages.size < 64 && payload.isNotEmpty()) {
+                                    earlyMessages.add(payload.copyOf())
+                                }
+                            }
                         })
                     }
                 }
@@ -259,9 +282,9 @@ class WanWebRtcSession private constructor(
                 return null
             }
 
-            val opened = runCatching { openLatch.await(5, TimeUnit.SECONDS) }.getOrDefault(false)
+            val completed = runCatching { outcomeLatch.await(5, TimeUnit.SECONDS) }.getOrDefault(false)
             val resolvedDcId = ctrlDcId.get()
-            if (!opened || resolvedDcId < 0) {
+            if (!completed || !openedFlag.get() || earlyClosed.get() || resolvedDcId < 0) {
                 Log.w(TAG, "P2P ICE failed/timed out peer=${peerId.take(8)}, falling back to WSS 443")
                 CovalRtcNative.unregisterPeerCallback(pcId)
                 CovalRtcNative.nativeClosePeerConnection(pcId)
@@ -269,8 +292,8 @@ class WanWebRtcSession private constructor(
             }
 
             return WanWebRtcSession(peerId, peerName, pcId, resolvedDcId, backoff, onClosed).also {
-                it.attachCallbacks()
-                if (!UsbHandshakeRunner.hasActiveClient(peerId) && !AndroidPeerServer.hasActiveInbound(peerId)) {
+                it.attachCallbacks(earlyMessages, earlyClosed)
+                if (it.isOpen && !UsbHandshakeRunner.hasActiveClient(peerId) && !AndroidPeerServer.hasActiveInbound(peerId)) {
                     LivePeerRegistry.markConnected(peerId, "已通过 P2P 直连「$peerName」", linkKind = "跨网 P2P")
                 }
                 Log.i(TAG, "P2P WebRTC CONNECTED peer=${peerId.take(8)}")
