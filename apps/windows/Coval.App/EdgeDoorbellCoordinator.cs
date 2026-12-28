@@ -28,8 +28,7 @@ internal static class EdgeDoorbellCoordinator
     {
         string? raw = TryReadTicketsText();
         if (string.IsNullOrWhiteSpace(raw)) return null;
-        foreach (string line in raw.Split('
-'))
+        foreach (string line in raw.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
         {
             int sep = line.IndexOf('=');
             if (sep <= 0) continue;
