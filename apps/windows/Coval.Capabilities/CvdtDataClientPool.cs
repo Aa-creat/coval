@@ -9,10 +9,10 @@ namespace Coval.Capabilities;
 
 /// <summary>
 /// High-speed CVDT binary data client pool for Windows.
-/// Features: 1-4 warm mTLS data connections per peer, full-duplex frame draining,
-/// 16 MiB versioned RAM LRU cache (deviceId, path, size, mtime, blockIndex),
+/// Features: 1-6 warm mTLS data connections per peer, full-duplex frame draining,
+/// 64 MiB versioned RAM LRU cache (deviceId, path, size, mtime, blockIndex),
 /// Singleflight request deduplication, 64 KiB light head-read (no read-ahead amplification),
-/// sequential read-ahead (N+2, N+3) with instant CANCEL_REQ preemption on seek.
+/// sequential read-ahead with instant CANCEL_REQ preemption on seek.
 /// </summary>
 public sealed class CvdtDataClientPool : IDisposable
 {
@@ -65,34 +65,45 @@ public sealed class CvdtDataClientPool : IDisposable
         string trackerKey = $"{peerId}:{posixPath}";
         if (_seqTrackers.Count > 2048) _seqTrackers.Clear();
         SeqTracker tracker = _seqTrackers.GetOrAdd(trackerKey, _ => new SeqTracker());
-        bool isSequential = tracker.ObserveAndCheckSequential(startBlock);
+        bool isSequential = tracker.ObserveAndCheckSequential(startBlock, endBlock);
         if (!isSequential)
         {
             CancelActiveReads(peerId, posixPath);
         }
 
-        using var ms = new MemoryStream(length);
-        bool eof = false;
-        for (long b = startBlock; b <= endBlock; b++)
+        int blockCount = (int)(endBlock - startBlock + 1);
+        Task<CvdtReadResult>[] blockTasks = new Task<CvdtReadResult>[blockCount];
+        for (int i = 0; i < blockCount; i++)
         {
-            CvdtReadResult blkRes = await ReadBlockSingleflightAsync(peerId, posixPath, b, blockSize, knownSize, knownMtimeMs, priority, ct).ConfigureAwait(false);
-            if (!blkRes.Ok) return blkRes;
-            long blkStart = b * blockSize;
-            int relStart = (int)Math.Max(0, offset - blkStart);
-            int avail = Math.Max(0, blkRes.Data.Length - relStart);
-            int need = (int)Math.Min(avail, length - ms.Length);
-            if (need > 0) ms.Write(blkRes.Data, relStart, need);
-            if (blkRes.Eof || blkRes.Data.Length < blockSize) { eof = true; break; }
+            blockTasks[i] = ReadBlockSingleflightAsync(peerId, posixPath, startBlock + i, blockSize, knownSize, knownMtimeMs, priority, ct);
         }
 
-        if (isSequential && !eof && profile.PrefetchBlocks > 0)
+        if (isSequential && profile.PrefetchBlocks > 0)
         {
             for (int p = 1; p <= profile.PrefetchBlocks; p++)
             {
                 long nextBlk = endBlock + p;
                 if (knownSize > 0 && nextBlk * blockSize >= knownSize) break;
-                _ = Task.Run(() => ReadBlockSingleflightAsync(peerId, posixPath, nextBlk, blockSize, knownSize, knownMtimeMs, priority: 100, CancellationToken.None));
+                _ = ReadBlockSingleflightAsync(peerId, posixPath, nextBlk, blockSize, knownSize, knownMtimeMs, priority: 100, CancellationToken.None);
             }
+        }
+
+        CvdtReadResult[] results = blockCount == 1
+            ? [await blockTasks[0].ConfigureAwait(false)]
+            : await Task.WhenAll(blockTasks).ConfigureAwait(false);
+
+        using var ms = new MemoryStream(length);
+        bool eof = false;
+        for (int i = 0; i < blockCount; i++)
+        {
+            CvdtReadResult blkRes = results[i];
+            if (!blkRes.Ok) return blkRes;
+            long blkStart = (startBlock + i) * blockSize;
+            int relStart = (int)Math.Max(0, offset - blkStart);
+            int avail = Math.Max(0, blkRes.Data.Length - relStart);
+            int need = (int)Math.Min(avail, length - ms.Length);
+            if (need > 0) ms.Write(blkRes.Data, relStart, need);
+            if (blkRes.Eof || blkRes.Data.Length < blockSize) { eof = true; break; }
         }
 
         return new CvdtReadResult(true, CovalFsError.Ok, ms.ToArray(), eof);
@@ -343,11 +354,11 @@ public sealed class CvdtDataClientPool : IDisposable
 
     private sealed class SeqTracker
     {
-        private long _lastBlock = -100;
-        public bool ObserveAndCheckSequential(long block)
+        private long _lastEndBlock = -100;
+        public bool ObserveAndCheckSequential(long startBlock, long endBlock)
         {
-            long prev = Interlocked.Exchange(ref _lastBlock, block);
-            return block == prev || block == prev + 1;
+            long prevEnd = Interlocked.Exchange(ref _lastEndBlock, endBlock);
+            return startBlock >= prevEnd && startBlock <= prevEnd + 2;
         }
     }
 }

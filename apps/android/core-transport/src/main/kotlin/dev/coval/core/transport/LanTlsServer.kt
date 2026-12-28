@@ -62,6 +62,7 @@ class LanTlsServer private constructor(
         val sock = serverSocket.accept() as SSLSocket
         try {
             sock.tcpNoDelay = true
+            runCatching { sock.sendBufferSize = 1024 * 1024; sock.receiveBufferSize = 1024 * 1024 }
             sock.keepAlive = true
             sock.soTimeout = handshakeTimeoutMs
             sock.startHandshake()

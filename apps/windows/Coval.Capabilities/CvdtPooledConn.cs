@@ -118,15 +118,23 @@ internal sealed class CvdtPooledConn : IDisposable
                 }
                 else
                 {
-                    if (len > 0)
-                    {
-                        if (pending.Buffer.Length + len > MaxStreamBufferBytes) break;
-                        pending.Buffer.Write(payload, 0, len);
-                    }
-                    if ((flags & DataChunkFlags.Fin) != 0)
+                    if ((flags & DataChunkFlags.Fin) != 0 && pending.Buffer.Length == 0)
                     {
                         bool isEof = (flags & DataChunkFlags.Eof) != 0 || len == 0;
-                        pending.Tcs.TrySetResult(new CvdtReadResult(true, CovalFsError.Ok, pending.Buffer.ToArray(), isEof));
+                        pending.Tcs.TrySetResult(new CvdtReadResult(true, CovalFsError.Ok, payload, isEof));
+                    }
+                    else
+                    {
+                        if (len > 0)
+                        {
+                            if (pending.Buffer.Length + len > MaxStreamBufferBytes) break;
+                            pending.Buffer.Write(payload, 0, len);
+                        }
+                        if ((flags & DataChunkFlags.Fin) != 0)
+                        {
+                            bool isEof = (flags & DataChunkFlags.Eof) != 0 || len == 0;
+                            pending.Tcs.TrySetResult(new CvdtReadResult(true, CovalFsError.Ok, pending.Buffer.ToArray(), isEof));
+                        }
                     }
                 }
             }
