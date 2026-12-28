@@ -46,6 +46,7 @@
         "capability_delta",
         "stream_ticket_issue",
         "clipboard_push",
+        "clipboard_ack",
         "notification_event",
         "notification_action",
         "vfs_list",
@@ -58,6 +59,11 @@
         "vfs_mutate_result",
         "rtc_signal",
         "input_event",
+        "ime_commit",
+        "ime_key",
+        "ime_action",
+        "ime_state",
+        "ime_reset",
         "error"
       ]
     },

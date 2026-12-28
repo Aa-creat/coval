@@ -79,6 +79,7 @@ class LanTlsClient internal constructor(
             val socket = sslContext.socketFactory.createSocket() as SSLSocket
             try {
                 socket.tcpNoDelay = true
+                runCatching { socket.sendBufferSize = 1024 * 1024; socket.receiveBufferSize = 1024 * 1024 }
                 socket.keepAlive = true
                 socket.soTimeout = timeoutMs
                 val supported = socket.supportedProtocols.toSet()

@@ -154,6 +154,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
     public void RegisterWanSender(string peerId, Func<ControlEnvelope, CancellationToken, Task> sender) { _wanSenders[peerId] = sender; _dispatcher?.TryEnqueue(() => StateChanged?.Invoke()); }
     public void UnregisterWanSender(string peerId, Func<ControlEnvelope, CancellationToken, Task> sender) { if (_wanSenders.TryRemove(new KeyValuePair<string, Func<ControlEnvelope, CancellationToken, Task>>(peerId, sender))) _dispatcher?.TryEnqueue(() => StateChanged?.Invoke()); }
 
+    public Task SendImeControlAsync(string peerId, ControlEnvelope env) => TrySendPeerControlAsync(peerId, env, CancellationToken.None);
     private async Task<bool> TrySendPeerControlAsync(string peerId, ControlEnvelope env, CancellationToken ct)
     {
         if (_activeTransports.TryGetValue(peerId, out LanTlsSessionTransport? t) && t.IsConnected) { await t.SendControlAsync(env, ct).ConfigureAwait(false); return true; }
@@ -172,6 +173,8 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
             case "notification_event": HandleIncomingNotification(peerId, peerName, env.Payload); break;
             case "rtc_signal": MediaHub.HandleIncomingSignal(peerId, env.Payload); break;
             case "input_event": MediaHub.HandleIncomingInput(peerId, env.Payload, MonotonicClock.NowMs()); break;
+            case "ime_state": WinCastImeBridgeHelper.HandleIncomingImeState(peerId, env.Payload); break;
+            case "clipboard_ack": WinCastImeBridgeHelper.HandleIncomingClipboardAck(peerId, env.Payload); break;
             case "vfs_list": await HandleIncomingVfsListAsync(sendReply, env, ct).ConfigureAwait(false); break;
             case "vfs_list_result":
                 if (env.ReplyTo is not null && _pendingVfsList.TryRemove(env.ReplyTo, out var listTcs) && env.Payload.Deserialize(Phase2JsonContext.Default.VfsListResultPayload) is { } listRes) listTcs.TrySetResult(listRes);
@@ -215,6 +218,8 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
         try { await TrySendPeerControlAsync(peerId, new ControlEnvelope(5, $"na-{now}-{Random.Shared.Next(1000, 9999)}", null, now, "notification_action", elem), CancellationToken.None).ConfigureAwait(false); } catch (Exception ex) { Debug.WriteLine($"[SynergyHub] SendNotificationAction failed: {ex.Message}"); }
     }
 
+    private void SendClipAck(string peerId, ClipboardPushPayload msg, bool applied) { if (msg.ClipSeq > 0) _ = TrySendPeerControlAsync(peerId, WinCastImeBridgeHelper.BuildClipboardAckEnvelope(string.IsNullOrWhiteSpace(msg.SourcePeerId) ? peerId : msg.SourcePeerId, msg.ClipSeq, applied), CancellationToken.None); }
+
     private void HandleIncomingClipboard(string peerId, string peerName, JsonElement payload)
     {
         ClipboardPushPayload? msg = payload.Deserialize(Phase2JsonContext.Default.ClipboardPushPayload);
@@ -226,9 +231,9 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
             _ = Task.Run(async () =>
             {
                 byte[]? imgBytes = await ClipboardBlobHelper.ReadRemoteBlobAsync(this, peerId, msg.BlobPath, msg.BlobSize).ConfigureAwait(false);
-                if (imgBytes is not { Length: > 0 }) return;
+                if (imgBytes is not { Length: > 0 }) { SendClipAck(peerId, msg, false); return; }
                 bool isNew = RecordClipAndCheckNew(Convert.ToHexStringLower(SHA256.HashData(imgBytes)), srcName, "[图片]", imgBytes);
-                _dispatcher?.TryEnqueue(async () => { try { if (isNew && !msg.HistorySync) { _suppressLocalClipEchoUntilMonoMs = Environment.TickCount64 + 1500; await ClipboardBlobHelper.SetWindowsClipboardImageAsync(imgBytes); } StateChanged?.Invoke(); } catch (Exception ex) { Debug.WriteLine($"[SynergyHub] SetClipboardImage failed: {ex.Message}"); } });
+                _dispatcher?.TryEnqueue(async () => { bool ok = true; try { if (isNew && !msg.HistorySync) { _suppressLocalClipEchoUntilMonoMs = Environment.TickCount64 + 1500; await ClipboardBlobHelper.SetWindowsClipboardImageAsync(imgBytes); } StateChanged?.Invoke(); } catch (Exception ex) { ok = false; Debug.WriteLine($"[SynergyHub] SetClipboardImage failed: {ex.Message}"); } SendClipAck(peerId, msg, ok); });
             });
             return;
         }
@@ -237,19 +242,21 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
             try
             {
                 byte[] imgBytes = Convert.FromBase64String(msg.ImageB64);
-                if (imgBytes.Length == 0 || imgBytes.Length > ClipboardBlobHelper.MaxOffloadImageBytes) return;
+                if (imgBytes.Length == 0 || imgBytes.Length > ClipboardBlobHelper.MaxOffloadImageBytes) { SendClipAck(peerId, msg, false); return; }
                 bool isNew = RecordClipAndCheckNew(Convert.ToHexStringLower(SHA256.HashData(imgBytes)), srcName, "[图片]", imgBytes);
-                _dispatcher?.TryEnqueue(async () => { try { if (isNew && !msg.HistorySync) { _suppressLocalClipEchoUntilMonoMs = Environment.TickCount64 + 1500; await ClipboardBlobHelper.SetWindowsClipboardImageAsync(imgBytes); } StateChanged?.Invoke(); } catch (Exception ex) { Debug.WriteLine($"[SynergyHub] SetClipboardImage failed: {ex.Message}"); } });
+                _dispatcher?.TryEnqueue(async () => { bool ok = true; try { if (isNew && !msg.HistorySync) { _suppressLocalClipEchoUntilMonoMs = Environment.TickCount64 + 1500; await ClipboardBlobHelper.SetWindowsClipboardImageAsync(imgBytes); } StateChanged?.Invoke(); } catch (Exception ex) { ok = false; Debug.WriteLine($"[SynergyHub] SetClipboardImage failed: {ex.Message}"); } SendClipAck(peerId, msg, ok); });
             }
-            catch (Exception ex) { Debug.WriteLine($"[SynergyHub] DecodeClipboardImage failed: {ex.Message}"); }
+            catch (Exception ex) { Debug.WriteLine($"[SynergyHub] DecodeClipboardImage failed: {ex.Message}"); SendClipAck(peerId, msg, false); }
             return;
         }
-        if (ClipboardGuard.ShouldBlockSensitive(msg.Text, msg.IsSensitive) || !ClipboardGuard.IsWithinInlineLimit(msg.Text)) return;
+        if (ClipboardGuard.ShouldBlockSensitive(msg.Text, msg.IsSensitive) || !ClipboardGuard.IsWithinInlineLimit(msg.Text)) { SendClipAck(peerId, msg, false); return; }
         bool isNewText = RecordClipAndCheckNew(ClipboardGuard.ComputeSha256Hex(msg.Text.Replace("\r\n", "\n")), srcName, msg.Text);
         _dispatcher?.TryEnqueue(() =>
         {
-            if (isNewText && !msg.HistorySync) { try { var pkg = new DataPackage(); pkg.SetText(msg.Text); Clipboard.SetContent(pkg); } catch (Exception ex) { Debug.WriteLine($"[SynergyHub] SetClipboardText failed: {ex.Message}"); } }
+            bool ok = true;
+            if (isNewText && !msg.HistorySync) { try { var pkg = new DataPackage(); pkg.SetText(msg.Text); Clipboard.SetContent(pkg); } catch (Exception ex) { ok = false; Debug.WriteLine($"[SynergyHub] SetClipboardText failed: {ex.Message}"); } }
             StateChanged?.Invoke();
+            SendClipAck(peerId, msg, ok);
         });
     }
 
@@ -281,8 +288,8 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
                 string hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
                 bool isNew = RecordClipAndCheckNew(hash, srcName, "[图片]", bytes);
                 ClipboardPushPayload imgPayload = bytes.Length > ClipboardBlobHelper.InlineImageThresholdBytes
-                    ? new ClipboardPushPayload("", hash, srcName, false, null, mime, false, ClipboardBlobHelper.WriteLocalBlobPosixPath(bytes, hash, mime), bytes.Length)
-                    : new ClipboardPushPayload("", hash, srcName, false, Convert.ToBase64String(bytes), mime);
+                    ? new ClipboardPushPayload("", hash, srcName, false, null, mime, false, ClipboardBlobHelper.WriteLocalBlobPosixPath(bytes, hash, mime), bytes.Length, ClipSeq: WinCastImeBridgeHelper.NextClipSeq())
+                    : new ClipboardPushPayload("", hash, srcName, false, Convert.ToBase64String(bytes), mime, ClipSeq: WinCastImeBridgeHelper.NextClipSeq());
                 if (targetTransport is not null && targetTransport.IsConnected) await SendClipPayloadAsync(targetTransport, imgPayload).ConfigureAwait(false);
                 else if (broadcastAll && isNew) await BroadcastClipPayloadAsync(imgPayload).ConfigureAwait(false);
                 return;
@@ -293,7 +300,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
         if (ClipboardGuard.ShouldBlockSensitive(text, false) || !ClipboardGuard.IsWithinInlineLimit(text)) return;
         string textHash = ClipboardGuard.ComputeSha256Hex(text.Replace("\r\n", "\n"));
         bool isNewText = RecordClipAndCheckNew(textHash, srcName, text);
-        var payload = new ClipboardPushPayload(text, textHash, srcName, false);
+        var payload = new ClipboardPushPayload(text, textHash, srcName, false, ClipSeq: WinCastImeBridgeHelper.NextClipSeq());
         if (targetTransport is not null && targetTransport.IsConnected) await SendClipPayloadAsync(targetTransport, payload).ConfigureAwait(false);
         else if (broadcastAll && isNewText) await BroadcastClipPayloadAsync(payload).ConfigureAwait(false);
     }

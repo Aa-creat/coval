@@ -180,7 +180,7 @@ object UsbHandshakeRunner {
                     put("features", JSONObject().apply {
                         put("cloudFilesVfs", false)
                         put("thumbnails", false)
-                        put("clipboardAutoPush", false)
+                        put("clipboardAutoPush", dev.coval.app.ime.CovalGboardBridgeService.isBridgeReady())
                         put("notificationsInlineReply", false)
                         put("sctpScreenCast", false)
                         put("virtualWebcam", false)

@@ -93,7 +93,7 @@ internal object AndroidScreenshotObserver {
 
                 val uri = Uri.withAppendedPath(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id.toString())
                 val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return
-                if (bytes.isNotEmpty()) {
+                if (bytes.isNotEmpty() && !dev.coval.app.ime.RemoteImeRouter.imageDedup.isDuplicateOrRecordBytes(bytes)) {
                     AndroidSynergyHub.publishLocalImageClipboard(context, bytes) { hash, devName ->
                         JSONObject().apply {
                             put("text", ""); put("sha256", hash); put("sourceDeviceName", devName); put("isSensitive", false); put("imageMime", mime)

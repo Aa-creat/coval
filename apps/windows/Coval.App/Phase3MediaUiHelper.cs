@@ -37,8 +37,8 @@ internal static class Phase3MediaUiHelper
 
     public static bool IsIncomingAudioMuted => _incomingAudioMuted;
 
-    public static bool HasActiveViewer(string peerId) =>
-        ActiveViewers.ContainsKey(peerId);
+    public static bool HasActiveViewer(string peerId) => ActiveViewers.ContainsKey(peerId);
+    public static void NotifyRemoteImeState(string peerId, ImeStatePayload state) { if (ActiveViewers.TryGetValue(peerId, out var v)) v.OnRemoteImeState(state); }
 
     public static (string PeerId, string PeerName)? GetActiveSenderTarget(Phase2SynergyHub hub)
     {
