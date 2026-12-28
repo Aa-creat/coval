@@ -1,0 +1,40 @@
+using Coval.Core.Vfs;
+using Xunit;
+
+namespace Coval.Core.Tests;
+
+public sealed class VfsQosAndBatchTests
+{
+    [Fact]
+    public async Task QosGate_CapsBulkTraffic_WhileKeepingInteractiveSlotsAvailable()
+    {
+        using var gate = new VfsQosGate(maxTotal: 6, reservedInteractive: 2);
+        Assert.Equal(4, gate.MaxBulk);
+        Assert.Equal(2, gate.ReservedInteractive);
+
+        var bulkLeases = new List<VfsQosGate.Lease>();
+        for (int i = 0; i < 4; i++)
+        {
+            bulkLeases.Add(await gate.AcquireAsync(VfsQosLane.Bulk));
+        }
+
+        // 5th bulk request must block while 4 bulk leases are held
+        using var cts = new CancellationTokenSource(80);
+        await Assert.ThrowsAsync<OperationCanceledException>(async () =>
+            await gate.AcquireAsync(VfsQosLane.Bulk, cts.Token));
+
+        // Interactive lane must still acquire both reserved slots immediately
+        using var i1 = await gate.AcquireAsync(VfsQosLane.Interactive);
+        using var i2 = await gate.AcquireAsync(VfsQosLane.Interactive);
+
+        foreach (var l in bulkLeases) l.Dispose();
+    }
+
+    [Fact]
+    public void QosGate_ClassifiesPriorityThreshold()
+    {
+        Assert.Equal(VfsQosLane.Interactive, VfsQosGate.ClassifyPriority(0));
+        Assert.Equal(VfsQosLane.Interactive, VfsQosGate.ClassifyPriority(60));
+        Assert.Equal(VfsQosLane.Bulk, VfsQosGate.ClassifyPriority(100));
+    }
+}

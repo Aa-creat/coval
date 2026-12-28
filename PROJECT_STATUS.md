@@ -131,3 +131,9 @@
 - **Android Foreground**: `AndroidScreenCastEngine` output dequeue timeout raised `5ms -> 50ms` and `KEY_I_FRAME_INTERVAL 1s -> 4s`; `MainActivity` Compose state equality guards prevent redundant recompositions.
 - **Windows Background**: Event-driven `Phase3MediaUiHelper` deadman loop (0 idle wakeups/hr when no remote input guard is active), adaptive LAN UDP broadcast (`2.5s / 10s / 60s`), relaxed LAN heartbeat (`25s / 70s` watchdog), adaptive WAN guard (`20s / 60s`), `WindowsBleDoorbellClient` auto-pause watcher when all trusted peers are GATT-linked + `60s` periodic check, and `COVAL_DIAG_LOG=1` opt-in gating for diagnostic SSD writes.
 - **Windows Foreground**: `MainHubWindow` skips XAML visual-tree rebuilds while hidden in system tray; `WindowsScreenCastWindow` uses cancellation-driven `_frameSignal.WaitAsync(ct)` (0 static-frame polling); `WindowsScreenCastSender` uses adaptive VFR backoff (`16ms -> 33ms -> 50ms`, instant snap-back on first changed frame).
+
+## VFS Batch Delete & Dual-Lane QoS Gate (PR 6 — `feat/vfs-batch-delete-and-qos`)
+
+- **Dual-Lane CVDT QoS Gate**: Added zero-reflection [VfsQosGate.cs](apps/windows/Coval.Core/Vfs/VfsQosGate.cs) reserving 2 of 6 CVDT slots for interactive traffic (`priority < 100`) while capping bulk prefetch/copy traffic (`priority >= 100`) to 4 slots; wired into [CvdtDataClientPool.cs](apps/windows/Coval.Capabilities/CvdtDataClientPool.cs).
+- **Android Batch Delete**: Added `batch_delete` op (up to 256 paths per call with protected-root guard and per-path failure reporting) to [AndroidLocalVfsHandler.kt](apps/android/app/src/main/kotlin/dev/coval/app/service/AndroidLocalVfsHandler.kt).
+- **Unit Tests**: Added [VfsQosAndBatchTests.cs](apps/windows/Coval.Core.Tests/VfsQosAndBatchTests.cs) verifying bulk capping, interactive slot reservation, and priority classification.

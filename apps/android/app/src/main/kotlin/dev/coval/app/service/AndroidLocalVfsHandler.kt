@@ -132,6 +132,7 @@ internal object AndroidLocalVfsHandler {
 
     fun buildMutatePayload(reqPayload: JSONObject?): JSONObject {
         val op = reqPayload?.optString("op", "").orEmpty()
+        if (op == "batch_delete") return buildBatchDeletePayload(reqPayload)
         val safePath = AndroidSynergyHub.normalizeSafePosixPath(reqPayload?.optString("path", "/"))
         val target = resolveAndroidRootFile(safePath)
         var ok = false
@@ -177,6 +178,29 @@ internal object AndroidLocalVfsHandler {
         return JSONObject().apply {
             put("ok", ok)
             if (errMsg != null) put("error", errMsg) else put("error", JSONObject.NULL)
+        }
+    }
+
+    private fun buildBatchDeletePayload(reqPayload: JSONObject?): JSONObject {
+        val paths = reqPayload?.optJSONArray("paths")
+        val failed = JSONArray()
+        var deletedCount = 0
+        val count = minOf(paths?.length() ?: 0, 256)
+        for (i in 0 until count) {
+            val safePath = AndroidSynergyHub.normalizeSafePosixPath(paths?.optString(i, "/"))
+            val target = resolveAndroidRootFile(safePath)
+            val ok = if (target == null || safePath == "/" || safePath.equals("/Android", ignoreCase = true)) {
+                false
+            } else {
+                runCatching { if (target.isDirectory) target.deleteRecursively() else target.delete() }.getOrDefault(false)
+            }
+            if (ok) deletedCount++ else failed.put(safePath)
+        }
+        return JSONObject().apply {
+            put("ok", failed.length() == 0)
+            put("deletedCount", deletedCount)
+            put("failedPaths", failed)
+            put("error", if (failed.length() == 0) JSONObject.NULL else "部分文件删除失败")
         }
     }
 }

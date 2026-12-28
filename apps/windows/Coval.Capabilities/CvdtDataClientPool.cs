@@ -29,6 +29,7 @@ public sealed class CvdtDataClientPool : IDisposable
     private readonly ConcurrentDictionary<BlockCacheKey, Task<CvdtReadResult>> _inflightReads = new();
     private readonly ConcurrentDictionary<string, SeqTracker> _seqTrackers = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<uint, CvdtPooledConn>> _activePrefetchStreams = new(StringComparer.Ordinal);
+    private readonly VfsQosGate _qosGate = new(maxTotal: 6, reservedInteractive: 2);
     private readonly LinkedList<BlockCacheEntry> _lruList = new();
     private readonly Dictionary<BlockCacheKey, LinkedListNode<BlockCacheEntry>> _lruMap = new();
     private readonly object _cacheLock = new();
@@ -281,6 +282,7 @@ public sealed class CvdtDataClientPool : IDisposable
         var streamMap = trackPrefetch ? _activePrefetchStreams.GetOrAdd($"{peerId}:{posixPath}", _ => new ConcurrentDictionary<uint, CvdtPooledConn>()) : null;
         int maxAttempts = trackPrefetch ? 2 : TransientRetryBackoffMs.Length + 1;
         CovalFsError lastErr = CovalFsError.Estale;
+        using VfsQosGate.Lease qosLease = await _qosGate.AcquireAsync(VfsQosGate.ClassifyPriority(priority), ct).ConfigureAwait(false);
         for (int attempt = 0; attempt < maxAttempts; attempt++)
         {
             if (!HasEndpoint(peerId)) return new CvdtReadResult(false, CovalFsError.Estale, [], true);
@@ -414,10 +416,7 @@ public sealed class CvdtDataClientPool : IDisposable
         }
     }
 
-    public void Dispose()
-    {
-        foreach (string peerId in _peerConns.Keys.ToList()) ClosePeer(peerId);
-    }
+    public void Dispose() { foreach (string peerId in _peerConns.Keys.ToList()) ClosePeer(peerId); _qosGate.Dispose(); }
 
     private readonly record struct BlockCacheKey(string PeerId, string PosixPath, long FileSize, long MtimeMs, long BlockIndex);
     private sealed record BlockCacheEntry(BlockCacheKey Key, byte[] Data, bool Eof);
@@ -435,13 +434,9 @@ public sealed class CvdtDataClientPool : IDisposable
                 if (isSeq || isLateOverlap)
                 {
                     long nextEnd = Math.Max(prevEnd, endBlock);
-                    if (nextEnd == prevEnd || Interlocked.CompareExchange(ref _lastEndBlock, nextEnd, prevEnd) == prevEnd)
-                        return true;
+                    if (nextEnd == prevEnd || Interlocked.CompareExchange(ref _lastEndBlock, nextEnd, prevEnd) == prevEnd) return true;
                 }
-                else if (Interlocked.CompareExchange(ref _lastEndBlock, endBlock, prevEnd) == prevEnd)
-                {
-                    return false;
-                }
+                else if (Interlocked.CompareExchange(ref _lastEndBlock, endBlock, prevEnd) == prevEnd) return false;
             }
         }
     }
