@@ -75,7 +75,7 @@ object CovalGboardBridgeSecurity {
             pairingArmedUntilMonoMs = nowMonoMs + PAIR_WINDOW_MS
             pendingPair = null
         }
-        publishState("已开启 60 秒配对窗口，请在输入法设置中点击连接")
+        publishState("已开启 60 秒配对窗口，请在下方输入框拉起 Gboard 并点击「Coval 协同」")
     }
 
     fun cancelPairingWindow() {

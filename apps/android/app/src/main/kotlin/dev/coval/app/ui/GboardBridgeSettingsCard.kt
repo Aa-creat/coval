@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material3.Button
@@ -13,30 +14,48 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import dev.coval.app.ime.CovalGboardBridgeSecurity
 
 /**
  * Settings card for Gboard Synergy Bridge pairing & status.
- * Uses plain, user-friendly Chinese copy with zero protocol jargon.
+ * Provides a dedicated focusable numeric text field while pairing is active so users can summon
+ * Gboard, tap the Coval Access Point, and verify the 4-digit SAS code in place.
  */
 @Composable
 fun GboardBridgeSettingsCard() {
     val context = LocalContext.current
     val state by CovalGboardBridgeSecurity.uiState.collectAsState()
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val pairingFocusRequester = remember { FocusRequester() }
+    var pairingInputText by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         CovalGboardBridgeSecurity.init(context)
+    }
+
+    LaunchedEffect(state.isPairingArmed, state.pendingRequest) {
+        if (state.pendingRequest == null) {
+            pairingInputText = ""
+        }
     }
 
     Surface(
@@ -82,6 +101,43 @@ fun GboardBridgeSettingsCard() {
             )
 
             val pending = state.pendingRequest
+            if (state.isPairingArmed || pending != null) {
+                LaunchedEffect(state.isPairingArmed) {
+                    if (state.isPairingArmed) {
+                        val focused = runCatching {
+                            pairingFocusRequester.requestFocus()
+                            true
+                        }.getOrDefault(false)
+                        if (focused) {
+                            keyboardController?.show()
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = pairingInputText,
+                    onValueChange = { pairingInputText = it.take(16) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(pairingFocusRequester),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    shape = RoundedCornerShape(16.dp),
+                    label = { Text("拉起 Gboard 配对输入框") },
+                    placeholder = { Text("点此拉起 Gboard，点击工具栏「Coval 协同」") },
+                    supportingText = {
+                        val matched = pending != null && pairingInputText.trim() == pending.sas4Digits
+                        Text(
+                            when {
+                                matched -> "已匹配配对码 ${pending.sas4Digits}，核对一致可直接批准。"
+                                pending != null -> "核对上方 4 位配对码后点击批准即可完成配对。"
+                                else -> "点击工具栏「Coval 协同」后会自动发起握手并填入 4 位配对码。"
+                            }
+                        )
+                    }
+                )
+            }
+
             if (pending != null) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -101,19 +157,25 @@ fun GboardBridgeSettingsCard() {
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
                         Text(
-                            text = "请核对输入法界面显示的 4 位数字一致后再批准。",
+                            text = "请核对 Gboard 显示或自动填入的 4 位数字一致后再批准。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Button(
-                                onClick = { CovalGboardBridgeSecurity.approvePendingPair(context) },
+                                onClick = {
+                                    keyboardController?.hide()
+                                    CovalGboardBridgeSecurity.approvePendingPair(context)
+                                },
                                 shape = RoundedCornerShape(20.dp)
                             ) {
                                 Text("批准配对")
                             }
                             OutlinedButton(
-                                onClick = { CovalGboardBridgeSecurity.rejectPendingPair() },
+                                onClick = {
+                                    keyboardController?.hide()
+                                    CovalGboardBridgeSecurity.rejectPendingPair()
+                                },
                                 shape = RoundedCornerShape(20.dp)
                             ) {
                                 Text("拒绝")
@@ -132,7 +194,10 @@ fun GboardBridgeSettingsCard() {
                         }
                     } else {
                         OutlinedButton(
-                            onClick = { CovalGboardBridgeSecurity.cancelPairingWindow() },
+                            onClick = {
+                                keyboardController?.hide()
+                                CovalGboardBridgeSecurity.cancelPairingWindow()
+                            },
                             shape = RoundedCornerShape(20.dp)
                         ) {
                             Text("取消配对窗口")
