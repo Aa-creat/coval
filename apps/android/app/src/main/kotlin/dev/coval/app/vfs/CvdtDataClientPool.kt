@@ -54,7 +54,11 @@ object CvdtDataClientPool {
         CvdtDataServer.registerSession(peerId, creds)
     }
 
-    fun unregisterEndpoint(peerId: String) {
+    fun unregisterEndpoint(peerId: String, expectedCreds: CvdtSessionCredentials? = null) {
+        if (expectedCreds != null) {
+            val current = endpoints[peerId]
+            if (current != null && current.creds !== expectedCreds) return
+        }
         endpoints.remove(peerId)
         CvdtDataServer.unregisterSession(peerId)
         peerConns.remove(peerId)?.let { list ->
