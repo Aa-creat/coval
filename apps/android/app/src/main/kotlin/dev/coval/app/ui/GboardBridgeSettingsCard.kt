@@ -53,9 +53,7 @@ fun GboardBridgeSettingsCard() {
     }
 
     LaunchedEffect(state.isPairingArmed, state.pendingRequest) {
-        if (state.isPairingArmed && state.pendingRequest == null) {
-            pairingInputText = ""
-        } else if (!state.isPairingArmed && state.pendingRequest == null) {
+        if (state.pendingRequest == null) {
             pairingInputText = ""
         }
     }
