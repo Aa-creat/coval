@@ -68,7 +68,7 @@ object AndroidSynergyHub {
     fun init(context: Context) {
         val ctx = context.applicationContext
         appContext = ctx
-        dev.coval.app.security.AndroidDeviceInfo.init(ctx)
+        dev.coval.app.security.AndroidDeviceInfo.init(ctx); dev.coval.app.ime.CovalGboardBridgeSecurity.init(ctx)
         if (lastSyncedClipHash.isEmpty()) {
             val saved = ctx.getSharedPreferences(CLIP_PREF_NAME, Context.MODE_PRIVATE)
                 .getString(KEY_LAST_SYNCED_HASH, "").orEmpty()
@@ -97,9 +97,12 @@ object AndroidSynergyHub {
     }
 
     fun unregisterSender(peerId: String, sender: (String) -> Unit) {
-        activeSenders.remove(peerId, sender); _onlinePeerIds.value = activeSenders.keys.toSet(); notifyDocumentsRootsChanged()
+        activeSenders.remove(peerId, sender); _onlinePeerIds.value = activeSenders.keys.toSet(); dev.coval.app.ime.RemoteImeRouter.onPeerDisconnected(peerId); notifyDocumentsRootsChanged()
     }
     fun sendRawControl(peerId: String, json: String): Boolean = activeSenders[peerId]?.let { sender -> ioExecutor.execute { runCatching { sender(json) } }; true } ?: false
+    fun sendControlToPeer(peerId: String, type: String, payload: JSONObject) { activeSenders[peerId]?.let { s -> val f = buildEnvelope(type, payload); ioExecutor.execute { runCatching { s(f) } } } }
+    fun broadcastControlToOnlinePeers(type: String, payload: JSONObject) { if (activeSenders.isEmpty()) return; val f = buildEnvelope(type, payload); val t = activeSenders.values.toList(); ioExecutor.execute { t.forEach { s -> runCatching { s(f) } } } }
+    fun publishLocalTextFromBridge(context: Context, text: String, clipSeq: Long) { if (activeSenders.isEmpty() || isBlockedSensitive(text)) return; val h = sha256Hex(text.replace("\r\n", "\n")); if (isClipHashAlreadySynced(h)) return; markClipHashSynced(context, h, true); recordDedupClipboard(h, dev.coval.app.security.AndroidDeviceInfo.getDeviceName(context), text); val p = JSONObject().put("text", text).put("sha256", h).put("sourceDeviceName", dev.coval.app.security.AndroidDeviceInfo.getDeviceName(context)).put("sourcePeerId", dev.coval.app.security.AndroidIdentityStore.loadOrCreate().deviceId).put("clipSeq", clipSeq).put("isSensitive", false); broadcastControlToOnlinePeers("clipboard_push", p) }
 
     fun refreshTrustedPeerMetadata(peerId: String, deviceName: String, platform: String, host: String, port: Int) {
         val ctx = appContext ?: return
@@ -114,12 +117,7 @@ object AndroidSynergyHub {
 
     private fun notifyDocumentsRootsChanged() { appContext?.let { ctx -> runCatching { ctx.contentResolver.notifyChange(DocumentsContract.buildRootsUri(DOCUMENTS_AUTHORITY), null) } } }
 
-    fun handleIncomingControl(
-        peerId: String,
-        peerName: String,
-        env: JSONObject,
-        replySender: (String) -> Unit
-    ) {
+    fun handleIncomingControl(peerId: String, peerName: String, env: JSONObject, replySender: (String) -> Unit) {
         val replyTo = env.optString("replyTo", "")
         when (env.optString("type")) {
             "clipboard_push" -> handleIncomingClipboard(peerId, peerName, env.optJSONObject("payload") ?: return)
@@ -127,6 +125,7 @@ object AndroidSynergyHub {
             "notification_action" -> env.optJSONObject("payload")?.let { p -> CovalNotificationListenerService.performRemoteAction(p.optString("key"), p.optString("action"), p.optString("replyText").takeIf { it.isNotBlank() }) }
             "rtc_signal" -> env.optJSONObject("payload")?.let { dev.coval.app.media.AndroidMediaSessionHub.handleIncomingRtcSignal(peerId, it, replySender) }
             "input_event" -> env.optJSONObject("payload")?.let { dev.coval.app.media.AndroidMediaSessionHub.handleIncomingInputEvent(peerId, it) }
+            "ime_commit", "ime_key", "ime_action", "ime_reset", "clipboard_ack" -> env.optJSONObject("payload")?.let { dev.coval.app.ime.RemoteImeRouter.handleIncomingImeControl(peerId, env.optString("type"), it) }
             "vfs_list" -> handleIncomingVfsList(env, replySender)
             "vfs_list_result" -> pendingVfsList.remove(replyTo)?.complete(parseVfsListResult(env.optJSONObject("payload")))
             "vfs_stat" -> handleIncomingVfsStat(env, replySender)
@@ -285,14 +284,7 @@ object AndroidSynergyHub {
         }
     }
 
-    fun requestRemoteVfsMutateBlocking(
-        peerId: String,
-        op: String,
-        rawPath: String,
-        targetPath: String? = null,
-        offset: Long = 0L,
-        data: ByteArray? = null
-    ): Boolean {
+    fun requestRemoteVfsMutateBlocking(peerId: String, op: String, rawPath: String, targetPath: String? = null, offset: Long = 0L, data: ByteArray? = null): Boolean {
         val sender = activeSenders[peerId] ?: return false
         val reqId = "vm-${msgSeq.incrementAndGet()}"
         val future = CompletableFuture<Boolean>()
@@ -333,7 +325,7 @@ object AndroidSynergyHub {
     private fun handleIncomingClipboard(peerId: String, peerName: String, payload: JSONObject) {
         if (payload.optBoolean("isSensitive", false)) return
         val historySync = payload.optBoolean("historySync", false)
-        val source = payload.optString("sourceDeviceName").ifBlank { peerName }
+        val source = payload.optString("sourceDeviceName").ifBlank { peerName }; val clipSeq = payload.optLong("clipSeq", 0L); val imgMime = payload.optString("imageMime", "image/png")
         val blobPath = payload.optString("blobPath", "")
         if (blobPath.isNotEmpty()) {
             val blobSize = payload.optLong("blobSize", 0L).coerceIn(1L, 20L * 1024L * 1024L)
@@ -350,7 +342,7 @@ object AndroidSynergyHub {
                 if (bytes.isNotEmpty()) {
                     val hash = sha256BytesHex(bytes)
                     recordDedupClipboard(hash, source, "[图片]", bytes)
-                    appContext?.let { markClipHashSynced(it, hash, persist = false) }
+                    appContext?.let { markClipHashSynced(it, hash, persist = false) }; if (!historySync) dev.coval.app.ime.RemoteImeRouter.onRemoteClipboardImageReceived(peerId, bytes, imgMime, clipSeq)
                 }
             }
             return
@@ -361,7 +353,7 @@ object AndroidSynergyHub {
             if (bytes.isEmpty() || bytes.size > 2 * 1024 * 1024) return
             val hash = sha256BytesHex(bytes)
             recordDedupClipboard(hash, source, "[图片]", bytes)
-            appContext?.let { markClipHashSynced(it, hash, persist = false) }
+            appContext?.let { markClipHashSynced(it, hash, persist = false) }; if (!historySync) dev.coval.app.ime.RemoteImeRouter.onRemoteClipboardImageReceived(peerId, bytes, imgMime, clipSeq)
             return
         }
         val text = payload.optString("text", "")
@@ -372,12 +364,8 @@ object AndroidSynergyHub {
         val ctx = appContext ?: return
         markClipHashSynced(ctx, hash, persist = !historySync)
         if (alreadySynced || historySync) return
-        mainHandler.post {
-            runCatching {
-                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                cm?.setPrimaryClip(ClipData.newPlainText("Coval", text))
-            }
-        }
+        if (dev.coval.app.ime.RemoteImeRouter.onRemoteClipboardTextReceived(peerId, text, clipSeq)) return
+        mainHandler.post { runCatching { (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)?.setPrimaryClip(ClipData.newPlainText("Coval", text)) } }
     }
 
     private fun isClipHashAlreadySynced(hash: String): Boolean = synchronized(syncedClipHashes) {

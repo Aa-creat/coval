@@ -57,6 +57,16 @@ class GoldenVectorsTransportTest {
         assertEquals(qr["expectedHostTagHex"]!!.jsonPrimitive.content, hostTag)
         assertNotEquals(scannerTag, hostTag)
 
+        val gb = root["gboardBridgeSas"]!!.jsonObject
+        assertEquals(
+            gb["expectedSas4Digits"]!!.jsonPrimitive.content,
+            SasAndQrCrypto.computeGboardBridgeSas4Digits(
+                gb["clientNonceHex"]!!.jsonPrimitive.content.hexToBytes(),
+                gb["hostNonceHex"]!!.jsonPrimitive.content.hexToBytes(),
+                gb["covalCertSha256"]!!.jsonPrimitive.content
+            )
+        )
+
         val framing = root["binaryFraming"]!!.jsonObject
         val dc = framing["dataChunkHeader"]!!.jsonObject
         val chunk = DataChunkHeader(
