@@ -94,6 +94,8 @@ class LinkForegroundService : Service() {
     private var alarmManager: AlarmManager? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var shortWakeLock: PowerManager.WakeLock? = null
+    private val shortWakeLockRefCount = AtomicInteger(0)
+    private val shortWakeLockLock = Any()
     private val lastBgDialMono = HashMap<String, Long>()
     private val disconnectedSinceMono = HashMap<String, Long>()
     private val dialFailStreak = HashMap<String, Int>()
@@ -306,8 +308,20 @@ class LinkForegroundService : Service() {
     private fun withShortWakeLock(tag: String, timeoutMs: Long, block: () -> Unit) {
         if (powerManager?.isInteractive == true) { block(); return }
         val wl = shortWakeLock
-        runCatching { wl?.acquire(timeoutMs) }
-        try { block() } finally { runCatching { if (wl?.isHeld == true) wl.release() } }
+        synchronized(shortWakeLockLock) {
+            shortWakeLockRefCount.incrementAndGet()
+            runCatching { wl?.acquire(timeoutMs) }
+        }
+        try {
+            block()
+        } finally {
+            synchronized(shortWakeLockLock) {
+                if (shortWakeLockRefCount.decrementAndGet() <= 0) {
+                    shortWakeLockRefCount.set(0)
+                    runCatching { if (wl?.isHeld == true) wl.release() }
+                }
+            }
+        }
     }
 
     private fun triggerReconnectNudge(reason: String) {

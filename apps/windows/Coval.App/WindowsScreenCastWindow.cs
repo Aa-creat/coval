@@ -87,7 +87,7 @@ internal sealed partial class WindowsScreenCastWindow
     {
         _dispatcher.TryEnqueue(() =>
         {
-            _closed = false; _sampleCts?.Dispose(); _sampleCts = new CancellationTokenSource();
+            _closed = false; while (_frameSignal.CurrentCount > 0) _frameSignal.Wait(0); _sampleCts?.Dispose(); _sampleCts = new CancellationTokenSource();
             _pipelineStarted = false;
             _gotFirstKeyframe = false;
             _startSwTicks = -1;
@@ -413,7 +413,7 @@ internal sealed partial class WindowsScreenCastWindow
                     request.Sample = sample;
                     return;
                 }
-                await _frameSignal.WaitAsync(_sampleCts?.Token ?? CancellationToken.None).ConfigureAwait(false);
+                try { await _frameSignal.WaitAsync(_sampleCts?.Token ?? CancellationToken.None).ConfigureAwait(false); } catch (OperationCanceledException) { break; }
             }
             request.Sample = null;
         }
@@ -437,7 +437,7 @@ internal sealed partial class WindowsScreenCastWindow
     {
         if (_closed) return;
         _closed = true;
-        try { _sampleCts?.Cancel(); } catch { } try { _frameSignal.Release(); } catch { }
+        try { _sampleCts?.Cancel(); } catch { }
         try { if (_streamSource is not null) _streamSource.SampleRequested -= OnSampleRequested; } catch { }
         try { _playerElement?.SetMediaPlayer(null); _player?.Pause(); if (_player is not null) _player.Source = null; _player?.Dispose(); } catch { }
         _player = null; _playerElement = null; _rootGrid = null; _metaText = null; _errorBanner = null; _streamSource = null; _window = null;
