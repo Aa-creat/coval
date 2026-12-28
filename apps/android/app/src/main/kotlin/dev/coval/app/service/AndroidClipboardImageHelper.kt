@@ -9,6 +9,7 @@ import android.util.Base64
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.Executor
 
 /**
  * Shared Android clipboard image reader & cacheDir-backed blob offloader.
@@ -30,6 +31,7 @@ internal object AndroidClipboardImageHelper {
         val descHasImage = clip.description?.hasMimeType("image/*") == true
         for (i in 0 until clip.itemCount) {
             val uri = clip.getItemAt(i).uri ?: continue
+            if (!"content".equals(uri.scheme, ignoreCase = true)) continue
             val resolvedMime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
             if (resolvedMime.startsWith("image/", ignoreCase = true)) {
                 return uri to resolvedMime
@@ -68,14 +70,9 @@ internal object AndroidClipboardImageHelper {
         hash: String,
         devName: String,
         clipSeq: Long = 0L
-    ): JSONObject = JSONObject().apply {
-        put("text", "")
-        put("sha256", hash)
-        put("sourceDeviceName", devName)
-        put("sourcePeerId", dev.coval.app.security.AndroidIdentityStore.loadOrCreate().deviceId)
-        if (clipSeq > 0L) put("clipSeq", clipSeq)
-        put("isSensitive", false)
-        put("imageMime", mimeType.ifBlank { "image/png" })
+    ): JSONObject? {
+        var blobPath: String? = null
+        var inlineB64: String? = null
         if (bytes.size > INLINE_IMAGE_THRESHOLD_BYTES) {
             val ext = when {
                 mimeType.contains("jpeg", true) || mimeType.contains("jpg", true) -> "jpg"
@@ -85,13 +82,29 @@ internal object AndroidClipboardImageHelper {
             }
             val written = writeCachedBlob(context, "${hash.take(16)}.$ext", bytes)
             if (written != null) {
-                put("blobPath", "$BLOB_PREFIX${written.name}")
-                put("blobSize", bytes.size.toLong())
+                blobPath = "$BLOB_PREFIX${written.name}"
             } else if (bytes.size <= MAX_FALLBACK_INLINE_BYTES) {
-                put("imageB64", Base64.encodeToString(bytes, Base64.NO_WRAP))
+                inlineB64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            } else {
+                return null
             }
         } else {
-            put("imageB64", Base64.encodeToString(bytes, Base64.NO_WRAP))
+            inlineB64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        }
+        return JSONObject().apply {
+            put("text", "")
+            put("sha256", hash)
+            put("sourceDeviceName", devName)
+            put("sourcePeerId", dev.coval.app.security.AndroidIdentityStore.loadOrCreate().deviceId)
+            if (clipSeq > 0L) put("clipSeq", clipSeq)
+            put("isSensitive", false)
+            put("imageMime", mimeType.ifBlank { "image/png" })
+            if (blobPath != null) {
+                put("blobPath", blobPath)
+                put("blobSize", bytes.size.toLong())
+            } else if (inlineB64 != null) {
+                put("imageB64", inlineB64)
+            }
         }
     }
 
@@ -106,14 +119,18 @@ internal object AndroidClipboardImageHelper {
         return if (canonTarget.startsWith("$canonDir/") && target.exists() && target.isFile) target else null
     }
 
-    fun tryPushImageClipAsync(context: Context, clip: ClipData?, executor: java.util.concurrent.Executor): Boolean {
-        val imgRef = findImageClipUri(context, clip) ?: return false
+    fun pushImageUriAsync(context: Context, uri: Uri, mimeType: String, executor: Executor) {
         executor.execute {
-            val bytes = readImageBytes(context, imgRef.first) ?: return@execute
+            val bytes = readImageBytes(context, uri) ?: return@execute
             AndroidSynergyHub.publishLocalImageClipboard(context, bytes) { hash, devName ->
-                buildImageClipboardPayload(context, bytes, imgRef.second, hash, devName)
+                buildImageClipboardPayload(context, bytes, mimeType, hash, devName)
             }
         }
+    }
+
+    fun tryPushImageClipAsync(context: Context, clip: ClipData?, executor: Executor): Boolean {
+        val imgRef = findImageClipUri(context, clip) ?: return false
+        pushImageUriAsync(context, imgRef.first, imgRef.second, executor)
         return true
     }
 

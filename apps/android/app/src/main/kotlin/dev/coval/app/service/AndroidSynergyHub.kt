@@ -178,10 +178,11 @@ object AndroidSynergyHub {
             clip.description?.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
         ) return "已拦截敏感密码类剪贴板内容"
         if (clip.itemCount == 0) return "当前剪贴板为空"
-        if (AndroidClipboardImageHelper.findImageClipUri(context, clip) != null) {
+        val imgRef = AndroidClipboardImageHelper.findImageClipUri(context, clip)
+        if (imgRef != null) {
             if (activeSenders.isEmpty()) return "当前无在线设备"
-            AndroidClipboardImageHelper.tryPushImageClipAsync(context, clip, ioExecutor)
-            return "已同步图片至 ${activeSenders.size} 台在线设备"
+            AndroidClipboardImageHelper.pushImageUriAsync(context, imgRef.first, imgRef.second, ioExecutor)
+            return "正在后台同步图片至 ${activeSenders.size} 台在线设备"
         }
         val text = clip.getItemAt(0).coerceToText(context)?.toString().orEmpty()
         if (text.isBlank()) return "内容为空，未发送"
@@ -195,12 +196,13 @@ object AndroidSynergyHub {
         return "已同步至 $count 台在线设备"
     }
 
-    internal fun publishLocalImageClipboard(context: Context, bytes: ByteArray, buildPayload: (String, String) -> JSONObject) {
+    internal fun publishLocalImageClipboard(context: Context, bytes: ByteArray, buildPayload: (String, String) -> JSONObject?) {
         val hash = sha256BytesHex(bytes); if (isClipHashAlreadySynced(hash)) return
-        markClipHashSynced(context, hash, persist = true)
         val devName = dev.coval.app.security.AndroidDeviceInfo.getDeviceName(context)
+        val payload = buildPayload(hash, devName) ?: return
+        markClipHashSynced(context, hash, persist = true)
         recordDedupClipboard(hash, devName, "[图片]", bytes); if (activeSenders.isEmpty()) return
-        val frame = buildEnvelope("clipboard_push", buildPayload(hash, devName))
+        val frame = buildEnvelope("clipboard_push", payload)
         val targets = activeSenders.values.toList(); ioExecutor.execute { targets.forEach { send -> runCatching { send(frame) } } }
     }
 
