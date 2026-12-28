@@ -140,7 +140,7 @@ internal sealed partial class WindowsScreenCastWindow
         root.Children.Add(_floatingDrawer);
         var win = new Window { Title = $"屏幕共享 · {_peerName}", Content = root };
         _imeSink?.Dispose();
-        _imeSink = new WinCastImeSink(WindowNative.GetWindowHandle(win), t => _ = _hub.SendImeControlAsync(_peerId, WinCastImeBridgeHelper.BuildImeCommitEnvelope(t)), (k, m) => _ = _hub.SendImeControlAsync(_peerId, WinCastImeBridgeHelper.BuildImeKeyEnvelope(k, m)));
+        _imeSink = new WinCastImeSink(WinRT.Interop.WindowNative.GetWindowHandle(win), t => _ = _hub.SendImeControlAsync(_peerId, WinCastImeBridgeHelper.BuildImeCommitEnvelope(t)), (k, m) => _ = _hub.SendImeControlAsync(_peerId, WinCastImeBridgeHelper.BuildImeKeyEnvelope(k, m)));
         WinCastInputForwarder.Attach(win, inputHitLayer, _hub, _peerId, () => (_streamWidth, _streamHeight), (cx, cy) => { if (!_drawerOpen) _imeSink?.UpdateAnchorAndFocus(cx, cy, true); });
         ResizeToMonitorSpace(win, 1080, 2400);
         win.Closed += (_, _) => CloseInternal();

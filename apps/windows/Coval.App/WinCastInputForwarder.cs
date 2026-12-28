@@ -105,7 +105,7 @@ internal static partial class WinCastInputForwarder
                 long now = Environment.TickCount64;
                 if (now - lastMoveMs < 16) return;
                 lastMoveMs = now;
-                if (!TryNormalizeCursor(out float nx, out float ny, out _, out _)) return;
+                if (!TryNormalizeCursor(out float nx, out float ny, out int _, out int _)) return;
                 _ = hub.SendInputEventAsync(peerId, new InputEventPayload("mouse_abs", X: nx, Y: ny));
             }
             catch { }
@@ -133,7 +133,7 @@ internal static partial class WinCastInputForwarder
             try
             {
                 try { hitLayer.ReleasePointerCapture(e.Pointer); } catch { }
-                if (TryNormalizeCursor(out float nx, out float ny, out _, out _))
+                if (TryNormalizeCursor(out float nx, out float ny, out int _, out int _))
                     _ = hub.SendInputEventAsync(peerId, new InputEventPayload("mouse_btn", Code: 1, Down: false, X: nx, Y: ny));
                 else
                     _ = hub.SendInputEventAsync(peerId, new InputEventPayload("mouse_btn", Code: 1, Down: false));

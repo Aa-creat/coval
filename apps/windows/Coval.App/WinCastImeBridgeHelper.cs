@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using Coval.Core.Protocol;
+using Coval.Platform.Windows;
 
 namespace Coval.App;
 
