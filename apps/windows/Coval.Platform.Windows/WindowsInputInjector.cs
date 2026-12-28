@@ -23,6 +23,35 @@ public static partial class WindowsInputInjector
     private const uint MouseEventfAbsolute = 0x8000;
 
     private const uint KeyEventfKeyUp = 0x0002;
+    private const uint KeyEventfUnicode = 0x0004;
+
+    public static uint SendUnicodeText(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return 0;
+        var inputs = new Input[text.Length * 2];
+        int idx = 0;
+        foreach (char ch in text)
+        {
+            inputs[idx++] = BuildUnicodeInput(ch, down: true);
+            inputs[idx++] = BuildUnicodeInput(ch, down: false);
+        }
+        return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>());
+    }
+
+    public static uint SendKeyCombo(int virtualKey, bool ctrl = false, bool shift = false, bool alt = false)
+    {
+        if (virtualKey == 0) return 0;
+        var list = new List<Input>(8);
+        if (ctrl) list.Add(BuildKeyInput(ImeKeyMap.VkControl, true));
+        if (shift) list.Add(BuildKeyInput(ImeKeyMap.VkShift, true));
+        if (alt) list.Add(BuildKeyInput(ImeKeyMap.VkMenu, true));
+        list.Add(BuildKeyInput(virtualKey, true));
+        list.Add(BuildKeyInput(virtualKey, false));
+        if (alt) list.Add(BuildKeyInput(ImeKeyMap.VkMenu, false));
+        if (shift) list.Add(BuildKeyInput(ImeKeyMap.VkShift, false));
+        if (ctrl) list.Add(BuildKeyInput(ImeKeyMap.VkControl, false));
+        return SendInput((uint)list.Count, CollectionsMarshal.AsSpan(list), Marshal.SizeOf<Input>());
+    }
 
     public static uint ApplyEvent(InputEventPayload evt)
     {
@@ -96,6 +125,20 @@ public static partial class WindowsInputInjector
 
     public static uint SendKey(int virtualKey, bool down) =>
         SendSingle(BuildKeyInput(virtualKey, down));
+
+    private static Input BuildUnicodeInput(char ch, bool down) => new()
+    {
+        Type = InputKeyboard,
+        Union = new InputUnion
+        {
+            Keyboard = new KeyboardInput
+            {
+                Vk = 0,
+                Scan = ch,
+                Flags = down ? KeyEventfUnicode : (KeyEventfUnicode | KeyEventfKeyUp)
+            }
+        }
+    };
 
     private static Input BuildKeyInput(int virtualKey, bool down) => new()
     {

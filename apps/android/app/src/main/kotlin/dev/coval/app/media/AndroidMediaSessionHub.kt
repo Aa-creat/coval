@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 data class ActiveMediaSessionState(
     val peerId: String,
@@ -342,6 +343,45 @@ object AndroidMediaSessionHub {
             put("id", "inp-${SystemClock.elapsedRealtimeNanos()}")
             put("monoMs", SystemClock.elapsedRealtime())
             put("type", "input_event")
+            put("payload", payload)
+        }.toString()
+    }
+
+    private val imeInputSeq = AtomicLong(0L)
+
+    fun buildImeCommitEnvelope(text: String, monoMs: Long = SystemClock.elapsedRealtime()): String {
+        val seq = imeInputSeq.incrementAndGet()
+        val payload = JSONObject().apply {
+            put("castSessionId", "cast")
+            put("inputSeq", seq)
+            put("text", text)
+        }
+        return JSONObject().apply {
+            put("v", 5)
+            put("id", "imec-$seq")
+            put("monoMs", monoMs)
+            put("type", "ime_commit")
+            put("payload", payload)
+        }.toString()
+    }
+
+    fun buildImeKeyEnvelope(
+        key: String,
+        mods: List<String>? = null,
+        monoMs: Long = SystemClock.elapsedRealtime()
+    ): String {
+        val seq = imeInputSeq.incrementAndGet()
+        val payload = JSONObject().apply {
+            put("castSessionId", "cast")
+            put("inputSeq", seq)
+            put("key", key)
+            if (!mods.isNullOrEmpty()) put("mods", org.json.JSONArray(mods))
+        }
+        return JSONObject().apply {
+            put("v", 5)
+            put("id", "imek-$seq")
+            put("monoMs", monoMs)
+            put("type", "ime_key")
             put("payload", payload)
         }.toString()
     }

@@ -24,6 +24,32 @@ internal static class WinCastImeBridgeHelper
         Phase3MediaUiHelper.NotifyRemoteImeState(peerId, state);
     }
 
+    public static void HandleIncomingImeCommit(JsonElement payload)
+    {
+        ImeCommitPayload? commit = payload.Deserialize(Phase3JsonContext.Default.ImeCommitPayload);
+        if (commit is null || string.IsNullOrEmpty(commit.Text)) return;
+        WindowsInputInjector.SendUnicodeText(commit.Text);
+    }
+
+    public static void HandleIncomingImeKey(JsonElement payload)
+    {
+        ImeKeyPayload? key = payload.Deserialize(Phase3JsonContext.Default.ImeKeyPayload);
+        if (key is null || !ImeKeyMap.TryMapLogicalKeyToVk(key.Key, out int vk, out bool impliedCtrl)) return;
+        bool ctrl = impliedCtrl;
+        bool shift = false;
+        bool alt = false;
+        if (key.Mods is not null)
+        {
+            foreach (string mod in key.Mods)
+            {
+                if (string.Equals(mod, "ctrl", StringComparison.OrdinalIgnoreCase) || string.Equals(mod, "control", StringComparison.OrdinalIgnoreCase)) ctrl = true;
+                else if (string.Equals(mod, "shift", StringComparison.OrdinalIgnoreCase)) shift = true;
+                else if (string.Equals(mod, "alt", StringComparison.OrdinalIgnoreCase)) alt = true;
+            }
+        }
+        WindowsInputInjector.SendKeyCombo(vk, ctrl, shift, alt);
+    }
+
     public static void HandleIncomingClipboardAck(string peerId, JsonElement payload)
     {
         ClipboardAckPayload? ack = payload.Deserialize(Phase3JsonContext.Default.ClipboardAckPayload);
