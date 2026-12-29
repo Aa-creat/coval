@@ -155,7 +155,7 @@ object CvdtDataClientPool {
                 if (res.ok) return CovalFsError.OK
                 lastErr = res.error
                 if (!isTransientError(lastErr)) return lastErr
-                if (lastErr == CovalFsError.ESTALE || lastErr == CovalFsError.ETIMEDOUT) evictConn(peerId, conn)
+                if (lastErr == CovalFsError.ESTALE || lastErr == CovalFsError.ETIMEDOUT) evictConn(peerId, conn, forceClose = lastErr == CovalFsError.ESTALE)
             } else {
                 lastErr = CovalFsError.ESTALE
             }
@@ -171,9 +171,9 @@ object CvdtDataClientPool {
         return lastErr
     }
 
-    private fun evictConn(peerId: String, conn: PooledConn) {
+    private fun evictConn(peerId: String, conn: PooledConn, forceClose: Boolean) {
         peerConns[peerId]?.let { list -> synchronized(list) { list.remove(conn) } }
-        conn.close()
+        if (forceClose) conn.close() else conn.retire()
     }
 
     fun cancelActiveReads(peerId: String, posixPath: String) {
@@ -233,7 +233,7 @@ object CvdtDataClientPool {
                     if (res.ok) return res
                     lastErr = res.error
                     if (!isTransientError(lastErr)) return res
-                    if (lastErr == CovalFsError.ESTALE || lastErr == CovalFsError.ETIMEDOUT) evictConn(peerId, conn)
+                    if (lastErr == CovalFsError.ESTALE || lastErr == CovalFsError.ETIMEDOUT) evictConn(peerId, conn, forceClose = lastErr == CovalFsError.ESTALE)
                 } finally {
                     streamMap?.remove(sid)
                 }
@@ -263,7 +263,10 @@ object CvdtDataClientPool {
             val it = list.iterator()
             while (it.hasNext()) {
                 val c = it.next()
-                if (!c.isAlive || (c.inflightCount == 0 && now - c.lastUsedMonoMs > CONN_IDLE_TIMEOUT_MS)) {
+                if (c.retiring) {
+                    if (c.inflightCount == 0) c.close()
+                    it.remove()
+                } else if (!c.isAlive || (c.inflightCount == 0 && now - c.lastUsedMonoMs > CONN_IDLE_TIMEOUT_MS)) {
                     c.close()
                     it.remove()
                 }
@@ -299,6 +302,7 @@ object CvdtDataClientPool {
         private val writeLock = Any()
         private val pending = ConcurrentHashMap<Int, PendingStream>()
         @Volatile var isAlive = true
+        @Volatile var retiring = false
         @Volatile var lastUsedMonoMs = SystemClock.elapsedRealtime()
         val inflightCount: Int get() = pending.size
 
@@ -323,6 +327,7 @@ object CvdtDataClientPool {
             } finally {
                 pending.remove(streamId)
                 lastUsedMonoMs = SystemClock.elapsedRealtime()
+                if (retiring && pending.isEmpty()) close()
             }
         }
 
@@ -382,6 +387,7 @@ object CvdtDataClientPool {
             }
         }
 
+        fun retire() { retiring = true; if (pending.isEmpty()) close() }
         fun close() { isAlive = false; runCatching { tls.close() } }
         private class PendingStream {
             val buf = ByteArrayOutputStream()
