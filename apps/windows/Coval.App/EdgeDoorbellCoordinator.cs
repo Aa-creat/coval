@@ -90,7 +90,7 @@ internal static class EdgeDoorbellCoordinator
             if (string.IsNullOrWhiteSpace(wakeTicket)) return false;
 
             LastRingMonoMs[peer.DeviceId] = now;
-            byte[] pairKey = WanAutoDialCoordinator.DerivePairKey32(localDeviceId, peer.DeviceId);
+            byte[] pairKey = WanAutoDialCoordinator.DerivePairKey32(localDeviceId, peer.DeviceId, AppLocalState.ActiveTrustStore);
             string wakeMsg = $"wake|{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
             string? pfxPath = EdgeDoorbellClient.ResolveClientCertPath(AppLocalState.GetDataDir());
             EdgeDoorbellClient client = GetOrCreateClient(pfxPath);

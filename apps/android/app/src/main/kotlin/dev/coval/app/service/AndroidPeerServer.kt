@@ -31,13 +31,71 @@ class AndroidPeerServer(
     private val blackBox: BlackBoxLogger,
     private val withShortWakeLock: (tag: String, timeoutMs: Long, block: () -> Unit) -> Unit
 ) {
+    private class PendingInboundSas(
+        val client: LanTlsClient,
+        val sasCode: String,
+        val closed: AtomicBoolean = AtomicBoolean(false)
+    )
+
     companion object {
         private val activeInboundClients = ConcurrentHashMap<String, LanTlsClient>()
+        private val pendingInboundSas = ConcurrentHashMap<String, PendingInboundSas>()
 
         fun hasActiveInbound(peerDeviceId: String): Boolean = activeInboundClients.containsKey(peerDeviceId)
 
+        fun confirmInboundPairing(peerDeviceId: String, sasCode: String) {
+            val entry = pendingInboundSas[peerDeviceId] ?: return
+            if (entry.sasCode != sasCode) return
+            synchronized(entry) {
+                if (entry.closed.get()) return
+                if (!pendingInboundSas.remove(peerDeviceId, entry)) return
+                activeInboundClients[peerDeviceId] = entry.client
+            }
+            Thread({
+                runCatching {
+                    entry.client.sendControlJson(
+                        JSONObject().apply {
+                            put("v", 5)
+                            put("id", "pconf-${SystemClock.elapsedRealtime()}")
+                            put("monoMs", SystemClock.elapsedRealtime())
+                            put("type", "pairing_confirm")
+                            put("payload", JSONObject().put("sasCode", sasCode))
+                        }.toString()
+                    )
+                }.onFailure {
+                    activeInboundClients.remove(peerDeviceId, entry.client)
+                    runCatching { entry.client.close() }
+                }
+            }, "coval-sas-confirm").apply { isDaemon = true; start() }
+        }
+
+        fun rejectInboundPairing(peerDeviceId: String, reason: String = "user_rejected") {
+            val entry = pendingInboundSas.remove(peerDeviceId) ?: return
+            entry.closed.set(true)
+            Thread({
+                runCatching {
+                    entry.client.sendControlJson(
+                        JSONObject().apply {
+                            put("v", 5)
+                            put("id", "prej-${SystemClock.elapsedRealtime()}")
+                            put("monoMs", SystemClock.elapsedRealtime())
+                            put("type", "pairing_reject")
+                            put("payload", JSONObject().put("reason", reason))
+                        }.toString()
+                    )
+                }
+                runCatching { entry.client.close() }
+            }, "coval-sas-reject").apply { isDaemon = true; start() }
+        }
+
         /** Drops every inbound LAN link silently (used when this device's Wi-Fi changed). */
         fun closeAllInbound() {
+            val pending = pendingInboundSas.values.toList()
+            pendingInboundSas.clear()
+            pending.forEach { entry ->
+                synchronized(entry) { entry.closed.set(true) }
+                runCatching { entry.client.close() }
+            }
             val all = activeInboundClients.values.toList()
             activeInboundClients.clear()
             all.forEach { runCatching { it.close() } }
@@ -234,6 +292,7 @@ class AndroidPeerServer(
                     }
                 }
                 if (isTrusted) ensureTrustedSynergyRegistered()
+                var connPendingSas: PendingInboundSas? = null
                 try {
                 while (running.get()) {
                     val raw = conn.receiveControlJsonOrNull() ?: break
@@ -282,6 +341,9 @@ class AndroidPeerServer(
                                 peerDeviceId = peerId,
                                 details = mapOf("peerName" to peerName, "platform" to remotePlatform)
                             )
+                            val pendingEntry = PendingInboundSas(conn, sasCode)
+                            connPendingSas = pendingEntry
+                            pendingInboundSas[peerId] = pendingEntry
                             LivePeerRegistry.showSasPrompt(
                                 PendingSasPrompt(peerId, peerName, remotePlatform, remoteHost, 47820, sasCode)
                             )
@@ -316,6 +378,10 @@ class AndroidPeerServer(
                 }
                 } finally {
                     hbStop?.set(true)
+                    connPendingSas?.let { entry ->
+                        synchronized(entry) { entry.closed.set(true) }
+                        pendingInboundSas.remove(peerId, entry)
+                    }
                     val removedInbound = activeInboundClients.remove(peerId, conn)
                     AndroidSynergyHub.unregisterSender(peerId, synergySender)
                     if (removedInbound && !UsbHandshakeRunner.hasActiveClient(peerId)) {

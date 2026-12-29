@@ -98,8 +98,13 @@ internal static class AppLocalState
     public static DeviceIdentity LoadOrCreatePersistentIdentity() =>
         AppIdentityStorage.LoadOrCreatePersistentIdentity(GetDataDir());
 
-    public static void LoadTrustStore(TrustStore trustStore) =>
+    public static TrustStore? ActiveTrustStore { get; private set; }
+
+    public static void LoadTrustStore(TrustStore trustStore)
+    {
+        ActiveTrustStore = trustStore;
         AppIdentityStorage.LoadTrustStore(GetDataDir(), trustStore);
+    }
 
     public static void SaveTrustStore(TrustStore trustStore) =>
         AppIdentityStorage.SaveTrustStore(GetDataDir(), trustStore);

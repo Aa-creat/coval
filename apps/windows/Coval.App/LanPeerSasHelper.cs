@@ -118,7 +118,14 @@ internal static class LanPeerSasHelper
         try
         {
             using var sendCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-            using JsonDocument doc = JsonDocument.Parse($"{{\"reason\":\"{reason}\"}}");
+            using var ms = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(ms))
+            {
+                writer.WriteStartObject();
+                writer.WriteString("reason", reason ?? string.Empty);
+                writer.WriteEndObject();
+            }
+            using JsonDocument doc = JsonDocument.Parse(ms.ToArray());
             long now = MonotonicClock.NowMs();
             await transport.SendControlAsync(new ControlEnvelope(5, $"prej-{now}", null, now, "pairing_reject", doc.RootElement.Clone()), sendCts.Token).ConfigureAwait(false);
         }
