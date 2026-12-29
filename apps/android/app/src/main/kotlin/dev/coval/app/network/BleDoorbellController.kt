@@ -44,8 +44,9 @@ class BleDoorbellController(
         val WAKE_CHAR_UUID: UUID = UUID.fromString("0000c0fb-0000-1000-8000-00805f9b34fb")
         val P2P_CRED_CHAR_UUID: UUID = UUID.fromString("0000c0fc-0000-1000-8000-00805f9b34fb")
         private const val BLE_AUTH_TTL_MS = 30_000L
-        private const val WAKE_REPLAY_TTL_MS = 60_000L
-        private const val MAX_REPLAY_CACHE_SIZE = 64
+        private const val WAKE_TIMESTAMP_WINDOW_SEC = 60L
+        private const val WAKE_REPLAY_TTL_MS = 120_000L
+        private const val MAX_REPLAY_CACHE_SIZE = 256
     }
 
     private var advertiser: BluetoothLeAdvertiser? = null
@@ -192,7 +193,11 @@ class BleDoorbellController(
     private val recentWakeTags = LinkedHashMap<String, Long>(64, 0.75f, false)
 
     private fun verifySignedBleWake(trustedPeers: List<dev.coval.app.security.TrustedPeer>, payload: ByteArray): dev.coval.app.security.TrustedPeer? {
-        if (payload.size < 28) return null
+        // Wire format: [4B magic][8B peerIdPrefix][8B BE epochSec][...][16B HMAC-SHA256]
+        if (payload.size < 36) return null
+        val tsSec = java.nio.ByteBuffer.wrap(payload, 12, 8).order(java.nio.ByteOrder.BIG_ENDIAN).long
+        val nowSec = System.currentTimeMillis() / 1000L
+        if (kotlin.math.abs(nowSec - tsSec) > WAKE_TIMESTAMP_WINDOW_SEC) return null
         val myId = dev.coval.app.security.AndroidIdentityStore.loadOrCreate().deviceId
         val prefixHex = payload.copyOfRange(4, 12).joinToString("") { "%02x".format(it) }
         val peer = trustedPeers.firstOrNull { it.deviceId.startsWith(prefixHex, ignoreCase = true) } ?: return null

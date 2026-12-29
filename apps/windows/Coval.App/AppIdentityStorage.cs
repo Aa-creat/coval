@@ -29,16 +29,20 @@ internal static class AppIdentityStorage
                     X509KeyStorageFlags.Exportable | X509KeyStorageFlags.UserKeySet);
                 return new DeviceIdentity(cert);
             }
+            X509Certificate2? legacyCert = null;
             try
             {
-                X509Certificate2 cert = X509CertificateLoader.LoadPkcs12(
+                legacyCert = X509CertificateLoader.LoadPkcs12(
                     raw,
                     password: null,
                     X509KeyStorageFlags.Exportable | X509KeyStorageFlags.UserKeySet);
-                WriteDpapiProtectedAtomic(pfxPath, raw);
-                return new DeviceIdentity(cert);
             }
             catch { }
+            if (legacyCert is not null)
+            {
+                WriteDpapiProtectedAtomic(pfxPath, raw);
+                return new DeviceIdentity(legacyCert);
+            }
         }
 
         DeviceIdentity created = DeviceIdentity.Generate(Environment.MachineName);
