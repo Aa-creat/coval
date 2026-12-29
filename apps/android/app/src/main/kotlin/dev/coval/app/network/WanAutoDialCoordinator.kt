@@ -149,7 +149,7 @@ object WanAutoDialCoordinator {
         executor.execute {
             if (isWanConnected(peerId)) return@execute
             val localId = runCatching { AndroidIdentityStore.loadOrCreate().deviceId }.getOrNull() ?: return@execute
-            val pairKey = derivePairKey32(localId, peerId)
+            val pairKey = derivePairKey32(localId, peerId, appCtx)
             val pfx = clientPfx(appCtx)
             val sessionRef = java.util.concurrent.atomic.AtomicReference<WanWebRtcSession>()
             val p2p = WanWebRtcSession.tryAcceptIncomingOffer(
@@ -197,7 +197,7 @@ object WanAutoDialCoordinator {
         executor.execute {
             if (activeClients[peerId]?.isOpen == true) return@execute
             val localId = runCatching { AndroidIdentityStore.loadOrCreate().deviceId }.getOrNull() ?: return@execute
-            val pairKey = derivePairKey32(localId, peerId)
+            val pairKey = derivePairKey32(localId, peerId, appCtx)
             val roomId = EdgeRelayWebSocketClient.deriveRoomId(pairKey)
             val pfx = clientPfx(appCtx)
             lateinit var client: EdgeRelayWebSocketClient

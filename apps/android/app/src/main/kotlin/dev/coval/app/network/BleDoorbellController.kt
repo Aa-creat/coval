@@ -26,6 +26,7 @@ import androidx.core.content.ContextCompat
 import dev.coval.app.security.AndroidIdentityStore
 import dev.coval.core.session.BlackBoxLogger
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -42,6 +43,9 @@ class BleDoorbellController(
         val SERVICE_UUID: UUID = UUID.fromString("0000c0fa-0000-1000-8000-00805f9b34fb")
         val WAKE_CHAR_UUID: UUID = UUID.fromString("0000c0fb-0000-1000-8000-00805f9b34fb")
         val P2P_CRED_CHAR_UUID: UUID = UUID.fromString("0000c0fc-0000-1000-8000-00805f9b34fb")
+        private const val BLE_AUTH_TTL_MS = 30_000L
+        private const val WAKE_REPLAY_TTL_MS = 60_000L
+        private const val MAX_REPLAY_CACHE_SIZE = 64
     }
 
     private var advertiser: BluetoothLeAdvertiser? = null
@@ -94,6 +98,7 @@ class BleDoorbellController(
             val event = if (newState == android.bluetooth.BluetoothProfile.STATE_CONNECTED) {
                 "ble_gatt_client_connected"
             } else {
+                authenticatedBlePeers.remove(device.address)
                 "ble_gatt_client_disconnected"
             }
             blackBox.log(
@@ -139,7 +144,7 @@ class BleDoorbellController(
                     blackBox.log(SystemClock.elapsedRealtime(), "warn", "transport", "ble_doorbell_unauthenticated_rejected", details = mapOf("bytes" to value.size.toString()))
                     return
                 }
-                lastAuthenticatedBlePeerId = authenticatedPeer.deviceId
+                authenticatedBlePeers[device.address] = authenticatedPeer.deviceId to SystemClock.elapsedRealtime()
                 if (isP2pReq) {
                     WifiDirectLinkManager.invalidateCache()
                     Thread({ WifiDirectLinkManager.ensureGroupOwnerBlocking(context, blackBox = blackBox) }, "CovalP2pGo").apply { isDaemon = true; start() }
@@ -159,7 +164,12 @@ class BleDoorbellController(
             characteristic: BluetoothGattCharacteristic
         ) {
             if (characteristic.uuid == P2P_CRED_CHAR_UUID) {
-                val peerId = lastAuthenticatedBlePeerId
+                val nowMono = SystemClock.elapsedRealtime()
+                val auth = authenticatedBlePeers[device.address]
+                val peerId = if (auth != null && nowMono - auth.second <= BLE_AUTH_TTL_MS) auth.first else {
+                    authenticatedBlePeers.remove(device.address)
+                    null
+                }
                 val plain = if (peerId != null) WifiDirectLinkManager.currentCredentials()?.encodeBlePayload() else null
                 val payload = if (peerId != null && plain != null && plain.isNotEmpty()) {
                     val myId = dev.coval.app.security.AndroidIdentityStore.loadOrCreate().deviceId
@@ -167,6 +177,9 @@ class BleDoorbellController(
                     runCatching { encryptBleCreds(pairKey, plain) }.getOrDefault(ByteArray(0))
                 } else ByteArray(0)
                 val slice = if (offset in 0..payload.size) payload.copyOfRange(offset, payload.size) else ByteArray(0)
+                if (payload.isNotEmpty() && offset + slice.size >= payload.size) {
+                    authenticatedBlePeers.remove(device.address)
+                }
                 runCatching { gattServer?.sendResponse(device, requestId, if (payload.isNotEmpty()) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION, offset, slice) }
             } else {
                 runCatching { gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null) }
@@ -174,8 +187,9 @@ class BleDoorbellController(
         }
     }
 
-    @Volatile
-    private var lastAuthenticatedBlePeerId: String? = null
+    private val authenticatedBlePeers = ConcurrentHashMap<String, Pair<String, Long>>()
+    private val replayLock = Any()
+    private val recentWakeTags = LinkedHashMap<String, Long>(64, 0.75f, false)
 
     private fun verifySignedBleWake(trustedPeers: List<dev.coval.app.security.TrustedPeer>, payload: ByteArray): dev.coval.app.security.TrustedPeer? {
         if (payload.size < 28) return null
@@ -189,7 +203,19 @@ class BleDoorbellController(
         }.doFinal()
         var diff = 0
         for (i in 0 until 16) diff = diff or (mac[i].toInt() xor payload[payload.size - 16 + i].toInt())
-        return if (diff == 0) peer else null
+        if (diff != 0) return null
+        val tagHex = payload.copyOfRange(payload.size - 16, payload.size).joinToString("") { "%02x".format(it) }
+        val nowMono = SystemClock.elapsedRealtime()
+        synchronized(replayLock) {
+            recentWakeTags.entries.removeIf { nowMono - it.value > WAKE_REPLAY_TTL_MS }
+            if (recentWakeTags.containsKey(tagHex)) return null
+            recentWakeTags[tagHex] = nowMono
+            while (recentWakeTags.size > MAX_REPLAY_CACHE_SIZE) {
+                val eldest = recentWakeTags.entries.iterator().next().key
+                recentWakeTags.remove(eldest)
+            }
+        }
+        return peer
     }
 
     private fun encryptBleCreds(key32: ByteArray, plain: ByteArray): ByteArray {

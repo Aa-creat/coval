@@ -385,12 +385,16 @@ class MainActivity : ComponentActivity() {
                                         controlPort = prompt.controlPort
                                     )
                                 )
+                                dev.coval.app.service.AndroidPeerServer.confirmInboundPairing(prompt.peerDeviceId, prompt.sasCode)
                                 LivePeerRegistry.markConnected(prompt.peerDeviceId, "已连接「${prompt.peerName}」")
                                 trustedPeers = AndroidTrustStore.loadAll(this@MainActivity)
                                 connectedIds = LivePeerRegistry.connectedSnapshot()
                                 scope.launch { snackbarHostState.showSnackbar("已配对并连接「${prompt.peerName}」") }
                             },
-                            onDismiss = { LivePeerRegistry.clearSasPrompt() }
+                            onDismiss = {
+                                dev.coval.app.service.AndroidPeerServer.rejectInboundPairing(prompt.peerDeviceId, "user_rejected")
+                                LivePeerRegistry.clearSasPrompt()
+                            }
                         )
                     }
                 }
