@@ -35,11 +35,11 @@ class AndroidVirtualCamStreamer(
     private val onStopped: () -> Unit = {}
 ) {
     private val running = AtomicBoolean(false)
-    private var bgThread: HandlerThread? = null
-    private var bgHandler: Handler? = null
-    private var imageReader: ImageReader? = null
-    private var cameraDevice: CameraDevice? = null
-    private var captureSession: CameraCaptureSession? = null
+    @Volatile private var bgThread: HandlerThread? = null
+    @Volatile private var bgHandler: Handler? = null
+    @Volatile private var imageReader: ImageReader? = null
+    @Volatile private var cameraDevice: CameraDevice? = null
+    @Volatile private var captureSession: CameraCaptureSession? = null
     @Volatile private var lastFrameMonoMs: Long = 0L
 
     @SuppressLint("MissingPermission")
@@ -191,15 +191,25 @@ class AndroidVirtualCamStreamer(
 
     fun stop() {
         if (!running.compareAndSet(true, false)) return
-        runCatching { captureSession?.close() }
-        captureSession = null
-        runCatching { cameraDevice?.close() }
-        cameraDevice = null
-        runCatching { imageReader?.close() }
-        imageReader = null
-        runCatching { bgThread?.quitSafely() }
-        bgThread = null
+        val handler = bgHandler
+        val thread = bgThread
         bgHandler = null
+        bgThread = null
+        val releaseAction = Runnable {
+            runCatching { captureSession?.close() }
+            captureSession = null
+            runCatching { cameraDevice?.close() }
+            cameraDevice = null
+            runCatching { imageReader?.close() }
+            imageReader = null
+            runCatching { thread?.quitSafely() }
+        }
+        if (handler != null) {
+            handler.removeCallbacksAndMessages(null)
+            if (!handler.post(releaseAction)) releaseAction.run()
+        } else {
+            releaseAction.run()
+        }
         CvmdMediaTransport.stopOutbound(CvmdMediaTransport.OWNER_VIRTUAL_CAM)
         onStopped()
     }

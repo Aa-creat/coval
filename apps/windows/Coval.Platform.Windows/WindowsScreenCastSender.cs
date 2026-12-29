@@ -176,6 +176,11 @@ public sealed partial class WindowsScreenCastSender : IDisposable
                 }
 
                 int len = coval_enc_capture_frame(enc, frameBuf, frameBuf.Length, out int flags, out int fw, out int fh);
+                if (len == -1)
+                {
+                    _onStatus?.Invoke("编码器异常，已停止共享电脑屏幕");
+                    break;
+                }
                 if (len > 0)
                 {
                     emptyFrames = 0;
@@ -246,7 +251,5 @@ public sealed partial class WindowsScreenCastSender : IDisposable
     public void Dispose()
     {
         Stop();
-        try { _cts?.Dispose(); } catch { }
-        _cts = null;
     }
 }

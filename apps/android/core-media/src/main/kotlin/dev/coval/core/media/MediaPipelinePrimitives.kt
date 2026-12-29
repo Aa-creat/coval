@@ -103,79 +103,91 @@ class MediaFrameReassembler {
         var totalBytes: Int = 0
     )
 
+    private val lock = Any()
     private val pending = LinkedHashMap<Long, FrameBucket>()
+    private var pendingTotalBytes = 0L
     private var hasEpoch = false
-    var activeEpoch: Int = 0
+    @Volatile var activeEpoch: Int = 0
         private set
 
     fun ingest(packet: ByteArray, nowMonoMs: Long, srttMs: Double): ReassembleResult {
         if (packet.size < MediaFragmentHeader.SIZE_BYTES) return ReassembleResult(null, false)
-        val hdr = MediaFragmentHeader.parse(packet)
-        if (hdr.fragTotal <= 0 || hdr.fragIdx < 0 || hdr.fragIdx >= hdr.fragTotal) {
+        val hdr = runCatching { MediaFragmentHeader.parse(packet) }.getOrNull() ?: return ReassembleResult(null, false)
+        if (hdr.fragTotal <= 0 || hdr.fragTotal > 512 || hdr.fragIdx < 0 || hdr.fragIdx >= hdr.fragTotal) {
             return ReassembleResult(null, false)
         }
         val payload = packet.copyOfRange(MediaFragmentHeader.SIZE_BYTES, packet.size)
 
-        if (!hasEpoch) {
-            activeEpoch = hdr.streamEpoch
-            hasEpoch = true
-        } else if (hdr.streamEpoch != activeEpoch) {
-            val delta = (hdr.streamEpoch - activeEpoch) and 0xFF
-            if (delta < 128) {
+        synchronized(lock) {
+            if (!hasEpoch) {
                 activeEpoch = hdr.streamEpoch
-                pending.clear()
-            } else {
-                return ReassembleResult(null, false)
-            }
-        }
-
-        val bucket = pending.getOrPut(hdr.frameId) {
-            FrameBucket(
-                streamEpoch = hdr.streamEpoch,
-                frameId = hdr.frameId,
-                flags = hdr.flags,
-                captureMonoUs = hdr.captureMonoUs,
-                firstArrivalMonoMs = nowMonoMs,
-                fragments = arrayOfNulls(hdr.fragTotal)
-            )
-        }
-
-        if (hdr.fragIdx < bucket.fragments.size && bucket.fragments[hdr.fragIdx] == null) {
-            bucket.fragments[hdr.fragIdx] = payload
-            bucket.receivedCount++
-            bucket.totalBytes += payload.size
-        }
-
-        var completed: AssembledMediaFrame? = null
-        if (bucket.receivedCount == bucket.fragments.size) {
-            val assembled = ByteArray(bucket.totalBytes)
-            var cursor = 0
-            for (frag in bucket.fragments) {
-                if (frag != null) {
-                    System.arraycopy(frag, 0, assembled, cursor, frag.size)
-                    cursor += frag.size
+                hasEpoch = true
+            } else if (hdr.streamEpoch != activeEpoch) {
+                val delta = (hdr.streamEpoch - activeEpoch) and 0xFF
+                if (delta < 128) {
+                    activeEpoch = hdr.streamEpoch
+                    pending.clear()
+                    pendingTotalBytes = 0L
+                } else {
+                    return ReassembleResult(null, false)
                 }
             }
-            pending.remove(hdr.frameId)
-            completed = AssembledMediaFrame(
-                bucket.streamEpoch,
-                bucket.frameId,
-                bucket.flags,
-                bucket.captureMonoUs,
-                assembled
-            )
+
+            val bucket = pending[hdr.frameId] ?: run {
+                if (pending.size >= 32 || pendingTotalBytes + payload.size > 8L * 1024 * 1024) {
+                    return ReassembleResult(null, pruneExpiredLocked(nowMonoMs, srttMs))
+                }
+                FrameBucket(
+                    streamEpoch = hdr.streamEpoch,
+                    frameId = hdr.frameId,
+                    flags = hdr.flags,
+                    captureMonoUs = hdr.captureMonoUs,
+                    firstArrivalMonoMs = nowMonoMs,
+                    fragments = arrayOfNulls(hdr.fragTotal)
+                ).also { pending[hdr.frameId] = it }
+            }
+
+            if (hdr.fragIdx < bucket.fragments.size && bucket.fragments[hdr.fragIdx] == null) {
+                bucket.fragments[hdr.fragIdx] = payload
+                bucket.receivedCount++
+                bucket.totalBytes += payload.size
+                pendingTotalBytes += payload.size
+            }
+
+            var completed: AssembledMediaFrame? = null
+            if (bucket.receivedCount == bucket.fragments.size) {
+                val assembled = ByteArray(bucket.totalBytes)
+                var cursor = 0
+                for (frag in bucket.fragments) {
+                    if (frag != null) {
+                        System.arraycopy(frag, 0, assembled, cursor, frag.size)
+                        cursor += frag.size
+                    }
+                }
+                pending.remove(hdr.frameId)
+                pendingTotalBytes = max(0L, pendingTotalBytes - bucket.totalBytes)
+                completed = AssembledMediaFrame(
+                    bucket.streamEpoch,
+                    bucket.frameId,
+                    bucket.flags,
+                    bucket.captureMonoUs,
+                    assembled
+                )
+            }
+            val needPli = pruneExpiredLocked(nowMonoMs, srttMs)
+            return ReassembleResult(completed, needPli)
         }
-        val needPli = pruneExpiredAndDetectGap(nowMonoMs, srttMs)
-        return ReassembleResult(completed, needPli)
     }
 
-    fun pruneExpiredAndDetectGap(nowMonoMs: Long, srttMs: Double): Boolean {
+    fun pruneExpiredAndDetectGap(nowMonoMs: Long, srttMs: Double): Boolean = synchronized(lock) { pruneExpiredLocked(nowMonoMs, srttMs) }
+
+    private fun pruneExpiredLocked(nowMonoMs: Long, srttMs: Double): Boolean {
         val deadlineMs = max(80.0, 2.5 * max(0.0, srttMs))
         val expired = pending.entries
             .filter { nowMonoMs - it.value.firstArrivalMonoMs >= deadlineMs }
             .map { it.key }
         if (expired.isEmpty()) return false
-        expired.forEach { pending.remove(it) }
+        expired.forEach { k -> pending.remove(k)?.let { b -> pendingTotalBytes = max(0L, pendingTotalBytes - b.totalBytes) } }
         return true
     }
 }
@@ -251,53 +263,58 @@ class MinRttClockSync(private val windowMs: Long = 15_000L) {
 }
 
 class InputDeadmanGuard {
+    private val lock = Any()
     private val pressedKeys = LinkedHashSet<Int>()
     private val pressedButtons = LinkedHashSet<Int>()
     private var lastHeartbeatMonoMs = 0L
-    var isActive: Boolean = false
+    @Volatile var isActive: Boolean = false
         private set
 
-    val activeKeys: Set<Int> get() = pressedKeys
-    val activeButtons: Set<Int> get() = pressedButtons
+    val activeKeys: Set<Int> get() = synchronized(lock) { pressedKeys.toSet() }
+    val activeButtons: Set<Int> get() = synchronized(lock) { pressedButtons.toSet() }
 
-    fun onHeartbeat(nowMonoMs: Long) {
+    fun onHeartbeat(nowMonoMs: Long) = synchronized(lock) {
         lastHeartbeatMonoMs = nowMonoMs
         isActive = true
     }
 
-    fun onKeyState(virtualKey: Int, down: Boolean, nowMonoMs: Long): Boolean {
+    fun onKeyState(virtualKey: Int, down: Boolean, nowMonoMs: Long): Boolean = synchronized(lock) {
         lastHeartbeatMonoMs = nowMonoMs
         isActive = true
         if (down) pressedKeys.add(virtualKey) else pressedKeys.remove(virtualKey)
         if (0x11 in pressedKeys && 0x12 in pressedKeys && 0x1B in pressedKeys) {
-            releaseAll()
+            pressedKeys.clear()
+            pressedButtons.clear()
+            isActive = false
             return true
         }
-        return false
+        false
     }
 
-    fun onMouseButton(button: Int, down: Boolean, nowMonoMs: Long) {
+    fun onMouseButton(button: Int, down: Boolean, nowMonoMs: Long) = synchronized(lock) {
         lastHeartbeatMonoMs = nowMonoMs
         isActive = true
         if (down) pressedButtons.add(button) else pressedButtons.remove(button)
     }
 
-    fun checkTimeoutAndRelease(nowMonoMs: Long): Boolean {
+    fun checkTimeoutAndRelease(nowMonoMs: Long): Boolean = synchronized(lock) {
         if (!isActive) return false
         if (nowMonoMs - lastHeartbeatMonoMs >= HEARTBEAT_TIMEOUT_MS) {
-            releaseAll()
+            pressedKeys.clear()
+            pressedButtons.clear()
+            isActive = false
             return true
         }
-        return false
+        false
     }
 
-    fun releaseAll(): Pair<IntArray, IntArray> {
+    fun releaseAll(): Pair<IntArray, IntArray> = synchronized(lock) {
         val keys = pressedKeys.toIntArray()
         val buttons = pressedButtons.toIntArray()
         pressedKeys.clear()
         pressedButtons.clear()
         isActive = false
-        return keys to buttons
+        keys to buttons
     }
 
     companion object {

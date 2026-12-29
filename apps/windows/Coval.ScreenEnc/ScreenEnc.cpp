@@ -387,7 +387,15 @@ __declspec(dllexport) int __cdecl coval_enc_capture_frame(
     DWORD encLen = 0;
     int copied = 0;
     if (SUCCEEDED(contiguous->Lock(&encPtr, nullptr, &encLen)) && encPtr && encLen > 0) {
-        copied = static_cast<int>(std::min<DWORD>(encLen, static_cast<DWORD>(outBufCap)));
+        if (encLen > static_cast<DWORD>(outBufCap)) {
+            contiguous->Unlock();
+            if (ctx->codecApi) {
+                VARIANT vKey{}; vKey.vt = VT_UI4; vKey.ulVal = 1;
+                ctx->codecApi->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &vKey);
+            }
+            return -2;
+        }
+        copied = static_cast<int>(encLen);
         std::memcpy(outBuf, encPtr, copied);
         bool isCsdOnly = false;
         bool isKey = mfKey || (!ctx->isAv1 && HasAnnexBKeyOrCsd(encPtr, encLen, ctx->isHevc, &isCsdOnly));

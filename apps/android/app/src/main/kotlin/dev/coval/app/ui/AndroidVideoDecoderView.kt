@@ -88,6 +88,7 @@ fun AndroidVideoDecoderView(
         CvmdMediaTransport.addFrameListener(listener)
         onDispose {
             CvmdMediaTransport.removeFrameListener(listener)
+            mainHandler.removeCallbacksAndMessages(null)
             decoderState.release()
         }
     }
@@ -202,6 +203,7 @@ private class TextureMultiCodecDecoder {
         val h = frame.height.coerceAtLeast(320)
         if (codec == null || mime != configuredMime || w != configuredW || h != configuredH) {
             releaseCodecLocked()
+            var createdDec: MediaCodec? = null
             runCatching {
                 val fmt = MediaFormat.createVideoFormat(mime, w, h).apply {
                     setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(w * h, 1024 * 1024))
@@ -212,16 +214,19 @@ private class TextureMultiCodecDecoder {
                     setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
                 }
                 val dec = MediaCodec.createDecoderByType(mime)
+                createdDec = dec
                 dec.configure(fmt, s, null, 0)
                 dec.setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT)
                 dec.start()
                 codec = dec
+                createdDec = null
                 configuredMime = mime
                 configuredW = w
                 configuredH = h
                 gotKeyframe = false
                 lastCsd?.let { csd -> feedBufferLocked(dec, csd, 0L, MediaCodec.BUFFER_FLAG_CODEC_CONFIG) }
             }.onFailure {
+                runCatching { createdDec?.release() }
                 releaseCodecLocked()
                 return
             }

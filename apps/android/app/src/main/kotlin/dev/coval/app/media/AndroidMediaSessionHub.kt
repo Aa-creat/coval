@@ -330,7 +330,11 @@ object AndroidMediaSessionHub {
 
     fun tickDeadmanGuards() {
         val nowMs = SystemClock.elapsedRealtime()
-        sessions.values.forEach { it.inputGuard.checkTimeoutAndRelease(nowMs) }
+        sessions.values.forEach {
+            if (it.inputGuard.checkTimeoutAndRelease(nowMs)) {
+                dev.coval.app.service.CovalAccessibilityService.onRemoteInput(JSONObject().put("kind", "release_all"))
+            }
+        }
     }
 
     fun buildInputEnvelope(

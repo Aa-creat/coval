@@ -82,11 +82,16 @@ public sealed class MediaFrameReassembler
         public int TotalBytes;
     }
 
+    private const int MaxFragmentsPerFrame = 512;
+    private const int MaxPendingFrames = 32;
+    private const long MaxPendingBytes = 8L * 1024 * 1024;
+    private readonly object _lock = new();
     private readonly Dictionary<uint, FrameBucket> _pending = new();
+    private long _pendingTotalBytes;
     private byte _activeEpoch;
     private bool _hasEpoch;
 
-    public byte ActiveEpoch => _activeEpoch;
+    public byte ActiveEpoch { get { lock (_lock) return _activeEpoch; } }
 
     public ReassembleResult Ingest(ReadOnlySpan<byte> packet, long nowMonoMs, double srttMs)
     {
@@ -96,77 +101,89 @@ public sealed class MediaFrameReassembler
         }
 
         MediaFragmentHeader hdr = MediaFragmentHeader.ReadFrom(packet);
-        if (hdr.FragTotal == 0 || hdr.FragIdx >= hdr.FragTotal)
+        if (hdr.FragTotal == 0 || hdr.FragTotal > MaxFragmentsPerFrame || hdr.FragIdx >= hdr.FragTotal)
         {
             return new ReassembleResult(null, false);
         }
         ReadOnlySpan<byte> payload = packet[MediaFragmentHeader.SizeBytes..];
 
-        if (!_hasEpoch)
+        lock (_lock)
         {
-            _activeEpoch = hdr.StreamEpoch;
-            _hasEpoch = true;
-        }
-        else if (hdr.StreamEpoch != _activeEpoch)
-        {
-            byte delta = unchecked((byte)(hdr.StreamEpoch - _activeEpoch));
-            if (delta < 128)
+            if (!_hasEpoch)
             {
                 _activeEpoch = hdr.StreamEpoch;
-                _pending.Clear();
+                _hasEpoch = true;
             }
-            else
+            else if (hdr.StreamEpoch != _activeEpoch)
             {
-                return new ReassembleResult(null, false);
+                byte delta = unchecked((byte)(hdr.StreamEpoch - _activeEpoch));
+                if (delta < 128)
+                {
+                    _activeEpoch = hdr.StreamEpoch;
+                    _pending.Clear();
+                    _pendingTotalBytes = 0;
+                }
+                else
+                {
+                    return new ReassembleResult(null, false);
+                }
             }
-        }
 
-        if (!_pending.TryGetValue(hdr.FrameId, out FrameBucket? bucket))
-        {
-            bucket = new FrameBucket
+            if (!_pending.TryGetValue(hdr.FrameId, out FrameBucket? bucket))
             {
-                StreamEpoch = hdr.StreamEpoch,
-                FrameId = hdr.FrameId,
-                Flags = hdr.Flags,
-                CaptureMonoUs = hdr.CaptureMonoUs,
-                FirstArrivalMonoMs = nowMonoMs,
-                Fragments = new byte[hdr.FragTotal][]
-            };
-            _pending[hdr.FrameId] = bucket;
-        }
-
-        if (hdr.FragIdx < bucket.Fragments.Length && bucket.Fragments[hdr.FragIdx] is null)
-        {
-            bucket.Fragments[hdr.FragIdx] = payload.ToArray();
-            bucket.ReceivedCount++;
-            bucket.TotalBytes += payload.Length;
-        }
-
-        AssembledMediaFrame? completed = null;
-        if (bucket.ReceivedCount == bucket.Fragments.Length)
-        {
-            byte[] assembled = new byte[bucket.TotalBytes];
-            int cursor = 0;
-            foreach (byte[]? frag in bucket.Fragments)
-            {
-                if (frag is null) continue;
-                frag.CopyTo(assembled, cursor);
-                cursor += frag.Length;
+                if (_pending.Count >= MaxPendingFrames || _pendingTotalBytes + payload.Length > MaxPendingBytes)
+                {
+                    return new ReassembleResult(null, PruneExpiredAndDetectGapLocked(nowMonoMs, srttMs));
+                }
+                bucket = new FrameBucket
+                {
+                    StreamEpoch = hdr.StreamEpoch,
+                    FrameId = hdr.FrameId,
+                    Flags = hdr.Flags,
+                    CaptureMonoUs = hdr.CaptureMonoUs,
+                    FirstArrivalMonoMs = nowMonoMs,
+                    Fragments = new byte[hdr.FragTotal][]
+                };
+                _pending[hdr.FrameId] = bucket;
             }
-            _pending.Remove(hdr.FrameId);
-            completed = new AssembledMediaFrame(
-                bucket.StreamEpoch,
-                bucket.FrameId,
-                bucket.Flags,
-                bucket.CaptureMonoUs,
-                assembled);
-        }
 
-        bool needPli = PruneExpiredAndDetectGap(nowMonoMs, srttMs);
-        return new ReassembleResult(completed, needPli);
+            if (hdr.FragIdx < bucket.Fragments.Length && bucket.Fragments[hdr.FragIdx] is null)
+            {
+                bucket.Fragments[hdr.FragIdx] = payload.ToArray();
+                bucket.ReceivedCount++;
+                bucket.TotalBytes += payload.Length;
+                _pendingTotalBytes += payload.Length;
+            }
+
+            AssembledMediaFrame? completed = null;
+            if (bucket.ReceivedCount == bucket.Fragments.Length)
+            {
+                byte[] assembled = new byte[bucket.TotalBytes];
+                int cursor = 0;
+                foreach (byte[]? frag in bucket.Fragments)
+                {
+                    if (frag is null) continue;
+                    frag.CopyTo(assembled, cursor);
+                    cursor += frag.Length;
+                }
+                _pending.Remove(hdr.FrameId);
+                _pendingTotalBytes = Math.Max(0, _pendingTotalBytes - bucket.TotalBytes);
+                completed = new AssembledMediaFrame(
+                    bucket.StreamEpoch,
+                    bucket.FrameId,
+                    bucket.Flags,
+                    bucket.CaptureMonoUs,
+                    assembled);
+            }
+
+            bool needPli = PruneExpiredAndDetectGapLocked(nowMonoMs, srttMs);
+            return new ReassembleResult(completed, needPli);
+        }
     }
 
-    public bool PruneExpiredAndDetectGap(long nowMonoMs, double srttMs)
+    public bool PruneExpiredAndDetectGap(long nowMonoMs, double srttMs) { lock (_lock) return PruneExpiredAndDetectGapLocked(nowMonoMs, srttMs); }
+
+    private bool PruneExpiredAndDetectGapLocked(long nowMonoMs, double srttMs)
     {
         double deadlineMs = Math.Max(80.0, 2.5 * Math.Max(0.0, srttMs));
         List<uint>? expired = null;
@@ -181,7 +198,7 @@ public sealed class MediaFrameReassembler
         if (expired is null) return false;
         foreach (uint frameId in expired)
         {
-            _pending.Remove(frameId);
+            if (_pending.Remove(frameId, out var b)) _pendingTotalBytes = Math.Max(0, _pendingTotalBytes - b.TotalBytes);
         }
         return true;
     }
@@ -281,63 +298,79 @@ public sealed class InputDeadmanGuard
 {
     public const long HeartbeatTimeoutMs = 800;
 
+    private readonly object _lock = new();
     private readonly HashSet<int> _pressedKeys = new();
     private readonly HashSet<int> _pressedButtons = new();
     private long _lastHeartbeatMonoMs;
     private bool _active;
 
-    public bool IsActive => _active;
-    public IReadOnlyCollection<int> PressedKeys => _pressedKeys;
-    public IReadOnlyCollection<int> PressedButtons => _pressedButtons;
+    public bool IsActive { get { lock (_lock) return _active; } }
+    public IReadOnlyCollection<int> PressedKeys { get { lock (_lock) return [.. _pressedKeys]; } }
+    public IReadOnlyCollection<int> PressedButtons { get { lock (_lock) return [.. _pressedButtons]; } }
 
     public void OnHeartbeat(long nowMonoMs)
     {
-        _lastHeartbeatMonoMs = nowMonoMs;
-        _active = true;
+        lock (_lock) { _lastHeartbeatMonoMs = nowMonoMs; _active = true; }
     }
 
     public bool OnKeyState(int virtualKey, bool down, long nowMonoMs)
     {
-        _lastHeartbeatMonoMs = nowMonoMs;
-        _active = true;
-        if (down) _pressedKeys.Add(virtualKey);
-        else _pressedKeys.Remove(virtualKey);
-
-        // Ctrl (0x11) + Alt (0x12) + Esc (0x1B) emergency local release.
-        if (_pressedKeys.Contains(0x11) && _pressedKeys.Contains(0x12) && _pressedKeys.Contains(0x1B))
+        lock (_lock)
         {
-            ReleaseAll();
-            return true;
+            _lastHeartbeatMonoMs = nowMonoMs;
+            _active = true;
+            if (down) _pressedKeys.Add(virtualKey);
+            else _pressedKeys.Remove(virtualKey);
+
+            // Ctrl (0x11) + Alt (0x12) + Esc (0x1B) emergency local release.
+            if (_pressedKeys.Contains(0x11) && _pressedKeys.Contains(0x12) && _pressedKeys.Contains(0x1B))
+            {
+                _pressedKeys.Clear();
+                _pressedButtons.Clear();
+                _active = false;
+                return true;
+            }
+            return false;
         }
-        return false;
     }
 
     public void OnMouseButton(int button, bool down, long nowMonoMs)
     {
-        _lastHeartbeatMonoMs = nowMonoMs;
-        _active = true;
-        if (down) _pressedButtons.Add(button);
-        else _pressedButtons.Remove(button);
+        lock (_lock)
+        {
+            _lastHeartbeatMonoMs = nowMonoMs;
+            _active = true;
+            if (down) _pressedButtons.Add(button);
+            else _pressedButtons.Remove(button);
+        }
     }
 
     public bool CheckTimeoutAndRelease(long nowMonoMs)
     {
-        if (!_active) return false;
-        if (nowMonoMs - _lastHeartbeatMonoMs >= HeartbeatTimeoutMs)
+        lock (_lock)
         {
-            ReleaseAll();
-            return true;
+            if (!_active) return false;
+            if (nowMonoMs - _lastHeartbeatMonoMs >= HeartbeatTimeoutMs)
+            {
+                _pressedKeys.Clear();
+                _pressedButtons.Clear();
+                _active = false;
+                return true;
+            }
+            return false;
         }
-        return false;
     }
 
     public (int[] Keys, int[] Buttons) ReleaseAll()
     {
-        int[] keys = [.. _pressedKeys];
-        int[] buttons = [.. _pressedButtons];
-        _pressedKeys.Clear();
-        _pressedButtons.Clear();
-        _active = false;
-        return (keys, buttons);
+        lock (_lock)
+        {
+            int[] keys = [.. _pressedKeys];
+            int[] buttons = [.. _pressedButtons];
+            _pressedKeys.Clear();
+            _pressedButtons.Clear();
+            _active = false;
+            return (keys, buttons);
+        }
     }
 }
