@@ -111,7 +111,8 @@ internal static class WanAutoDialCoordinator
         string a = string.CompareOrdinal(localDeviceId, remoteDeviceId) <= 0 ? localDeviceId : remoteDeviceId;
         string b = string.CompareOrdinal(localDeviceId, remoteDeviceId) <= 0 ? remoteDeviceId : localDeviceId;
         byte[] salt = SHA256.HashData(Encoding.UTF8.GetBytes($"coval-pair-v5|{a}|{b}"));
-        if (trustStore is not null && trustStore.TryGetPairSecret(remoteDeviceId, out byte[] secret32))
+        Coval.Core.Security.TrustStore? effectiveStore = trustStore ?? AppLocalState.ActiveTrustStore;
+        if (effectiveStore is not null && effectiveStore.TryGetPairSecret(remoteDeviceId, out byte[] secret32))
         {
             return HKDF.DeriveKey(HashAlgorithmName.SHA256, secret32, 32, salt, "coval-wan-key-v5"u8.ToArray());
         }
@@ -159,7 +160,7 @@ internal static class WanAutoDialCoordinator
             }
 
             // Strict rule: NEVER switch or disconnect the PC's Wi-Fi adapter.
-            byte[] pairKey = DerivePairKey32(localDeviceId, peerId);
+            byte[] pairKey = DerivePairKey32(localDeviceId, peerId, AppLocalState.ActiveTrustStore);
             WanWebRtcSession? p2p = await WanWebRtcSession.TryConnectOfferAsync(
                 synergyHub, peerId, peerDisplayName, pairKey, baseUri, cfg.IssueToken, bleClient, BackoffScheduler,
                 onWanConnected, pid => { ActiveP2pSessions.TryRemove(pid, out _); onWanDisconnected(pid); }, LogWan, ct).ConfigureAwait(false);
@@ -189,7 +190,7 @@ internal static class WanAutoDialCoordinator
         Action<string> onStatus,
         CancellationToken ct)
     {
-        byte[] pairKey = DerivePairKey32(localDeviceId, peerId);
+        byte[] pairKey = DerivePairKey32(localDeviceId, peerId, AppLocalState.ActiveTrustStore);
         string roomId = DeriveRoomId(pairKey);
         string wsUriText = baseUri.AbsoluteUri.TrimEnd('/').Replace("https://", "wss://", StringComparison.OrdinalIgnoreCase) + $"/v1/relay/{roomId}";
         onStatus($"正在通过跨网加密通道连接「{peerDisplayName}」…");

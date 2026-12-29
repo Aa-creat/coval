@@ -11,32 +11,31 @@ namespace Coval.App;
 internal static class AppIdentityStorage
 {
     private static readonly byte[] DpapiMagic = "CVDP1"u8.ToArray();
+    private static volatile bool _trustStoreDecryptFailed;
 
     public static DeviceIdentity LoadOrCreatePersistentIdentity(string dataDir)
     {
         string pfxPath = Path.Combine(dataDir, "identity.pfx");
         if (File.Exists(pfxPath))
         {
-            try
+            byte[] raw = File.ReadAllBytes(pfxPath);
+            if (raw.Length > DpapiMagic.Length && raw.AsSpan(0, DpapiMagic.Length).SequenceEqual(DpapiMagic))
             {
-                byte[] raw = File.ReadAllBytes(pfxPath);
-                byte[] pfx;
-                bool needsMigration = false;
-                if (raw.Length > DpapiMagic.Length && raw.AsSpan(0, DpapiMagic.Length).SequenceEqual(DpapiMagic))
-                {
-                    if (!EdgeSettingsStore.TryUnprotectBytes(raw[DpapiMagic.Length..], out pfx))
-                        throw new InvalidOperationException("Failed to decrypt DPAPI identity.pfx");
-                }
-                else
-                {
-                    pfx = raw;
-                    needsMigration = true;
-                }
+                if (!EdgeSettingsStore.TryUnprotectBytes(raw[DpapiMagic.Length..], out byte[] decryptedPfx))
+                    throw new InvalidOperationException("Failed to decrypt DPAPI-protected identity.pfx; refusing to overwrite existing identity.");
                 X509Certificate2 cert = X509CertificateLoader.LoadPkcs12(
-                    pfx,
+                    decryptedPfx,
                     password: null,
                     X509KeyStorageFlags.Exportable | X509KeyStorageFlags.UserKeySet);
-                if (needsMigration) WriteDpapiProtectedAtomic(pfxPath, pfx);
+                return new DeviceIdentity(cert);
+            }
+            try
+            {
+                X509Certificate2 cert = X509CertificateLoader.LoadPkcs12(
+                    raw,
+                    password: null,
+                    X509KeyStorageFlags.Exportable | X509KeyStorageFlags.UserKeySet);
+                WriteDpapiProtectedAtomic(pfxPath, raw);
                 return new DeviceIdentity(cert);
             }
             catch { }
@@ -71,11 +70,17 @@ internal static class AppIdentityStorage
         string text;
         if (raw.Length > DpapiMagic.Length && raw.AsSpan(0, DpapiMagic.Length).SequenceEqual(DpapiMagic))
         {
-            if (!EdgeSettingsStore.TryUnprotectBytes(raw[DpapiMagic.Length..], out byte[] plain)) return;
+            if (!EdgeSettingsStore.TryUnprotectBytes(raw[DpapiMagic.Length..], out byte[] plain))
+            {
+                _trustStoreDecryptFailed = true;
+                return;
+            }
+            _trustStoreDecryptFailed = false;
             text = Encoding.UTF8.GetString(plain);
         }
         else
         {
+            _trustStoreDecryptFailed = false;
             text = Encoding.UTF8.GetString(raw);
         }
 
@@ -96,6 +101,8 @@ internal static class AppIdentityStorage
     public static void SaveTrustStore(string dataDir, TrustStore trustStore)
     {
         string storePath = Path.Combine(dataDir, "trust-store.txt");
+        if (_trustStoreDecryptFailed && File.Exists(storePath))
+            throw new InvalidOperationException("Refusing to overwrite trust-store.txt after DPAPI decryption failure.");
         IReadOnlyList<TrustedPeerRecord> trusted = trustStore.ListTrusted();
         string body = string.Join("\n", trusted.Select(p =>
             string.IsNullOrWhiteSpace(p.PairSecretHex)
@@ -111,7 +118,8 @@ internal static class AppIdentityStorage
     private static void WriteDpapiProtectedAtomic(string path, byte[] plain)
     {
         byte[] cipher = EdgeSettingsStore.ProtectBytes(plain);
-        if (cipher.Length == 0) return;
+        if (cipher.Length == 0)
+            throw new InvalidOperationException($"DPAPI ProtectBytes failed for {Path.GetFileName(path)}.");
         byte[] framed = new byte[DpapiMagic.Length + cipher.Length];
         Buffer.BlockCopy(DpapiMagic, 0, framed, 0, DpapiMagic.Length);
         Buffer.BlockCopy(cipher, 0, framed, DpapiMagic.Length, cipher.Length);
