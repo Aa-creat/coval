@@ -293,10 +293,12 @@ class WanWebRtcSession private constructor(
 
             return WanWebRtcSession(peerId, peerName, pcId, resolvedDcId, backoff, onClosed).also {
                 it.attachCallbacks(earlyMessages, earlyClosed)
-                if (it.isOpen && !UsbHandshakeRunner.hasActiveClient(peerId) && !AndroidPeerServer.hasActiveInbound(peerId)) {
-                    LivePeerRegistry.markConnected(peerId, "已通过 P2P 直连「$peerName」", linkKind = "跨网 P2P")
+                if (it.isOpen) {
+                    if (!UsbHandshakeRunner.hasActiveClient(peerId) && !AndroidPeerServer.hasActiveInbound(peerId)) {
+                        LivePeerRegistry.markConnected(peerId, "已通过 P2P 直连「$peerName」", linkKind = "跨网 P2P")
+                    }
+                    Log.i(TAG, "P2P WebRTC CONNECTED peer=${peerId.take(8)}")
                 }
-                Log.i(TAG, "P2P WebRTC CONNECTED peer=${peerId.take(8)}")
             }
         }
     }

@@ -42,7 +42,8 @@ internal static partial class WinCastInputForwarder
         Phase2SynergyHub hub,
         string peerId,
         Func<(int Width, int Height)> getStreamSize,
-        Action<int, int>? onVideoClicked = null)
+        Action<int, int>? onVideoClicked = null,
+        Action? onPointerFocusRestore = null)
     {
         nint hwnd = WindowNative.GetWindowHandle(window);
         bool leftDown = false;
@@ -138,6 +139,7 @@ internal static partial class WinCastInputForwarder
                 else
                     _ = hub.SendInputEventAsync(peerId, new InputEventPayload("mouse_btn", Code: 1, Down: false));
                 e.Handled = true;
+                onPointerFocusRestore?.Invoke();
             }
             catch { }
         };

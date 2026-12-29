@@ -159,4 +159,91 @@ public sealed class Phase2SynergyTests
         Assert.Equal(256, flushed.SizeBytes);
         Assert.False(table.TryConsumeFlush(writer, out _));
     }
+
+    [Fact]
+    public void WinFspHandleTable_CleanupWithoutSetDeleteDoesNotDeleteAndRenameRefreshesWinPath()
+    {
+        var table = new WinFspHandleTable();
+        IntPtr h = table.Open("\\Download\\note.txt", "/Download/note.txt", isDirectory: false, sizeBytes: 42, modifiedMs: 1000);
+
+        // Strict NT semantics: Cleanup(FspCleanupDelete) must not delete unless SetDelete marked it first.
+        Assert.True(table.TryCleanup(h, cleanupDeleteFlag: true, out WinFspCleanupAction cNoMark));
+        Assert.False(cNoMark.ShouldDelete);
+
+        // Rename across hidden-dot boundary updates FCB WinPath for subsequent FileInfo queries.
+        Assert.True(table.TryRename(h, "\\Download\\.note.txt", "/Download/.note.txt", out _, out _));
+        Assert.True(table.TryGetSnapshot(h, out WinFspPathSnapshot hiddenSnap));
+        Assert.Equal("\\Download\\.note.txt", hiddenSnap.WinPath);
+        Assert.StartsWith(".", System.IO.Path.GetFileName(hiddenSnap.WinPath));
+
+        Assert.True(table.TryRename(h, "\\Download\\visible.txt", "/Download/visible.txt", out _, out _));
+        Assert.True(table.TryGetSnapshot(h, out WinFspPathSnapshot visibleSnap));
+        Assert.Equal("\\Download\\visible.txt", visibleSnap.WinPath);
+        Assert.False(System.IO.Path.GetFileName(visibleSnap.WinPath).StartsWith('.'));
+
+        // Explicit SetDelete followed by Cleanup(FspCleanupDelete) performs the delete.
+        Assert.True(table.TrySetDelete(h, deleteFile: true));
+        Assert.True(table.TryCleanup(h, cleanupDeleteFlag: true, out WinFspCleanupAction cMarked));
+        Assert.True(cMarked.ShouldDelete);
+        Assert.Equal("/Download/visible.txt", cMarked.PosixPath);
+    }
+
+    [Fact]
+    public void CvdtProtocol_WriteTruncateAndFlushFramesRoundtripStreamId()
+    {
+        byte[] writeReq = CvdtProtocol.BuildWriteReq(11, CvdtWriteFlags.CreateTruncate, 4096, "/Download/big.bin", [1, 2, 3, 4]);
+        byte[] truncReq = CvdtProtocol.BuildTruncateReq(13, 1024, "/Download/big.bin");
+        byte[] flushReq = CvdtProtocol.BuildFlushCloseReq(15, "/Download/big.bin");
+
+        Assert.Equal((byte)CvdtOp.WriteReq, writeReq[0]);
+        Assert.Equal(11u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(writeReq.AsSpan(1, 4)));
+        Assert.Equal((byte)CvdtOp.TruncateReq, truncReq[0]);
+        Assert.Equal(13u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(truncReq.AsSpan(1, 4)));
+        Assert.Equal((byte)CvdtOp.FlushCloseReq, flushReq[0]);
+        Assert.Equal(15u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(flushReq.AsSpan(1, 4)));
+    }
+
+    [Fact]
+    public async Task WinFspWriteBuffer_CoalescesSequentialWritesAndFlushesAtThreshold()
+    {
+        var flushes = new List<(long Offset, int Length)>();
+        using var buf = new WinFspWriteBuffer((peer, path, off, data) =>
+        {
+            flushes.Add((off, data.Length));
+            return Task.FromResult(CovalFsError.Ok);
+        }, maxBufferBytes: 1024);
+
+        Assert.Equal(CovalFsError.Ok, await buf.WriteAsync("p1", "/a.bin", 0, new byte[400]));
+        Assert.Equal(CovalFsError.Ok, await buf.WriteAsync("p1", "/a.bin", 400, new byte[400]));
+        Assert.Empty(flushes);
+
+        // Overflowing 1024 bytes flushes the prior 800-byte run and buffers the new 400-byte run.
+        Assert.Equal(CovalFsError.Ok, await buf.WriteAsync("p1", "/a.bin", 800, new byte[400]));
+        Assert.Single(flushes);
+        Assert.Equal((0L, 800), flushes[0]);
+
+        Assert.Equal(CovalFsError.Ok, await buf.FlushAsync("p1", "/a.bin"));
+        Assert.Equal(2, flushes.Count);
+        Assert.Equal((800L, 400), flushes[1]);
+    }
+
+    [Fact]
+    public async Task WinFspWriteBuffer_FlushesPriorRunOnNonContiguousWrite()
+    {
+        var flushes = new List<(long Offset, int Length)>();
+        using var buf = new WinFspWriteBuffer((peer, path, off, data) =>
+        {
+            flushes.Add((off, data.Length));
+            return Task.FromResult(CovalFsError.Ok);
+        }, maxBufferBytes: 4096);
+
+        Assert.Equal(CovalFsError.Ok, await buf.WriteAsync("p1", "/b.bin", 0, new byte[128]));
+        Assert.Equal(CovalFsError.Ok, await buf.WriteAsync("p1", "/b.bin", 512, new byte[64]));
+        Assert.Single(flushes);
+        Assert.Equal((0L, 128), flushes[0]);
+
+        buf.Discard("p1", "/b.bin");
+        Assert.Equal(CovalFsError.Ok, await buf.FlushAsync("p1", "/b.bin"));
+        Assert.Single(flushes);
+    }
 }

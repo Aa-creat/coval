@@ -132,6 +132,7 @@ internal object AndroidLocalVfsHandler {
 
     fun buildMutatePayload(reqPayload: JSONObject?): JSONObject {
         val op = reqPayload?.optString("op", "").orEmpty()
+        if (op == "batch_delete") return buildBatchDeletePayload(reqPayload)
         val safePath = AndroidSynergyHub.normalizeSafePosixPath(reqPayload?.optString("path", "/"))
         val target = resolveAndroidRootFile(safePath)
         var ok = false
@@ -176,7 +177,68 @@ internal object AndroidLocalVfsHandler {
         }
         return JSONObject().apply {
             put("ok", ok)
+            if (ok) {
+                val trimmed = safePath.trimEnd('/').ifEmpty { "/" }
+                val parentPosix = if (trimmed == "/") "/" else trimmed.substringBeforeLast('/', "").ifEmpty { "/" }
+                put("changedParent", parentPosix)
+            }
             if (errMsg != null) put("error", errMsg) else put("error", JSONObject.NULL)
+        }
+    }
+
+    private fun isProtectedSystemPath(safePath: String): Boolean {
+        val norm = safePath.trimEnd('/').ifEmpty { "/" }
+        return norm == "/" ||
+            norm.equals("/Android", ignoreCase = true) ||
+            norm.equals("/Android/data", ignoreCase = true) ||
+            norm.equals("/Android/obb", ignoreCase = true)
+    }
+
+    private fun deleteSafeWithinRoot(rootCanonicalPrefix: String, target: File): Boolean {
+        val path = target.toPath()
+        if (java.nio.file.Files.isSymbolicLink(path)) {
+            return java.nio.file.Files.deleteIfExists(path)
+        }
+        val canon = target.canonicalPath
+        if (!canon.startsWith(rootCanonicalPrefix)) return false
+        if (target.isDirectory) {
+            val children = target.listFiles() ?: emptyArray()
+            for (child in children) {
+                if (!deleteSafeWithinRoot(rootCanonicalPrefix, child)) return false
+            }
+        }
+        return target.delete()
+    }
+
+    private fun buildBatchDeletePayload(reqPayload: JSONObject?): JSONObject {
+        val paths = reqPayload?.optJSONArray("paths")
+            ?: return JSONObject().apply {
+                put("ok", false); put("deletedCount", 0); put("failedPaths", JSONArray()); put("error", "缺少 paths 参数")
+            }
+        if (paths.length() > 256) {
+            return JSONObject().apply {
+                put("ok", false); put("deletedCount", 0); put("failedPaths", JSONArray())
+                put("error", "单次批量删除路径数超过上限 (256)")
+            }
+        }
+        val rootPrefix = runCatching { Environment.getExternalStorageDirectory().canonicalPath + File.separator }.getOrDefault("")
+        val failed = JSONArray()
+        var deletedCount = 0
+        for (i in 0 until paths.length()) {
+            val safePath = AndroidSynergyHub.normalizeSafePosixPath(paths.optString(i, "/"))
+            val target = resolveAndroidRootFile(safePath)
+            val ok = if (target == null || rootPrefix.isEmpty() || isProtectedSystemPath(safePath)) {
+                false
+            } else {
+                runCatching { deleteSafeWithinRoot(rootPrefix, target) }.getOrDefault(false)
+            }
+            if (ok) deletedCount++ else failed.put(safePath)
+        }
+        return JSONObject().apply {
+            put("ok", failed.length() == 0)
+            put("deletedCount", deletedCount)
+            put("failedPaths", failed)
+            put("error", if (failed.length() == 0) JSONObject.NULL else "部分文件删除失败")
         }
     }
 }

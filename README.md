@@ -2,7 +2,7 @@
 
 Coval 是一套面向个人多设备的原生跨平台协同套件，融合 **Tier 1（无特权常驻互联底座）** 与 **Tier 2（按需 UID 2000 特权深度控制）**，原生支持 **N-to-N 多设备协同拓扑**（Windows 11 ↔ Android、Android ↔ Android、Windows ↔ Windows 及 3+ 设备同时在线）。
 
-> **当前阶段**：`Phase 3 — 双端同栈 SCTP 音视频与跨网（收尾中）`（架构冻结基线：[docs/architecture.md](docs/architecture.md)，阶段门禁与连续性追踪：[PROJECT_STATUS.md](PROJECT_STATUS.md)）。
+> **当前阶段**：`Phase 3 — 双端同栈 SCTP 音视频与跨网（收尾中）`（含投屏窗口原生系统输入法双向中文输入与 P2P WebRTC/WSS 跨网闭环；架构冻结基线：[docs/architecture.md](docs/architecture.md)，阶段门禁与连续性追踪：[PROJECT_STATUS.md](PROJECT_STATUS.md)）。
 
 ---
 
@@ -31,3 +31,9 @@ Coval 是一套面向个人多设备的原生跨平台协同套件，融合 **Ti
 - `infra/coval-edge/`：零写盘 `WakeGateDO` / `SignalBoxDO` 边缘网关脚手架
 - `apps/windows/`：`.NET 10 LTS` 核心库、测试工程、WinUI 3 宿主与两个纯 C++ `/MT` COM DLL 工程
 - `apps/android/`：Kotlin 多模块工程与 CMake NDK 零 Fork 媒体核骨架
+
+---
+
+## 近期重要变更
+
+- **PR 8（`feat/vcam-standalone-and-backcam`）**：虚拟摄像头与屏幕共享彻底解耦（独立 `VirtualPeripheralCard` / `VirtualCamUiHelper` 与独立生命周期），移除未使用的虚拟麦克风采集与界面（保留投屏系统伴音），新增请求端→提供端显式授权确认对话框（`vcam_start` / `vcam_resp`），将前/后置镜头切换移至请求端（Windows，`vcam_switch_facing`），并修复 Android 后置主摄筛选（`BACKWARD_COMPATIBLE` + `LENS_FACING_BACK`）、动态 `YUV_420_888` 分辨率协商与 `onConfigureFailed` 错误回调。

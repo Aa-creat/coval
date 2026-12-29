@@ -346,7 +346,7 @@ object UsbHandshakeRunner {
                     AndroidSynergyHub.unregisterSender(peerId, synergySender)
                     val removedActive = activeClients.remove(peerId, live)
                     if (removedActive && !AndroidPeerServer.hasActiveInbound(peerId)) {
-                        CvdtDataClientPool.unregisterEndpoint(peerId)
+                        CvdtDataClientPool.unregisterEndpoint(peerId, cvdtCreds)
                     }
                     if (removedActive && !AndroidPeerServer.hasActiveInbound(peerId) && !dev.coval.app.network.WanAutoDialCoordinator.isWanConnected(peerId)) {
                         LivePeerRegistry.markDisconnected(peerId)

@@ -82,4 +82,42 @@ public sealed class Phase3AudioAndInputTests
         Assert.Equal(1, hub.TickDeadmanGuards(2900));
         Assert.Equal(2, fireCount);
     }
+
+    [Fact]
+    public void ImeKeyMap_PassThroughAndLogicalKeyMappings_AreAccurate()
+    {
+        Assert.True(ImeKeyMap.IsImePassThroughVk(ImeKeyMap.VkShift));
+        Assert.True(ImeKeyMap.IsImePassThroughVk(ImeKeyMap.VkLShift));
+        Assert.True(ImeKeyMap.IsImePassThroughVk(ImeKeyMap.VkRShift));
+        Assert.True(ImeKeyMap.IsImePassThroughVk(ImeKeyMap.VkLWin));
+        Assert.True(ImeKeyMap.IsImePassThroughVk(ImeKeyMap.VkProcessKey));
+        Assert.False(ImeKeyMap.IsImePassThroughVk('A'));
+        Assert.False(ImeKeyMap.IsImePassThroughVk(0x0D));
+
+        Assert.True(ImeKeyMap.TryMapLogicalKeyToVk("backspace", out int bs, out bool bsCtrl));
+        Assert.Equal(0x08, bs);
+        Assert.False(bsCtrl);
+
+        Assert.True(ImeKeyMap.TryMapLogicalKeyToVk("enter", out int enter, out bool enterCtrl));
+        Assert.Equal(0x0D, enter);
+        Assert.False(enterCtrl);
+
+        Assert.True(ImeKeyMap.TryMapLogicalKeyToVk("paste", out int paste, out bool pasteCtrl));
+        Assert.Equal('V', paste);
+        Assert.True(pasteCtrl);
+
+        Assert.False(ImeKeyMap.TryMapLogicalKeyToVk("unknown_key", out _, out _));
+    }
+
+    [Fact]
+    public void ImeCommitPayload_SourceGeneratedJson_PreservesUtf8ChineseText()
+    {
+        var orig = new ImeCommitPayload("cast", 42, "你好世界🚀");
+        string json = JsonSerializer.Serialize(orig, Phase3JsonContext.Default.ImeCommitPayload);
+        ImeCommitPayload? roundTrip = JsonSerializer.Deserialize(json, Phase3JsonContext.Default.ImeCommitPayload);
+        Assert.NotNull(roundTrip);
+        Assert.Equal("cast", roundTrip.CastSessionId);
+        Assert.Equal(42, roundTrip.InputSeq);
+        Assert.Equal("你好世界🚀", roundTrip.Text);
+    }
 }

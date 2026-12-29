@@ -20,7 +20,7 @@ internal sealed class VirtualCamPreviewWindow
     private Image? _image;
     private TextBlock? _statusText;
     private Button? _lensBtn;
-    private bool _useFront = true;
+    private bool _useFront;
     private WriteableBitmap? _bitmap;
     private byte[]? _bgraBuf;
     private int _bmpW;
@@ -28,12 +28,27 @@ internal sealed class VirtualCamPreviewWindow
     private int _renderBusy;
     private volatile bool _closed;
 
-    public VirtualCamPreviewWindow(DispatcherQueue dispatcher, string peerName, Action onUserClosed, Action<bool>? onToggleLens = null)
+    public VirtualCamPreviewWindow(
+        DispatcherQueue dispatcher,
+        string peerName,
+        Action onUserClosed,
+        Action<bool>? onToggleLens = null,
+        bool initialUseFront = false)
     {
         _dispatcher = dispatcher;
         _onUserClosed = onUserClosed;
         _onToggleLens = onToggleLens;
+        _useFront = initialUseFront;
         _dispatcher.TryEnqueue(() => OpenOnUi(peerName));
+    }
+
+    public void SetFacing(bool useFront)
+    {
+        _useFront = useFront;
+        _dispatcher.TryEnqueue(() =>
+        {
+            if (_lensBtn is not null) _lensBtn.Content = _useFront ? "切换后置镜头" : "切换前置镜头";
+        });
     }
 
     private void OpenOnUi(string peerName)
@@ -59,7 +74,7 @@ internal sealed class VirtualCamPreviewWindow
         {
             _lensBtn = new Button
             {
-                Content = "切换后置镜头",
+                Content = _useFront ? "切换后置镜头" : "切换前置镜头",
                 HorizontalAlignment = HorizontalAlignment.Right,
                 VerticalAlignment = VerticalAlignment.Top,
                 Margin = new Thickness(12),
