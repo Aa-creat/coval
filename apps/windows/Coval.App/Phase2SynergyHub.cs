@@ -32,6 +32,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
     private readonly List<DeviceClipboardState> _clipItems = [];
     private readonly List<RemoteNotificationItem> _notifications = [];
     private readonly object _clipLock = new();
+    private long _feedVersion;
     private readonly CvdtSessionRegistry _cvdtRegistry = new();
     private readonly CvdtDataServer _cvdtServer;
     private readonly CvdtDataClientPool _cvdtPool;
@@ -187,20 +188,22 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
         if (ev is null || string.IsNullOrWhiteSpace(ev.Key)) return;
         lock (_clipLock)
         {
-            _notifications.RemoveAll(n => n.PeerId == peerId && n.Key == ev.Key);
+            int removed = _notifications.RemoveAll(n => n.PeerId == peerId && n.Key == ev.Key);
             if (ev.Action != "removed")
             {
                 _notifications.Insert(0, new RemoteNotificationItem(peerId, peerName, ev.Key, ev.AppName, ev.Title, ev.Text, ev.PostTimeMs, ev.CanReply, ev.PriorityRank, ev.IsPinned, ev.IsSilent));
                 _notifications.Sort((a, b) => { int c = b.IsPinned.CompareTo(a.IsPinned); if (c != 0) return c; c = b.PriorityRank.CompareTo(a.PriorityRank); return c != 0 ? c : b.PostTimeMs.CompareTo(a.PostTimeMs); });
                 if (_notifications.Count > 30) _notifications.RemoveRange(30, _notifications.Count - 30);
+                _feedVersion++;
             }
+            else if (removed > 0) _feedVersion++;
         }
         _dispatcher?.TryEnqueue(() => StateChanged?.Invoke());
     }
 
     public async Task SendNotificationActionAsync(string peerId, string key, string action, string? replyText = null)
     {
-        if (action == "dismiss") { lock (_clipLock) { _notifications.RemoveAll(n => n.PeerId == peerId && n.Key == key); } _dispatcher?.TryEnqueue(() => StateChanged?.Invoke()); }
+        if (action == "dismiss") { lock (_clipLock) { if (_notifications.RemoveAll(n => n.PeerId == peerId && n.Key == key) > 0) _feedVersion++; } _dispatcher?.TryEnqueue(() => StateChanged?.Invoke()); }
         JsonElement elem = JsonSerializer.SerializeToElement(new NotificationActionPayload(key, action, replyText), Phase2JsonContext.Default.NotificationActionPayload);
         long now = MonotonicClock.NowMs();
         try { await TrySendPeerControlAsync(peerId, new ControlEnvelope(5, $"na-{now}-{Random.Shared.Next(1000, 9999)}", null, now, "notification_action", elem), CancellationToken.None).ConfigureAwait(false); } catch (Exception ex) { Debug.WriteLine($"[SynergyHub] SendNotificationAction failed: {ex.Message}"); }
@@ -408,7 +411,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
     private async Task<bool> RequestRemoteVfsMutateAsync(string peerId, VfsMutateRequestPayload req) =>
         (await SendVfsRpcAsync(peerId, "vfmq", "vfs_mutate", JsonSerializer.SerializeToElement(req, Phase2JsonContext.Default.VfsMutateRequestPayload), _pendingVfsMutate).ConfigureAwait(false))?.Ok == true;
 
-    public string GetSynergyFeedSignature() { lock (_clipLock) { PruneExpiredClipboardsLocked(); var c = _clipItems.Count > 0 ? _clipItems[0] : null; var n = _notifications.Count > 0 ? _notifications[0] : null; long cSum = 0; foreach (var x in _clipItems) cSum ^= x.CreatedAtMs; long nSum = 0; foreach (var x in _notifications) nSum ^= x.PostTimeMs; return $"{_clipItems.Count}:{c?.DeviceKey}:{c?.CreatedAtMs}:{cSum}|{_notifications.Count}:{n?.PeerId}:{n?.Key}:{n?.PostTimeMs}:{nSum}"; } }
+    public string GetSynergyFeedSignature() { lock (_clipLock) { PruneExpiredClipboardsLocked(); return _feedVersion.ToString(); } }
 
     public ScrollViewer BuildFeaturesView(IReadOnlyList<TrustedPeerRecord> trustedPeers, Func<string, bool> isOnline)
     {
@@ -425,15 +428,17 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
         if (preview.Length > 140) preview = preview[..140] + "...";
         _clipItems.RemoveAll(x => x.DeviceKey == contentHash);
         _clipItems.Insert(0, new DeviceClipboardState(contentHash, deviceName, preview, text, DateTime.Now.ToString("HH:mm:ss"), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), imageBytes, MonotonicClock.NowMs()));
+        _feedVersion++;
     }
 
     private void PruneExpiredClipboardsLocked()
     {
         long nowMono = MonotonicClock.NowMs();
-        _clipItems.RemoveAll(x => x.CreatedAtMonoMs > 0 ? (nowMono - x.CreatedAtMonoMs) > 86_400_000L : x.CreatedAtMs < DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 86_400_000L);
-        if (_clipItems.Count > 50) _clipItems.RemoveRange(50, _clipItems.Count - 50);
+        bool changed = _clipItems.RemoveAll(x => x.CreatedAtMonoMs > 0 ? (nowMono - x.CreatedAtMonoMs) > 86_400_000L : x.CreatedAtMs < DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 86_400_000L) > 0;
+        if (_clipItems.Count > 50) { _clipItems.RemoveRange(50, _clipItems.Count - 50); changed = true; }
         long imgBytes = 0;
-        for (int i = 0; i < _clipItems.Count; i++) { if (_clipItems[i].ImageBytes is { Length: > 0 } b) { if (imgBytes + b.Length > 48L * 1024 * 1024) _clipItems[i] = _clipItems[i] with { ImageBytes = null }; else imgBytes += b.Length; } }
+        for (int i = 0; i < _clipItems.Count; i++) { if (_clipItems[i].ImageBytes is { Length: > 0 } b) { if (imgBytes + b.Length > 48L * 1024 * 1024) { _clipItems[i] = _clipItems[i] with { ImageBytes = null }; changed = true; } else imgBytes += b.Length; } }
+        if (changed) _feedVersion++;
     }
 
     public ValueTask SendMediaSignalAsync(string peerId, RtcSignalPayload signal) =>

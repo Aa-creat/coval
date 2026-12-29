@@ -159,7 +159,32 @@ internal static class AppLocalState
         return new IPAddress(bcast);
     }
 
-    public static Brush? TryThemeBrush(string key) => Application.Current.Resources.TryGetValue(key, out object? v) && v is Brush b ? b : null;
+    public static ElementTheme CurrentEffectiveTheme { get; set; } = ElementTheme.Default;
+
+    private static bool TryFindBrushInDict(ResourceDictionary dict, string themeKey, string key, out Brush? brush)
+    {
+        if (dict.ThemeDictionaries.TryGetValue(themeKey, out object? tdObj) && tdObj is ResourceDictionary td && td.TryGetValue(key, out object? tv) && tv is Brush tb)
+        {
+            brush = tb;
+            return true;
+        }
+        foreach (ResourceDictionary merged in dict.MergedDictionaries)
+        {
+            if (TryFindBrushInDict(merged, themeKey, key, out brush)) return true;
+        }
+        brush = null;
+        return false;
+    }
+
+    public static Brush? TryThemeBrush(string key)
+    {
+        string themeKey = CurrentEffectiveTheme == ElementTheme.Dark ||
+            (CurrentEffectiveTheme == ElementTheme.Default && Application.Current.RequestedTheme == ApplicationTheme.Dark)
+            ? "Dark"
+            : "Light";
+        if (TryFindBrushInDict(Application.Current.Resources, themeKey, key, out Brush? themed)) return themed;
+        return Application.Current.Resources.TryGetValue(key, out object? v) && v is Brush b ? b : null;
+    }
     public static Brush? SecondaryTextBrush() => TryThemeBrush("TextFillColorSecondaryBrush");
     public static Brush? TertiaryTextBrush() => TryThemeBrush("TextFillColorTertiaryBrush") ?? SecondaryTextBrush();
     public static Brush? AccentTextBrush() => TryThemeBrush("AccentTextFillColorPrimaryBrush");

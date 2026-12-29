@@ -114,6 +114,7 @@ public sealed class MainHubWindow : Window
         _navView.SelectionChanged += OnNavSelectionChanged;
         _navView.PaneOpened += (_, _) => { UpdateResponsiveLayout(); PersistCurrentSettings(); };
         _navView.PaneClosed += (_, _) => { UpdateResponsiveLayout(); PersistCurrentSettings(); };
+        _navView.ActualThemeChanged += (_, _) => { AppLocalState.CurrentEffectiveTheme = _navView.ActualTheme; _navView.PaneHeader = AppLocalState.CreateSidebarBrandHeader(); if (_isInitialized && _isWindowVisible) RenderCurrentPage(); };
         Content = _navView;
         ApplyTheme(_themeMode);
 
@@ -182,6 +183,8 @@ public sealed class MainHubWindow : Window
     private void ApplyTheme(ElementTheme theme)
     {
         if (_navView is not null) _navView.RequestedTheme = theme;
+        AppLocalState.CurrentEffectiveTheme = theme == ElementTheme.Default ? (_navView?.ActualTheme ?? ElementTheme.Default) : theme;
+        if (_navView is not null) _navView.PaneHeader = AppLocalState.CreateSidebarBrandHeader();
         ApplyBackdrop(_backdropMode);
         AppWindow.TitleBar.ButtonForegroundColor = theme switch
         {
@@ -377,8 +380,8 @@ public sealed class MainHubWindow : Window
                 {
                     CornerRadius = new CornerRadius(10),
                     BorderThickness = new Thickness(1),
-                    BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
-                    Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
+                    BorderBrush = AppLocalState.CardBorderBrush(),
+                    Background = AppLocalState.CardBackgroundBrush(),
                     Padding = new Thickness(12, 10, 12, 10),
                     Child = row
                 });
@@ -393,8 +396,8 @@ public sealed class MainHubWindow : Window
         {
             CornerRadius = new CornerRadius(12),
             BorderThickness = new Thickness(1),
-            BorderBrush = (Brush)Application.Current.Resources["ControlStrokeColorDefaultBrush"],
-            Background = (Brush)Application.Current.Resources["LayerFillColorDefaultBrush"],
+            BorderBrush = AppLocalState.TryThemeBrush("ControlStrokeColorDefaultBrush"),
+            Background = AppLocalState.TryThemeBrush("LayerFillColorDefaultBrush"),
             Padding = new Thickness(10),
             Child = nearbyBox
         };
