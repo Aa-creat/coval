@@ -73,6 +73,7 @@ internal object AndroidScreenshotObserver {
                 arrayOf((nowSec - 15L).toString()),
                 "${MediaStore.Images.Media._ID} ASC"
             )?.use { cursor ->
+                var sawPendingGap = false
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID))
                     if (id <= lastProcessedId) continue
@@ -86,12 +87,25 @@ internal object AndroidScreenshotObserver {
                         cursor.getInt(cursor.getColumnIndexOrThrow(MediaStore.Images.Media.IS_PENDING)) != 0
                     } else false
 
-                    if (isPending || size <= 0L || size > 20L * 1024L * 1024L) continue
+                    if (isPending) {
+                        sawPendingGap = true
+                        continue
+                    }
+                    if (size <= 0L || size > 20L * 1024L * 1024L) {
+                        if (!sawPendingGap) lastProcessedId = maxOf(lastProcessedId, id)
+                        continue
+                    }
                     val combined = "$relPath/$name".lowercase()
                     val isScreenshot = combined.contains("screenshot") || combined.contains("截屏") || combined.contains("截图")
-                    if (!isScreenshot) continue
-                    if (!seenIds.add(id)) continue
-                    lastProcessedId = maxOf(lastProcessedId, id)
+                    if (!isScreenshot) {
+                        if (!sawPendingGap) lastProcessedId = maxOf(lastProcessedId, id)
+                        continue
+                    }
+                    if (!seenIds.add(id)) {
+                        if (!sawPendingGap) lastProcessedId = maxOf(lastProcessedId, id)
+                        continue
+                    }
+                    if (!sawPendingGap) lastProcessedId = maxOf(lastProcessedId, id)
                     if (seenIds.size > 64) seenIds.remove(seenIds.first())
 
                     val uri = Uri.withAppendedPath(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id.toString())

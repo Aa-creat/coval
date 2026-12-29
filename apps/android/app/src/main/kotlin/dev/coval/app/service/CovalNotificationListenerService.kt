@@ -9,7 +9,6 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import org.json.JSONObject
 import java.lang.ref.WeakReference
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Mirrors Android notifications to paired desktop/tablet peers and executes
@@ -21,8 +20,12 @@ class CovalNotificationListenerService : NotificationListenerService() {
 
         @Volatile
         private var activeInstance: WeakReference<CovalNotificationListenerService>? = null
-        private val replyTargets = ConcurrentHashMap<String, ReplyTarget>()
         private const val MAX_REPLY_TARGETS = 128
+        private val replyTargetsLock = Any()
+        private val replyTargets = object : LinkedHashMap<String, ReplyTarget>(MAX_REPLY_TARGETS + 1, 0.75f, false) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ReplyTarget>?): Boolean =
+                size > MAX_REPLY_TARGETS
+        }
 
         fun syncActiveNotificationsSnapshot() {
             val svc = activeInstance?.get() ?: return
@@ -33,11 +36,11 @@ class CovalNotificationListenerService : NotificationListenerService() {
             val svc = activeInstance?.get() ?: return
             when (action) {
                 "dismiss" -> {
-                    replyTargets.remove(key)
+                    synchronized(replyTargetsLock) { replyTargets.remove(key) }
                     runCatching { svc.cancelNotification(key) }
                 }
                 "reply" -> {
-                    val target = replyTargets[key] ?: return
+                    val target = synchronized(replyTargetsLock) { replyTargets[key] } ?: return
                     val text = replyText?.trim().orEmpty()
                     if (text.isEmpty()) return
                     runCatching {
@@ -60,7 +63,7 @@ class CovalNotificationListenerService : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         activeInstance = null
-        replyTargets.clear()
+        synchronized(replyTargetsLock) { replyTargets.clear() }
         super.onListenerDisconnected()
     }
 
@@ -76,10 +79,15 @@ class CovalNotificationListenerService : NotificationListenerService() {
         if (title.isEmpty() && text.isEmpty()) return
 
         val replyAction = findReplyTarget(n)
-        if (replyAction != null) {
-            if (replyTargets.size >= MAX_REPLY_TARGETS) replyTargets.keys.firstOrNull()?.let { replyTargets.remove(it) }
-            replyTargets[item.key] = replyAction
-        } else replyTargets.remove(item.key)
+        synchronized(replyTargetsLock) {
+            if (replyAction != null) {
+                // Re-insert so updated notification key refreshes FIFO insertion order
+                replyTargets.remove(item.key)
+                replyTargets[item.key] = replyAction
+            } else {
+                replyTargets.remove(item.key)
+            }
+        }
 
         val appName = runCatching {
             val ai = packageManager.getApplicationInfo(item.packageName, 0)
@@ -117,7 +125,7 @@ class CovalNotificationListenerService : NotificationListenerService() {
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         val item = sbn ?: return
         if (item.packageName == packageName) return
-        replyTargets.remove(item.key)
+        synchronized(replyTargetsLock) { replyTargets.remove(item.key) }
         val payload = JSONObject().apply {
             put("key", item.key)
             put("action", "removed")
