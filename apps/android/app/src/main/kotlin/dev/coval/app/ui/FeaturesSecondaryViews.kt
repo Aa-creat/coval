@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.coval.app.security.TrustedPeer
+import dev.coval.app.service.AndroidClipboardImageHelper
 import dev.coval.app.service.DeviceClipboardState
 import dev.coval.app.service.RemoteVfsEntry
 import java.text.SimpleDateFormat
@@ -385,8 +386,28 @@ internal fun FilesOverlayDialog(
 }
 
 private fun copyClipboardItem(context: Context, item: DeviceClipboardState, onFeedback: (String) -> Unit) {
-    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    copyClipboardStateToSystem(context, item, onFeedback)
+}
+
+internal fun copyClipboardStateToSystem(context: Context, item: DeviceClipboardState, onFeedback: (String) -> Unit) {
+    val imgBytes = item.imageBytes
+    if (imgBytes != null && imgBytes.isNotEmpty()) {
+        val safeHash = item.deviceKey.filter { it.isLetterOrDigit() }.ifBlank { "clip_${System.currentTimeMillis()}" }
+        val ok = AndroidClipboardImageHelper.writeRemoteImageToSystemClipboard(
+            context = context,
+            bytes = imgBytes,
+            mimeType = "image/png",
+            hash = safeHash,
+            clipSeq = 0L
+        )
+        onFeedback(if (ok) "已复制图片到剪贴板" else "复制图片失败")
+        return
+    }
     if (item.fullText.isNotBlank()) {
-        cm.setPrimaryClip(ClipData.newPlainText("Coval", item.fullText))
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val ok = cm != null && runCatching {
+            cm.setPrimaryClip(ClipData.newPlainText("Coval", item.fullText))
+        }.isSuccess
+        onFeedback(if (ok) "已复制文本到剪贴板" else "复制文本失败")
     }
 }

@@ -12,9 +12,12 @@ import kotlin.math.pow
 /**
  * Material 3 Expressive (MD3E) tonal palette generator from any accessible seed color.
  * Computes Hue-preserving Primary/Secondary/Tertiary/Neutral tonal ramps and enforces
- * WCAG 2.1 contrast safety (>= 4.5:1 for on-colors) while rejecting contrast-impaired seeds.
+ * WCAG 2.1 AA contrast safety (>= 4.5:1 for all foreground/background pairs) while
+ * rejecting contrast-impaired seeds.
  */
 internal object CovalMd3ePalette {
+
+    private const val WCAG_AA_NORMAL_TEXT = 4.5
 
     data class Hsl(val h: Float, val s: Float, val l: Float)
 
@@ -57,7 +60,7 @@ internal object CovalMd3ePalette {
     }
 
     fun relativeLuminance(c: Color): Double {
-        fun lin(v: Float): Double = if (v <= 0.03928f) v / 12.92 else ((v + 0.055) / 1.055).pow(2.4)
+        fun lin(v: Float): Double = if (v <= 0.04045f) v / 12.92 else ((v + 0.055) / 1.055).pow(2.4)
         return 0.2126 * lin(c.red) + 0.7152 * lin(c.green) + 0.0722 * lin(c.blue)
     }
 
@@ -90,10 +93,47 @@ internal object CovalMd3ePalette {
         }
     }
 
+    fun bestOnColor(bg: Color): Color = bestOnColor(bg, Color(0xFF10141A), Color.White)
+
     private fun bestOnColor(bg: Color, darkCandidate: Color, lightCandidate: Color): Color {
         val cd = contrastRatio(darkCandidate, bg)
         val cl = contrastRatio(lightCandidate, bg)
-        return if (cd >= cl) darkCandidate else lightCandidate
+        val chosen = if (cd >= cl) darkCandidate else lightCandidate
+        return ensureMinContrast(chosen, bg, WCAG_AA_NORMAL_TEXT)
+    }
+
+    private fun searchLightness(h: Float, s: Float, startL: Float, darken: Boolean, bg: Color, minRatio: Double): Color? {
+        val extremeL = if (darken) 0f else 1f
+        val extreme = fromHsl(h, s, extremeL)
+        if (contrastRatio(extreme, bg) < minRatio) return null
+        var lo = if (darken) 0f else startL
+        var hi = if (darken) startL else 1f
+        var best = extreme
+        repeat(24) {
+            val mid = (lo + hi) / 2f
+            val candidate = fromHsl(h, s, mid)
+            if (contrastRatio(candidate, bg) >= minRatio) {
+                best = candidate
+                if (darken) lo = mid else hi = mid
+            } else {
+                if (darken) hi = mid else lo = mid
+            }
+        }
+        return best
+    }
+
+    private fun ensureMinContrast(fg: Color, bg: Color, minRatio: Double = WCAG_AA_NORMAL_TEXT): Color {
+        if (contrastRatio(fg, bg) >= minRatio) return fg
+        val hsl = toHsl(fg)
+        val preferDarken = relativeLuminance(bg) > 0.179
+        searchLightness(hsl.h, hsl.s, hsl.l, preferDarken, bg, minRatio)?.let { return it }
+        searchLightness(hsl.h, hsl.s, hsl.l, !preferDarken, bg, minRatio)?.let { return it }
+        return if (contrastRatio(Color.Black, bg) >= contrastRatio(Color.White, bg)) Color.Black else Color.White
+    }
+
+    private fun ensureMinContrastBoth(fg: Color, bgA: Color, bgB: Color, minRatio: Double = WCAG_AA_NORMAL_TEXT): Color {
+        val adjustedA = ensureMinContrast(fg, bgA, minRatio)
+        return if (contrastRatio(adjustedA, bgB) >= minRatio) adjustedA else ensureMinContrast(adjustedA, bgB, minRatio)
     }
 
     fun generateColorScheme(seed: Color, darkTheme: Boolean): ColorScheme {
@@ -107,6 +147,21 @@ internal object CovalMd3ePalette {
         val nSat = (pSat * 0.12f).coerceIn(0.05f, 0.12f)
         val nvSat = (pSat * 0.22f).coerceIn(0.10f, 0.20f)
 
+        val primaryFixed = fromHsl(h, pSat * 0.85f, 0.89f)
+        val primaryFixedDim = fromHsl(h, pSat * 0.85f, 0.80f)
+        val onPrimaryFixed = ensureMinContrastBoth(fromHsl(h, pSat, 0.14f), primaryFixed, primaryFixedDim)
+        val onPrimaryFixedVariant = ensureMinContrastBoth(fromHsl(h, pSat * 0.85f, 0.28f), primaryFixed, primaryFixedDim)
+
+        val secondaryFixed = fromHsl(sHue, sSat * 0.9f, 0.90f)
+        val secondaryFixedDim = fromHsl(sHue, sSat * 0.9f, 0.80f)
+        val onSecondaryFixed = ensureMinContrastBoth(fromHsl(sHue, sSat, 0.14f), secondaryFixed, secondaryFixedDim)
+        val onSecondaryFixedVariant = ensureMinContrastBoth(fromHsl(sHue, sSat * 0.9f, 0.28f), secondaryFixed, secondaryFixedDim)
+
+        val tertiaryFixed = fromHsl(tHue, tSat * 0.85f, 0.90f)
+        val tertiaryFixedDim = fromHsl(tHue, tSat * 0.85f, 0.80f)
+        val onTertiaryFixed = ensureMinContrastBoth(fromHsl(tHue, tSat, 0.14f), tertiaryFixed, tertiaryFixedDim)
+        val onTertiaryFixedVariant = ensureMinContrastBoth(fromHsl(tHue, tSat * 0.85f, 0.28f), tertiaryFixed, tertiaryFixedDim)
+
         return if (darkTheme) {
             val primary = fromHsl(h, pSat, 0.78f)
             val primaryContainer = fromHsl(h, pSat * 0.82f, 0.27f)
@@ -115,6 +170,10 @@ internal object CovalMd3ePalette {
             val tertiary = fromHsl(tHue, tSat, 0.78f)
             val tertiaryContainer = fromHsl(tHue, tSat * 0.8f, 0.28f)
             val surface = fromHsl(h, nSat, 0.08f)
+            val surfaceVariant = fromHsl(h, nvSat, 0.20f)
+            val inverseSurface = fromHsl(h, nSat, 0.90f)
+            val error = Color(0xFFFFB4AB)
+            val errorContainer = Color(0xFF93000A)
             darkColorScheme(
                 primary = primary,
                 onPrimary = bestOnColor(primary, fromHsl(h, pSat, 0.14f), Color.White),
@@ -128,12 +187,18 @@ internal object CovalMd3ePalette {
                 onTertiary = bestOnColor(tertiary, fromHsl(tHue, tSat, 0.14f), Color.White),
                 tertiaryContainer = tertiaryContainer,
                 onTertiaryContainer = bestOnColor(tertiaryContainer, Color(0xFF0E1117), fromHsl(tHue, tSat, 0.92f)),
+                error = error,
+                onError = ensureMinContrast(Color(0xFF690005), error),
+                errorContainer = errorContainer,
+                onErrorContainer = ensureMinContrast(Color(0xFFFFDAD6), errorContainer),
                 background = surface,
-                onBackground = fromHsl(h, nSat, 0.91f),
+                onBackground = ensureMinContrast(fromHsl(h, nSat, 0.91f), surface),
                 surface = surface,
-                onSurface = fromHsl(h, nSat, 0.91f),
-                surfaceVariant = fromHsl(h, nvSat, 0.20f),
-                onSurfaceVariant = fromHsl(h, nvSat, 0.78f),
+                onSurface = ensureMinContrast(fromHsl(h, nSat, 0.91f), surface),
+                surfaceVariant = surfaceVariant,
+                onSurfaceVariant = ensureMinContrast(fromHsl(h, nvSat, 0.78f), surfaceVariant),
+                surfaceDim = fromHsl(h, nSat, 0.06f),
+                surfaceBright = fromHsl(h, nSat, 0.24f),
                 surfaceContainerLowest = fromHsl(h, nSat, 0.05f),
                 surfaceContainerLow = fromHsl(h, nSat, 0.11f),
                 surfaceContainer = fromHsl(h, nSat, 0.13f),
@@ -141,9 +206,22 @@ internal object CovalMd3ePalette {
                 surfaceContainerHighest = fromHsl(h, nSat, 0.22f),
                 outline = fromHsl(h, nvSat, 0.56f),
                 outlineVariant = fromHsl(h, nvSat, 0.30f),
-                inverseSurface = fromHsl(h, nSat, 0.90f),
-                inverseOnSurface = fromHsl(h, nSat, 0.14f),
-                inversePrimary = fromHsl(h, pSat, 0.40f)
+                scrim = Color.Black,
+                inverseSurface = inverseSurface,
+                inverseOnSurface = ensureMinContrast(fromHsl(h, nSat, 0.14f), inverseSurface),
+                inversePrimary = ensureMinContrast(fromHsl(h, pSat, 0.40f), inverseSurface),
+                primaryFixed = primaryFixed,
+                primaryFixedDim = primaryFixedDim,
+                onPrimaryFixed = onPrimaryFixed,
+                onPrimaryFixedVariant = onPrimaryFixedVariant,
+                secondaryFixed = secondaryFixed,
+                secondaryFixedDim = secondaryFixedDim,
+                onSecondaryFixed = onSecondaryFixed,
+                onSecondaryFixedVariant = onSecondaryFixedVariant,
+                tertiaryFixed = tertiaryFixed,
+                tertiaryFixedDim = tertiaryFixedDim,
+                onTertiaryFixed = onTertiaryFixed,
+                onTertiaryFixedVariant = onTertiaryFixedVariant
             )
         } else {
             val primary = fromHsl(h, pSat, 0.40f)
@@ -153,6 +231,10 @@ internal object CovalMd3ePalette {
             val tertiary = fromHsl(tHue, tSat, 0.40f)
             val tertiaryContainer = fromHsl(tHue, tSat * 0.85f, 0.90f)
             val surface = fromHsl(h, nSat, 0.98f)
+            val surfaceVariant = fromHsl(h, nvSat, 0.90f)
+            val inverseSurface = fromHsl(h, nSat, 0.18f)
+            val error = Color(0xFFBA1A1A)
+            val errorContainer = Color(0xFFFFDAD6)
             lightColorScheme(
                 primary = primary,
                 onPrimary = bestOnColor(primary, Color(0xFF10141A), Color.White),
@@ -166,12 +248,18 @@ internal object CovalMd3ePalette {
                 onTertiary = bestOnColor(tertiary, Color(0xFF10141A), Color.White),
                 tertiaryContainer = tertiaryContainer,
                 onTertiaryContainer = bestOnColor(tertiaryContainer, fromHsl(tHue, tSat, 0.14f), Color.White),
+                error = error,
+                onError = ensureMinContrast(Color.White, error),
+                errorContainer = errorContainer,
+                onErrorContainer = ensureMinContrast(Color(0xFF410002), errorContainer),
                 background = surface,
-                onBackground = fromHsl(h, nSat, 0.11f),
+                onBackground = ensureMinContrast(fromHsl(h, nSat, 0.11f), surface),
                 surface = surface,
-                onSurface = fromHsl(h, nSat, 0.11f),
-                surfaceVariant = fromHsl(h, nvSat, 0.90f),
-                onSurfaceVariant = fromHsl(h, nvSat, 0.30f),
+                onSurface = ensureMinContrast(fromHsl(h, nSat, 0.11f), surface),
+                surfaceVariant = surfaceVariant,
+                onSurfaceVariant = ensureMinContrast(fromHsl(h, nvSat, 0.30f), surfaceVariant),
+                surfaceDim = fromHsl(h, nSat, 0.87f),
+                surfaceBright = fromHsl(h, nSat, 0.98f),
                 surfaceContainerLowest = Color.White,
                 surfaceContainerLow = fromHsl(h, nSat, 0.96f),
                 surfaceContainer = fromHsl(h, nSat, 0.94f),
@@ -179,9 +267,22 @@ internal object CovalMd3ePalette {
                 surfaceContainerHighest = fromHsl(h, nSat, 0.88f),
                 outline = fromHsl(h, nvSat, 0.46f),
                 outlineVariant = fromHsl(h, nvSat, 0.78f),
-                inverseSurface = fromHsl(h, nSat, 0.18f),
-                inverseOnSurface = fromHsl(h, nSat, 0.94f),
-                inversePrimary = fromHsl(h, pSat, 0.78f)
+                scrim = Color.Black,
+                inverseSurface = inverseSurface,
+                inverseOnSurface = ensureMinContrast(fromHsl(h, nSat, 0.94f), inverseSurface),
+                inversePrimary = ensureMinContrast(fromHsl(h, pSat, 0.78f), inverseSurface),
+                primaryFixed = primaryFixed,
+                primaryFixedDim = primaryFixedDim,
+                onPrimaryFixed = onPrimaryFixed,
+                onPrimaryFixedVariant = onPrimaryFixedVariant,
+                secondaryFixed = secondaryFixed,
+                secondaryFixedDim = secondaryFixedDim,
+                onSecondaryFixed = onSecondaryFixed,
+                onSecondaryFixedVariant = onSecondaryFixedVariant,
+                tertiaryFixed = tertiaryFixed,
+                tertiaryFixedDim = tertiaryFixedDim,
+                onTertiaryFixed = onTertiaryFixed,
+                onTertiaryFixedVariant = onTertiaryFixedVariant
             )
         }
     }

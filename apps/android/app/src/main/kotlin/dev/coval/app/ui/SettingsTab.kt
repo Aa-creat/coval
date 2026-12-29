@@ -34,17 +34,26 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.coval.app.ui.theme.CovalMd3ePalette
 import dev.coval.app.ui.theme.CovalThemeStore
 import dev.coval.app.ui.theme.SeedColorPickerDialog
@@ -92,7 +101,20 @@ fun SettingsTab(
         return
     }
 
-    val (grantedCount, totalCount) = countGrantedPermissions(context)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var permissionRefreshTick by remember { mutableIntStateOf(0) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) permissionRefreshTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val (grantedCount, totalCount) = remember(
+        permissionRefreshTick,
+        hasNotificationPermission,
+        isBatteryOptimizationIgnored
+    ) { countGrantedPermissions(context) }
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
@@ -149,14 +171,14 @@ fun SettingsTab(
                 }
 
                 Text(
-                    text = "自选主题种子色",
+                    text = "自选主题色",
                     style = MaterialTheme.typography.titleMedium
                 )
                 Text(
                     text = if (themePreference.useDynamicColor) {
-                        "点选任意颜色将自动切换为自定义种子色配色"
+                        "点选任意颜色将自动切换为自定义主题配色"
                     } else {
-                        "已根据所选种子色实时生成全应用明暗配色"
+                        "已根据所选主题色实时生成全应用明暗配色"
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -168,33 +190,45 @@ fun SettingsTab(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     CovalThemeStore.seedOptions.forEach { option ->
-                        val selected = !themePreference.useDynamicColor && themePreference.seedId == option.id
+                        val isSelected = !themePreference.useDynamicColor && themePreference.seedId == option.id
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape)
-                                    .background(option.seed)
-                                    .then(
-                                        if (selected) {
-                                            Modifier.border(3.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                                        } else {
-                                            Modifier
-                                        }
-                                    )
+                                    .semantics {
+                                        role = Role.RadioButton
+                                        selected = isSelected
+                                        contentDescription = "选择主题色：${option.label}"
+                                    }
                                     .clickable { onSelectSeedColor(option.id) },
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (selected) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = option.label,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(22.dp)
-                                    )
+                                Box(
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(CircleShape)
+                                        .background(option.seed)
+                                        .then(
+                                            if (isSelected) {
+                                                Modifier.border(3.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                                            } else {
+                                                Modifier
+                                            }
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = CovalMd3ePalette.bestOnColor(option.seed),
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
                                 }
                             }
                             Text(
@@ -213,23 +247,39 @@ fun SettingsTab(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
-                                .background(if (isCustomSelected) customSeedColor else MaterialTheme.colorScheme.surfaceContainerHighest)
-                                .border(
-                                    width = if (isCustomSelected) 3.dp else 1.5.dp,
-                                    color = if (isCustomSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
-                                    shape = CircleShape
-                                )
+                                .semantics {
+                                    role = Role.RadioButton
+                                    selected = isCustomSelected
+                                    contentDescription = if (isCustomSelected) {
+                                        "自定义主题色：${CovalMd3ePalette.toHex(customSeedColor)}"
+                                    } else {
+                                        "自定义主题色"
+                                    }
+                                }
                                 .clickable { showCustomColorPicker = true },
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Palette,
-                                contentDescription = "自选颜色",
-                                tint = if (isCustomSelected) Color.White else MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isCustomSelected) customSeedColor else MaterialTheme.colorScheme.surfaceContainerHighest)
+                                    .border(
+                                        width = if (isCustomSelected) 3.dp else 1.5.dp,
+                                        color = if (isCustomSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
+                                        shape = CircleShape
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Palette,
+                                    contentDescription = null,
+                                    tint = if (isCustomSelected) CovalMd3ePalette.bestOnColor(customSeedColor) else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
                         }
                         Text(
                             text = if (isCustomSelected) CovalMd3ePalette.toHex(customSeedColor) else "自选",

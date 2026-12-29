@@ -161,13 +161,6 @@ fun PermissionsSubPage(
                 granted = isNotificationListenerEnabled(context),
                 actionLabel = "前往开启",
                 onAction = { openNotificationListenerSettings(context) }
-            ),
-            PermissionStatusItem(
-                title = "系统后台运行与自启动",
-                description = "在系统应用详情 → 耗电管理中开启「允许完全后台行为」可获得最佳保活体验",
-                granted = isBatteryOptimizationIgnored(context),
-                actionLabel = "打开应用详情",
-                onAction = { onOpenAppBackgroundSettings() }
             )
         )
     }
@@ -241,6 +234,27 @@ fun PermissionsSubPage(
                                 Text(item.actionLabel)
                             }
                         }
+                    }
+                }
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLowest
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(text = "后台运行与自启动建议", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = "如需在熄屏后保持更稳定的后台保活，可在系统应用详情 → 耗电管理中开启「允许完全后台行为」。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(onClick = onOpenAppBackgroundSettings) {
+                        Text("打开应用详情")
                     }
                 }
             }
