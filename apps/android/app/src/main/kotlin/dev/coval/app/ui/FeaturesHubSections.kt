@@ -37,6 +37,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -100,6 +101,7 @@ internal fun ClipboardHubSection(
     onSyncLocal: () -> Unit,
     onFeedback: (String) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(28.dp),
@@ -122,7 +124,7 @@ internal fun ClipboardHubSection(
                     ClipboardItemCard(
                         rec = rec,
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = { handleClipboardCardClick(context, rec, onFeedback) }
+                        onClick = { copyClipboardStateToSystem(context, scope, rec, onFeedback) }
                     )
                 }
             }
@@ -130,9 +132,6 @@ internal fun ClipboardHubSection(
     }
 }
 
-private fun handleClipboardCardClick(context: Context, rec: DeviceClipboardState, onFeedback: (String) -> Unit) {
-    copyClipboardStateToSystem(context, rec, onFeedback)
-}
 
 @Composable
 private fun ClipboardItemCard(rec: DeviceClipboardState, modifier: Modifier, onClick: () -> Unit) {

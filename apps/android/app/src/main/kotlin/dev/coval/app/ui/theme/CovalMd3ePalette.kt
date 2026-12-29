@@ -8,6 +8,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.roundToInt
 
 /**
  * Material 3 Expressive (MD3E) tonal palette generator from any accessible seed color.
@@ -53,9 +54,9 @@ internal object CovalMd3ePalette {
             else -> Triple(c, 0f, x)
         }
         return Color(
-            red = (r1 + m).coerceIn(0f, 1f),
-            green = (g1 + m).coerceIn(0f, 1f),
-            blue = (b1 + m).coerceIn(0f, 1f)
+            red = ((r1 + m).coerceIn(0f, 1f) * 255f).roundToInt(),
+            green = ((g1 + m).coerceIn(0f, 1f) * 255f).roundToInt(),
+            blue = ((b1 + m).coerceIn(0f, 1f) * 255f).roundToInt()
         )
     }
 
@@ -171,6 +172,8 @@ internal object CovalMd3ePalette {
             val tertiaryContainer = fromHsl(tHue, tSat * 0.8f, 0.28f)
             val surface = fromHsl(h, nSat, 0.08f)
             val surfaceVariant = fromHsl(h, nvSat, 0.20f)
+            val surfaceContainer = fromHsl(h, nSat, 0.13f)
+            val surfaceContainerHighest = fromHsl(h, nSat, 0.22f)
             val inverseSurface = fromHsl(h, nSat, 0.90f)
             val error = Color(0xFFFFB4AB)
             val errorContainer = Color(0xFF93000A)
@@ -192,18 +195,18 @@ internal object CovalMd3ePalette {
                 errorContainer = errorContainer,
                 onErrorContainer = ensureMinContrast(Color(0xFFFFDAD6), errorContainer),
                 background = surface,
-                onBackground = ensureMinContrast(fromHsl(h, nSat, 0.91f), surface),
+                onBackground = ensureMinContrastBoth(fromHsl(h, nSat, 0.91f), surface, surfaceContainerHighest),
                 surface = surface,
-                onSurface = ensureMinContrast(fromHsl(h, nSat, 0.91f), surface),
+                onSurface = ensureMinContrastBoth(fromHsl(h, nSat, 0.91f), surface, surfaceContainerHighest),
                 surfaceVariant = surfaceVariant,
-                onSurfaceVariant = ensureMinContrast(fromHsl(h, nvSat, 0.78f), surfaceVariant),
+                onSurfaceVariant = ensureMinContrastBoth(fromHsl(h, nvSat, 0.78f), surfaceVariant, surfaceContainer),
                 surfaceDim = fromHsl(h, nSat, 0.06f),
                 surfaceBright = fromHsl(h, nSat, 0.24f),
                 surfaceContainerLowest = fromHsl(h, nSat, 0.05f),
                 surfaceContainerLow = fromHsl(h, nSat, 0.11f),
-                surfaceContainer = fromHsl(h, nSat, 0.13f),
+                surfaceContainer = surfaceContainer,
                 surfaceContainerHigh = fromHsl(h, nSat, 0.17f),
-                surfaceContainerHighest = fromHsl(h, nSat, 0.22f),
+                surfaceContainerHighest = surfaceContainerHighest,
                 outline = fromHsl(h, nvSat, 0.56f),
                 outlineVariant = fromHsl(h, nvSat, 0.30f),
                 scrim = Color.Black,
@@ -232,6 +235,8 @@ internal object CovalMd3ePalette {
             val tertiaryContainer = fromHsl(tHue, tSat * 0.85f, 0.90f)
             val surface = fromHsl(h, nSat, 0.98f)
             val surfaceVariant = fromHsl(h, nvSat, 0.90f)
+            val surfaceContainer = fromHsl(h, nSat, 0.94f)
+            val surfaceContainerHighest = fromHsl(h, nSat, 0.88f)
             val inverseSurface = fromHsl(h, nSat, 0.18f)
             val error = Color(0xFFBA1A1A)
             val errorContainer = Color(0xFFFFDAD6)
@@ -253,18 +258,18 @@ internal object CovalMd3ePalette {
                 errorContainer = errorContainer,
                 onErrorContainer = ensureMinContrast(Color(0xFF410002), errorContainer),
                 background = surface,
-                onBackground = ensureMinContrast(fromHsl(h, nSat, 0.11f), surface),
+                onBackground = ensureMinContrastBoth(fromHsl(h, nSat, 0.11f), surface, surfaceContainerHighest),
                 surface = surface,
-                onSurface = ensureMinContrast(fromHsl(h, nSat, 0.11f), surface),
+                onSurface = ensureMinContrastBoth(fromHsl(h, nSat, 0.11f), surface, surfaceContainerHighest),
                 surfaceVariant = surfaceVariant,
-                onSurfaceVariant = ensureMinContrast(fromHsl(h, nvSat, 0.30f), surfaceVariant),
+                onSurfaceVariant = ensureMinContrastBoth(fromHsl(h, nvSat, 0.30f), surfaceVariant, surfaceContainer),
                 surfaceDim = fromHsl(h, nSat, 0.87f),
                 surfaceBright = fromHsl(h, nSat, 0.98f),
                 surfaceContainerLowest = Color.White,
                 surfaceContainerLow = fromHsl(h, nSat, 0.96f),
-                surfaceContainer = fromHsl(h, nSat, 0.94f),
+                surfaceContainer = surfaceContainer,
                 surfaceContainerHigh = fromHsl(h, nSat, 0.91f),
-                surfaceContainerHighest = fromHsl(h, nSat, 0.88f),
+                surfaceContainerHighest = surfaceContainerHighest,
                 outline = fromHsl(h, nvSat, 0.46f),
                 outlineVariant = fromHsl(h, nvSat, 0.78f),
                 scrim = Color.Black,
@@ -288,9 +293,9 @@ internal object CovalMd3ePalette {
     }
 
     fun toHex(color: Color): String {
-        val r = (color.red * 255f).toInt().coerceIn(0, 255)
-        val g = (color.green * 255f).toInt().coerceIn(0, 255)
-        val b = (color.blue * 255f).toInt().coerceIn(0, 255)
+        val r = (color.red * 255f).roundToInt().coerceIn(0, 255)
+        val g = (color.green * 255f).roundToInt().coerceIn(0, 255)
+        val b = (color.blue * 255f).roundToInt().coerceIn(0, 255)
         return String.format("#%02X%02X%02X", r, g, b)
     }
 

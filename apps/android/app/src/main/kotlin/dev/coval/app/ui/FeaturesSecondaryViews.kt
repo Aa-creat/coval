@@ -43,6 +43,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,6 +62,10 @@ import dev.coval.app.service.RemoteVfsEntry
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun ClipboardStripCard(
@@ -71,6 +76,7 @@ internal fun ClipboardStripCard(
     onExpandOverlay: () -> Unit,
     onFeedback: (String) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(26.dp),
@@ -102,6 +108,7 @@ internal fun ClipboardStripCard(
                             item = item,
                             width = cardWidth,
                             height = cardHeight,
+                            scope = scope,
                             onFeedback = onFeedback
                         )
                     }
@@ -117,6 +124,7 @@ private fun ClipboardStripTile(
     item: DeviceClipboardState,
     width: androidx.compose.ui.unit.Dp,
     height: androidx.compose.ui.unit.Dp,
+    scope: CoroutineScope,
     onFeedback: (String) -> Unit
 ) {
     val bmp = remember(item.imageBytes) {
@@ -126,7 +134,7 @@ private fun ClipboardStripTile(
         modifier = Modifier
             .width(width)
             .height(height)
-            .clickable { copyClipboardItem(context, item, onFeedback) },
+            .clickable { copyClipboardStateToSystem(context, scope, item, onFeedback) },
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
@@ -168,6 +176,7 @@ internal fun ClipboardExpandedOverlayDialog(
     onDismiss: () -> Unit,
     onFeedback: (String) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -197,7 +206,7 @@ internal fun ClipboardExpandedOverlayDialog(
                         spacing = 10.dp,
                         estimateWeight = { c -> if (c.imageBytes != null) 160 else (70 + c.preview.length.coerceAtMost(140)) }
                     ) { item ->
-                        ClipboardOverlayTile(context, item, isExpandedScreen, onFeedback)
+                        ClipboardOverlayTile(context, scope, item, isExpandedScreen, onFeedback)
                     }
                 }
             }
@@ -208,6 +217,7 @@ internal fun ClipboardExpandedOverlayDialog(
 @Composable
 private fun ClipboardOverlayTile(
     context: Context,
+    scope: CoroutineScope,
     item: DeviceClipboardState,
     isExpandedScreen: Boolean,
     onFeedback: (String) -> Unit
@@ -216,7 +226,7 @@ private fun ClipboardOverlayTile(
         item.imageBytes?.let { bytes -> runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull() }
     }
     Surface(
-        modifier = Modifier.fillMaxWidth().clickable { copyClipboardItem(context, item, onFeedback) },
+        modifier = Modifier.fillMaxWidth().clickable { copyClipboardStateToSystem(context, scope, item, onFeedback) },
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
@@ -385,22 +395,28 @@ internal fun FilesOverlayDialog(
     }
 }
 
-private fun copyClipboardItem(context: Context, item: DeviceClipboardState, onFeedback: (String) -> Unit) {
-    copyClipboardStateToSystem(context, item, onFeedback)
-}
-
-internal fun copyClipboardStateToSystem(context: Context, item: DeviceClipboardState, onFeedback: (String) -> Unit) {
+internal fun copyClipboardStateToSystem(
+    context: Context,
+    scope: CoroutineScope,
+    item: DeviceClipboardState,
+    onFeedback: (String) -> Unit
+) {
     val imgBytes = item.imageBytes
     if (imgBytes != null && imgBytes.isNotEmpty()) {
+        val appContext = context.applicationContext
         val safeHash = item.deviceKey.filter { it.isLetterOrDigit() }.ifBlank { "clip_${System.currentTimeMillis()}" }
-        val ok = AndroidClipboardImageHelper.writeRemoteImageToSystemClipboard(
-            context = context,
-            bytes = imgBytes,
-            mimeType = "image/png",
-            hash = safeHash,
-            clipSeq = 0L
-        )
-        onFeedback(if (ok) "已复制图片到剪贴板" else "复制图片失败")
+        scope.launch(Dispatchers.IO) {
+            val ok = AndroidClipboardImageHelper.writeRemoteImageToSystemClipboard(
+                context = appContext,
+                bytes = imgBytes,
+                mimeType = "image/png",
+                hash = safeHash,
+                clipSeq = 0L
+            )
+            withContext(Dispatchers.Main) {
+                onFeedback(if (ok) "已复制图片到剪贴板" else "复制图片失败")
+            }
+        }
         return
     }
     if (item.fullText.isNotBlank()) {
