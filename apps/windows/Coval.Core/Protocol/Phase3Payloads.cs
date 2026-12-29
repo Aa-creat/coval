@@ -4,14 +4,17 @@ namespace Coval.Core.Protocol;
 
 public sealed record RtcSignalPayload(
     [property: JsonPropertyName("sessionId")] string SessionId,
-    [property: JsonPropertyName("kind")] string Kind, // offer | answer | candidate | pli | stop | telemetry
+    [property: JsonPropertyName("kind")] string Kind, // offer | answer | candidate | pli | stop | telemetry | vcam_start | vcam_resp | vcam_switch_facing | vcam_stop
     [property: JsonPropertyName("sdp")] string? Sdp = null,
     [property: JsonPropertyName("candidate")] string? Candidate = null,
     [property: JsonPropertyName("mid")] string? Mid = null,
     [property: JsonPropertyName("windowId")] string? WindowId = null,
     [property: JsonPropertyName("streamEpoch")] int? StreamEpoch = null,
     [property: JsonPropertyName("srttMs")] double? SrttMs = null,
-    [property: JsonPropertyName("bitrateBps")] int? BitrateBps = null);
+    [property: JsonPropertyName("bitrateBps")] int? BitrateBps = null,
+    [property: JsonPropertyName("accepted")] bool? Accepted = null,
+    [property: JsonPropertyName("error")] string? Error = null,
+    [property: JsonPropertyName("useFront")] bool? UseFront = null);
 
 public sealed record InputEventPayload(
     [property: JsonPropertyName("kind")] string Kind, // key_down | key_up | mouse_move | mouse_btn | wheel | heartbeat | release_all

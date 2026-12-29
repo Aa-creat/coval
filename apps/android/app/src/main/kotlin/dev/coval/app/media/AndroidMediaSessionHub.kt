@@ -21,6 +21,12 @@ data class ActiveMediaSessionState(
     val lastSrttMs: Double
 )
 
+data class PendingVcamRequest(
+    val peerId: String,
+    val sessionId: String,
+    val useFront: Boolean
+)
+
 object AndroidMediaSessionHub {
     private val sessions = ConcurrentHashMap<String, PeerMediaRuntime>()
     private val _activeSession = MutableStateFlow<ActiveMediaSessionState?>(null)
@@ -29,8 +35,8 @@ object AndroidMediaSessionHub {
     val pendingCastRequestPeerId: StateFlow<String?> = _pendingCastRequestPeerId.asStateFlow()
     private val _isVirtualCamActive = MutableStateFlow(false)
     val isVirtualCamActive: StateFlow<Boolean> = _isVirtualCamActive.asStateFlow()
-    private val _pendingVcamRequestPeerId = MutableStateFlow<String?>(null)
-    val pendingVcamRequestPeerId: StateFlow<String?> = _pendingVcamRequestPeerId.asStateFlow()
+    private val _pendingVcamRequest = MutableStateFlow<PendingVcamRequest?>(null)
+    val pendingVcamRequest: StateFlow<PendingVcamRequest?> = _pendingVcamRequest.asStateFlow()
     private val _vcamStopTick = MutableStateFlow(0L)
     val vcamStopTick: StateFlow<Long> = _vcamStopTick.asStateFlow()
     val wanBackoff = WanBackoffScheduler()
@@ -39,20 +45,24 @@ object AndroidMediaSessionHub {
         _isVirtualCamActive.value = active
     }
 
-    fun setPendingVcamRequest(peerId: String?) {
-        _pendingVcamRequestPeerId.value = peerId
+    fun setPendingVcamRequest(peerId: String?, sessionId: String = "", useFront: Boolean = false) {
+        _pendingVcamRequest.value = peerId?.let { PendingVcamRequest(it, sessionId, useFront) }
     }
 
     fun consumePendingVcamRequest() {
-        _pendingVcamRequestPeerId.value = null
+        _pendingVcamRequest.value = null
     }
 
-    private fun isEligibleForCameraFgs(ctx: android.content.Context): Boolean {
-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return true
-        if (dev.coval.app.service.MediaCastForegroundService.isRunning) return true
-        val info = android.app.ActivityManager.RunningAppProcessInfo()
-        android.app.ActivityManager.getMyMemoryState(info)
-        return info.importance <= android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+    fun sendVcamResponse(peerId: String, sessionId: String, accepted: Boolean, error: String? = null) {
+        val env = buildSignalEnvelope(
+            RtcSignalPayload(
+                sessionId = sessionId.ifBlank { "vcam-${System.nanoTime()}" },
+                kind = "vcam_resp",
+                accepted = accepted,
+                error = error
+            )
+        )
+        dev.coval.app.service.AndroidSynergyHub.sendRawControl(peerId, env)
     }
 
     fun consumePendingCastRequest() {
@@ -167,31 +177,35 @@ object AndroidMediaSessionHub {
                 _pendingCastRequestPeerId.value = peerId
             }
             "vcam_start" -> {
-                val useFront = payload.optString("windowId", "front") != "back"
-                val ctx = dev.coval.app.service.AndroidSynergyHub.getAppContext()
-                val camGranted = ctx != null && androidx.core.content.ContextCompat.checkSelfPermission(
-                    ctx,
-                    android.Manifest.permission.CAMERA
-                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                if (ctx != null && camGranted && isEligibleForCameraFgs(ctx)) {
-                    val micGranted = androidx.core.content.ContextCompat.checkSelfPermission(
-                        ctx,
-                        android.Manifest.permission.RECORD_AUDIO
-                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                    val svcIntent = android.content.Intent(ctx, dev.coval.app.service.MediaCastForegroundService::class.java).apply {
-                        putExtra(dev.coval.app.service.MediaCastForegroundService.EXTRA_HAS_CAMERA, true)
-                        putExtra(dev.coval.app.service.MediaCastForegroundService.EXTRA_HAS_MIC, micGranted)
-                        putExtra(dev.coval.app.service.MediaCastForegroundService.EXTRA_USE_FRONT_CAMERA, useFront)
-                        putExtra(dev.coval.app.service.MediaCastForegroundService.EXTRA_PEER_ID, peerId)
-                    }
-                    runCatching { androidx.core.content.ContextCompat.startForegroundService(ctx, svcIntent) }
-                        .onFailure { _pendingVcamRequestPeerId.value = peerId }
+                // Explicit consent flow: NEVER auto-start Camera2 silently.
+                val useFront = if (payload.has("useFront")) {
+                    payload.optBoolean("useFront", false)
                 } else {
-                    _pendingVcamRequestPeerId.value = peerId
+                    payload.optString("windowId", "back") == "front"
+                }
+                _pendingVcamRequest.value = PendingVcamRequest(peerId, sessionId, useFront)
+            }
+            "vcam_switch_facing" -> {
+                if (!_isVirtualCamActive.value) return
+                val useFront = if (payload.has("useFront")) {
+                    payload.optBoolean("useFront", false)
+                } else {
+                    payload.optString("windowId", "back") == "front"
+                }
+                val ctx = dev.coval.app.service.AndroidSynergyHub.getAppContext()
+                if (ctx != null && dev.coval.app.service.MediaCastForegroundService.isRunning) {
+                    runCatching {
+                        ctx.startService(
+                            android.content.Intent(ctx, dev.coval.app.service.MediaCastForegroundService::class.java).apply {
+                                action = dev.coval.app.service.MediaCastForegroundService.ACTION_SWITCH_VCAM_FACING
+                                putExtra(dev.coval.app.service.MediaCastForegroundService.EXTRA_USE_FRONT_CAMERA, useFront)
+                            }
+                        )
+                    }
                 }
             }
             "vcam_stop" -> {
-                _pendingVcamRequestPeerId.value = null
+                _pendingVcamRequest.value = null
                 _isVirtualCamActive.value = false
                 _vcamStopTick.value = _vcamStopTick.value + 1L
                 val ctx = dev.coval.app.service.AndroidSynergyHub.getAppContext()
@@ -357,6 +371,9 @@ object AndroidMediaSessionHub {
             signal.streamEpoch?.let { put("streamEpoch", it) }
             signal.srttMs?.let { put("srttMs", it) }
             signal.bitrateBps?.let { put("bitrateBps", it) }
+            signal.accepted?.let { put("accepted", it) }
+            signal.error?.let { put("error", it) }
+            signal.useFront?.let { put("useFront", it) }
         }
         return JSONObject().apply {
             put("v", 5)

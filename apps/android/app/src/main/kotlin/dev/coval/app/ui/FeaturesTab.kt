@@ -307,6 +307,8 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
                 }
             }
 
+            VirtualPeripheralCard(onlinePeers = onlinePeers, onFeedback = { feedbackBanner = it })
+
             HubCompactTileCard(
                 tile = HubTileSpec(
                     "通知（所有设备）",
