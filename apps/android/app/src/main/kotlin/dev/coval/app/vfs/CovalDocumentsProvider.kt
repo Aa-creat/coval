@@ -319,16 +319,19 @@ class CovalDocumentsProvider : DocumentsProvider() {
         private var wasWritten: Boolean = false
 
         init {
-            activeHandleCounts.compute(handleKey) { _, cur -> (cur ?: 0) + 1 }
             if (truncateOnOpen) {
-                if (CvdtDataClientPool.hasEndpoint(peerId)) {
-                    CvdtDataClientPool.truncateBlocking(peerId, posixPath, 0L)
+                val truncatedOk = if (CvdtDataClientPool.hasEndpoint(peerId)) {
+                    CvdtDataClientPool.truncateBlocking(peerId, posixPath, 0L) == 0
                 } else {
                     AndroidSynergyHub.requestRemoteVfsMutateBlocking(peerId, "write_chunk", posixPath, offset = 0L, data = ByteArray(0))
+                }
+                if (!truncatedOk) {
+                    throw ErrnoException("truncateOnOpen", OsConstants.EIO)
                 }
                 knownSize = 0L
                 wasWritten = true
             }
+            activeHandleCounts.compute(handleKey) { _, cur -> (cur ?: 0) + 1 }
         }
 
         override fun onGetSize(): Long {

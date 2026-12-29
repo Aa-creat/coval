@@ -188,6 +188,8 @@ public static partial class SingleSyncRootManager
                     return new VfsMutateResultPayload(true, null);
                 case "write_chunk":
                     if (req.Offset < 0) return new VfsMutateResultPayload(false, "无效写入偏移");
+                    // Pre-check Base64 length before allocating decoded buffer (4 MiB -> 5,592,408 chars + whitespace margin)
+                    if (!string.IsNullOrEmpty(req.DataB64) && req.DataB64.Length > 5_800_000) return new VfsMutateResultPayload(false, "单次写入块超出上限");
                     byte[] bytes = string.IsNullOrEmpty(req.DataB64) ? [] : Convert.FromBase64String(req.DataB64);
                     if (bytes.Length > 4 * 1024 * 1024) return new VfsMutateResultPayload(false, "单次写入块超出上限");
                     string? parent = Path.GetDirectoryName(physical);

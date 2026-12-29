@@ -163,18 +163,23 @@ internal object AndroidLocalVfsHandler {
                     }
                     "write_chunk" -> {
                         val offset = reqPayload?.optLong("offset", 0L) ?: 0L
-                        val data = reqPayload?.optString("dataB64", "").orEmpty()
-                            .let { if (it.isEmpty()) ByteArray(0) else Base64.decode(it, Base64.DEFAULT) }
-                        if (offset < 0L || data.size > 4 * 1024 * 1024) {
+                        val dataB64 = reqPayload?.optString("dataB64", "").orEmpty()
+                        // Pre-check Base64 length before allocating decoded buffer (4 MiB -> 5,592,408 chars + whitespace margin)
+                        if (offset < 0L || dataB64.length > 5_800_000) {
                             errMsg = "无效写入偏移或写入块超出上限"
                         } else {
-                            target.parentFile?.mkdirs()
-                            RandomAccessFile(target, "rw").use { raf ->
-                                if (offset == 0L) raf.setLength(0L)
-                                raf.seek(offset)
-                                raf.write(data)
+                            val data = if (dataB64.isEmpty()) ByteArray(0) else Base64.decode(dataB64, Base64.DEFAULT)
+                            if (data.size > 4 * 1024 * 1024) {
+                                errMsg = "无效写入偏移或写入块超出上限"
+                            } else {
+                                target.parentFile?.mkdirs()
+                                RandomAccessFile(target, "rw").use { raf ->
+                                    if (offset == 0L) raf.setLength(0L)
+                                    raf.seek(offset)
+                                    raf.write(data)
+                                }
+                                ok = true
                             }
-                            ok = true
                         }
                     }
                     else -> errMsg = "不支持的操作"
