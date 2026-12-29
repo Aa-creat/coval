@@ -162,3 +162,9 @@
 - **Coalesced Change Tracker**: Added zero-reflection [VfsChangeTracker.cs](apps/windows/Coval.Core/Vfs/VfsChangeTracker.cs) tracking per-peer path and parent-directory mutation epochs with 150ms burst coalescing and per-subscriber exception isolation.
 - **WinFsp & Android Cache Coherence**: Added `InvalidateDirectory` to [WinFspPathMapper.cs](apps/windows/Coval.Capabilities/WinFspPathMapper.cs), `NotifyRemoteChange` / `NotifyRemoteDirectoryChanged` (with subtree directory cache invalidation) to [WinFspDeviceVolume.cs](apps/windows/Coval.Capabilities/WinFspDeviceVolume.cs), and trailing-slash-safe `changedParent` reporting on successful mutations in [AndroidLocalVfsHandler.kt](apps/android/app/src/main/kotlin/dev/coval/app/service/AndroidLocalVfsHandler.kt).
 - **Unit Tests**: Added [VfsChangeNotifyTests.cs](apps/windows/Coval.Core.Tests/VfsChangeNotifyTests.cs) verifying epoch bumps, burst coalescing, concurrency monotonicity, and subscriber exception isolation.
+
+## VFS Thumbnail Direct Head-Read Optimization (PR 5 — `feat/vfs-thumb-direct-read`)
+
+- **Zero-Reflection EXIF Thumbnail Extractor**: Added [VfsEmbeddedThumbnailExtractor.cs](apps/windows/Coval.Core/Vfs/VfsEmbeddedThumbnailExtractor.cs) to parse JPEG APP1/EXIF IFD1 embedded thumbnails (`0x0201`/`0x0202`, little/big endian) directly from a `<= 64 KiB` light head read with TIFF lower-bound and trailing EOI (`0xFF 0xD9`) validation.
+- **Android SAF Fast-Path**: Updated [CovalSafThumbnailHelper.kt](apps/android/app/src/main/kotlin/dev/coval/app/vfs/CovalSafThumbnailHelper.kt) with 64-bit `Long` offset/length overflow guards, trailing EOI validation, and automatic full-image decode fallback when an embedded thumbnail is corrupted.
+- **Unit Tests**: Added [VfsThumbnailDirectReadTests.cs](apps/windows/Coval.Core.Tests/VfsThumbnailDirectReadTests.cs) and Kotlin tests verifying LE/BE EXIF extraction, overflow rejection, and truncated-thumbnail fallback.
