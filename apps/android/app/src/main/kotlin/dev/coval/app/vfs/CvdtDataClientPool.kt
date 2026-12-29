@@ -160,7 +160,12 @@ object CvdtDataClientPool {
                 lastErr = CovalFsError.ESTALE
             }
             if (attempt < TRANSIENT_RETRY_BACKOFF_MS.size && hasEndpoint(peerId)) {
-                runCatching { Thread.sleep(TRANSIENT_RETRY_BACKOFF_MS[attempt]) }
+                try {
+                    Thread.sleep(TRANSIENT_RETRY_BACKOFF_MS[attempt])
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return lastErr
+                }
             }
         }
         return lastErr
@@ -237,7 +242,12 @@ object CvdtDataClientPool {
             }
             if (attempt + 1 < maxAttempts && hasEndpoint(peerId)) {
                 val delayMs = TRANSIENT_RETRY_BACKOFF_MS[minOf(attempt, TRANSIENT_RETRY_BACKOFF_MS.lastIndex)]
-                runCatching { Thread.sleep(delayMs) }
+                try {
+                    Thread.sleep(delayMs)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return CvdtReadResult(false, lastErr, ByteArray(0), true)
+                }
             }
         }
         return CvdtReadResult(false, lastErr, ByteArray(0), true)
