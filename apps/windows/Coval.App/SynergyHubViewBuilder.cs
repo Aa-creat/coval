@@ -29,7 +29,7 @@ internal static class SynergyHubViewBuilder
     {
         string peers = string.Join(",", trustedPeers.Where(p => isOnline(p.DeviceId)).Select(p => $"{p.DeviceId}:{hub.GetMountPoint(p.DeviceId)}:{Phase3MediaUiHelper.HasActiveViewer(p.DeviceId)}"));
         string senderId = Phase3MediaUiHelper.GetActiveSenderTarget(hub)?.PeerId ?? "";
-        return $"{_activePage}|{_selectedPeerId}|{_allPhotosLimit}|{senderId}|{VirtualCamSessionController.IsActive}|{VirtualCamSessionController.ActivePeerId}|{VirtualCamSessionController.UseFront}|{Phase3MediaUiHelper.IsIncomingAudioMuted}|{peers}";
+        return $"{_activePage}|{_selectedPeerId}|{_allPhotosLimit}|{senderId}|{VirtualCamSessionController.IsActive}|{VirtualCamSessionController.ActivePeerId}|{VirtualCamSessionController.UseFront}|{Phase3MediaUiHelper.IsIncomingAudioMuted}|{peers}|{hub.GetSynergyFeedSignature()}";
     }
 
     public static ScrollViewer Build(
@@ -144,8 +144,8 @@ internal static class SynergyHubViewBuilder
         top.Children.Add(new FontIcon { Glyph = glyph, FontSize = 20 });
         top.Children.Add(new TextBlock { Text = title, FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
         content.Children.Add(top);
-        content.Children.Add(new TextBlock { Text = desc, FontSize = 12, Opacity = 0.72, TextWrapping = TextWrapping.Wrap, MaxLines = 2 });
-        content.Children.Add(new TextBlock { Text = hint, FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 59, 130, 246)) });
+        content.Children.Add(new TextBlock { Text = desc, FontSize = 12, Foreground = AppLocalState.SecondaryTextBrush(), TextWrapping = TextWrapping.Wrap, MaxLines = 2 });
+        content.Children.Add(new TextBlock { Text = hint, FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = AppLocalState.AccentTextBrush() });
 
         var btn = new Button
         {
@@ -171,7 +171,7 @@ internal static class SynergyHubViewBuilder
         var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
         titleRow.Children.Add(new FontIcon { Glyph = "\uE77F", FontSize = 18 });
         titleRow.Children.Add(new TextBlock { Text = "剪贴板", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        titleRow.Children.Add(new TextBlock { Text = $"共 {items.Count} 条", FontSize = 12, Opacity = 0.68, VerticalAlignment = VerticalAlignment.Bottom });
+        titleRow.Children.Add(new TextBlock { Text = $"共 {items.Count} 条", FontSize = 12, Foreground = AppLocalState.SecondaryTextBrush(), VerticalAlignment = VerticalAlignment.Bottom });
         Grid.SetColumn(titleRow, 0);
         header.Children.Add(titleRow);
 
@@ -183,7 +183,7 @@ internal static class SynergyHubViewBuilder
 
         if (items.Count == 0)
         {
-            panel.Children.Add(new TextBlock { Text = "暂无剪贴板内容，复制文本或截图即可自动同步。", Opacity = 0.68 });
+            panel.Children.Add(new TextBlock { Text = "暂无剪贴板内容，复制文本或截图即可自动同步。", Foreground = AppLocalState.SecondaryTextBrush() });
             return AppLocalState.WrapFluentCard(panel);
         }
 
@@ -202,7 +202,7 @@ internal static class SynergyHubViewBuilder
             {
                 var txtPanel = new StackPanel { Spacing = 6, Width = 210, Height = 104 };
                 txtPanel.Children.Add(new TextBlock { Text = item.Preview, FontSize = 13, TextWrapping = TextWrapping.Wrap, MaxLines = 3, TextTrimming = TextTrimming.CharacterEllipsis });
-                txtPanel.Children.Add(new TextBlock { Text = $"{item.DeviceName} · {item.TimeText}", FontSize = 11, Opacity = 0.64 });
+                txtPanel.Children.Add(new TextBlock { Text = $"{item.DeviceName} · {item.TimeText}", FontSize = 11, Foreground = AppLocalState.SecondaryTextBrush() });
                 inner = txtPanel;
             }
             var cardBtn = new Button
@@ -253,9 +253,9 @@ internal static class SynergyHubViewBuilder
         infoPanel.Children.Add(new TextBlock { Text = "独立窗口与画质说明", FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
         infoPanel.Children.Add(new TextBlock
         {
-            Text = "收到手机或平板投屏时，将自动按当前显示器可用空间新开独立窗口最大化显示，应用内不重复占位；点击投屏窗口左侧「>」按钮可展开浮窗实时调节码率（按实际画面像素动态计算推荐码率）。",
+            Text = "收到手机或平板投屏时，将自动按当前显示器可用空间新开独立窗口最大化显示，应用内不重复占位；点击投屏窗口左侧「>」按钮可展开浮窗实时调节清晰度（按实际画面像素自动推荐画质）。",
             FontSize = 13,
-            Opacity = 0.78,
+            Foreground = AppLocalState.SecondaryTextBrush(),
             TextWrapping = TextWrapping.Wrap
         });
         root.Children.Add(AppLocalState.WrapFluentCard(infoPanel));
@@ -309,7 +309,7 @@ internal static class SynergyHubViewBuilder
         backBtn.Click += (_, _) => { _activePage = WinSecondaryPage.None; _allPhotosLimit = 60; hub.TriggerUiRefresh(); };
         root.Children.Add(backBtn);
         var host = new StackPanel { Spacing = 12 };
-        host.Children.Add(new TextBlock { Text = "正在加载全部照片（按住照片可直接拖出到桌面或其他应用）...", Opacity = 0.68 });
+        host.Children.Add(new TextBlock { Text = "正在加载全部照片（按住照片可直接拖出到桌面或其他应用）...", Foreground = AppLocalState.SecondaryTextBrush() });
         root.Children.Add(host);
         int limit = _allPhotosLimit;
         DispatcherQueue dq = DispatcherQueue.GetForCurrentThread();
@@ -320,8 +320,8 @@ internal static class SynergyHubViewBuilder
                     dq.TryEnqueue(() =>
                     {
                         host.Children.Clear();
-                        if (all.Count == 0) { host.Children.Add(new TextBlock { Text = "未找到照片。", Opacity = 0.68 }); return; }
-                        var countLabel = new TextBlock { Text = $"时间轴 · 共 {all.Count} 张（已显示 {slice.Count} 张 · 按住可拖出）", FontSize = 13, Opacity = 0.72 };
+                        if (all.Count == 0) { host.Children.Add(new TextBlock { Text = "未找到照片。", Foreground = AppLocalState.SecondaryTextBrush() }); return; }
+                        var countLabel = new TextBlock { Text = $"时间轴 · 共 {all.Count} 张（已显示 {slice.Count} 张 · 按住可拖出）", FontSize = 13, Foreground = AppLocalState.SecondaryTextBrush() };
                         host.Children.Add(countLabel);
                         var groupsHost = new StackPanel { Spacing = 12 };
                         host.Children.Add(groupsHost);
@@ -364,8 +364,8 @@ internal static class SynergyHubViewBuilder
         if (string.IsNullOrEmpty(ext)) ext = "IMG";
         var card = new StackPanel { Spacing = 4, HorizontalAlignment = HorizontalAlignment.Center };
         var img = new Image { Height = imgHeight, Width = imgHeight, Stretch = Stretch.Uniform };
-        var meta1 = new TextBlock { Text = $"{SynergyOverlaysHelper.FormatSize(f.Length)} · {ext}", FontSize = 11, Opacity = 0.78, HorizontalAlignment = HorizontalAlignment.Center };
-        var meta2 = new TextBlock { Text = $"{f.LastWriteTime:yyyy-MM-dd HH:mm:ss}", FontSize = 10, Opacity = 0.62, HorizontalAlignment = HorizontalAlignment.Center };
+        var meta1 = new TextBlock { Text = $"{SynergyOverlaysHelper.FormatSize(f.Length)} · {ext}", FontSize = 11, Foreground = AppLocalState.SecondaryTextBrush(), HorizontalAlignment = HorizontalAlignment.Center };
+        var meta2 = new TextBlock { Text = $"{f.LastWriteTime:yyyy-MM-dd HH:mm:ss}", FontSize = 10, Foreground = AppLocalState.TertiaryTextBrush(), HorizontalAlignment = HorizontalAlignment.Center };
         try
         {
             var bmp = new BitmapImage(new Uri(path)) { DecodePixelHeight = 360 };
@@ -376,7 +376,7 @@ internal static class SynergyHubViewBuilder
         card.Children.Add(new Border { CornerRadius = new CornerRadius(10), Child = img });
         card.Children.Add(meta1);
         card.Children.Add(meta2);
-        var tile = new Border { Child = card, Padding = new Thickness(8), CornerRadius = new CornerRadius(12), HorizontalAlignment = HorizontalAlignment.Left, Background = new SolidColorBrush(Windows.UI.Color.FromArgb(24, 128, 128, 128)), BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(36, 128, 128, 128)), BorderThickness = new Thickness(1) };
+        var tile = new Border { Child = card, Padding = new Thickness(8), CornerRadius = new CornerRadius(12), HorizontalAlignment = HorizontalAlignment.Left, Background = AppLocalState.CardBackgroundBrush(), BorderBrush = AppLocalState.CardBorderBrush(), BorderThickness = new Thickness(1) };
         tile.Tapped += (_, _) => { try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { } };
         SynergyOverlaysHelper.AttachFileDragOut(tile, path);
         return tile;

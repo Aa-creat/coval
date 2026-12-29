@@ -180,13 +180,13 @@ internal sealed partial class WindowsScreenCastWindow
         }
         panel.Children.Add(resRow);
 
-        _bitrateLabel = new TextBlock { Text = "请求码率：6.0 Mbps", FontSize = 13 };
+        _bitrateLabel = new TextBlock { Text = "画面清晰度：6.0 Mbps", FontSize = 13 };
         _bitrateSlider = new Slider { Minimum = 1.5, Maximum = 50.0, StepFrequency = 0.5, Value = 6.0 };
         _bitrateSlider.ValueChanged += async (_, e) =>
         {
             try
             {
-                if (_bitrateLabel is not null) _bitrateLabel.Text = $"请求码率：{e.NewValue:F1} Mbps";
+                if (_bitrateLabel is not null) _bitrateLabel.Text = $"画面清晰度：{e.NewValue:F1} Mbps";
                 if (_suppressSliderSend) return;
                 long now = Environment.TickCount64;
                 if (now - _lastSliderSendMonoMs < 200) return;
@@ -198,7 +198,7 @@ internal sealed partial class WindowsScreenCastWindow
         panel.Children.Add(_bitrateLabel);
         panel.Children.Add(_bitrateSlider);
 
-        _recBitrateBtn = new Button { Content = "应用动态推荐码率", HorizontalAlignment = HorizontalAlignment.Stretch, CornerRadius = new CornerRadius(8) };
+        _recBitrateBtn = new Button { Content = "应用自动推荐画质", HorizontalAlignment = HorizontalAlignment.Stretch, CornerRadius = new CornerRadius(8) };
         _recBitrateBtn.Click += async (_, _) =>
         {
             try
@@ -357,7 +357,7 @@ internal sealed partial class WindowsScreenCastWindow
                 _bitrateSlider.Value = recMbps;
                 _suppressSliderSend = false;
             }
-            if (_recBitrateBtn is not null) _recBitrateBtn.Content = $"应用动态推荐码率（{recMbps:F1} Mbps）";
+            if (_recBitrateBtn is not null) _recBitrateBtn.Content = $"应用自动推荐画质（{recMbps:F1} Mbps）";
             if (_metaText is not null) _metaText.Text = $"实时流：{codecLabel} · {w}×{h}";
             if (_window is not null)
             {

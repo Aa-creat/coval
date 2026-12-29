@@ -408,6 +408,8 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
     private async Task<bool> RequestRemoteVfsMutateAsync(string peerId, VfsMutateRequestPayload req) =>
         (await SendVfsRpcAsync(peerId, "vfmq", "vfs_mutate", JsonSerializer.SerializeToElement(req, Phase2JsonContext.Default.VfsMutateRequestPayload), _pendingVfsMutate).ConfigureAwait(false))?.Ok == true;
 
+    public string GetSynergyFeedSignature() { lock (_clipLock) { PruneExpiredClipboardsLocked(); var c = _clipItems.Count > 0 ? _clipItems[0] : null; var n = _notifications.Count > 0 ? _notifications[0] : null; long cSum = 0; foreach (var x in _clipItems) cSum ^= x.CreatedAtMs; long nSum = 0; foreach (var x in _notifications) nSum ^= x.PostTimeMs; return $"{_clipItems.Count}:{c?.DeviceKey}:{c?.CreatedAtMs}:{cSum}|{_notifications.Count}:{n?.PeerId}:{n?.Key}:{n?.PostTimeMs}:{nSum}"; } }
+
     public ScrollViewer BuildFeaturesView(IReadOnlyList<TrustedPeerRecord> trustedPeers, Func<string, bool> isOnline)
     {
         List<DeviceClipboardState> items;

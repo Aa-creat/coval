@@ -159,6 +159,13 @@ internal static class AppLocalState
         return new IPAddress(bcast);
     }
 
+    public static Brush? TryThemeBrush(string key) => Application.Current.Resources.TryGetValue(key, out object? v) && v is Brush b ? b : null;
+    public static Brush? SecondaryTextBrush() => TryThemeBrush("TextFillColorSecondaryBrush");
+    public static Brush? TertiaryTextBrush() => TryThemeBrush("TextFillColorTertiaryBrush") ?? SecondaryTextBrush();
+    public static Brush? AccentTextBrush() => TryThemeBrush("AccentTextFillColorPrimaryBrush");
+    public static Brush? CardBackgroundBrush() => TryThemeBrush("CardBackgroundFillColorDefaultBrush");
+    public static Brush? CardBorderBrush() => TryThemeBrush("CardStrokeColorDefaultBrush");
+
     public static Button CreatePrimaryButton(string text)
     {
         var btn = new Button { Content = text };
@@ -201,7 +208,7 @@ internal static class AppLocalState
         {
             Text = subtitle,
             TextWrapping = TextWrapping.Wrap,
-            Opacity = 0.8
+            Foreground = SecondaryTextBrush()
         });
         return WrapFluentCard(stack);
     }
@@ -222,7 +229,7 @@ internal static class AppLocalState
         }
         var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         titles.Children.Add(new TextBlock { Text = "Coval", FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        titles.Children.Add(new TextBlock { Text = "多设备协同套件", FontSize = 11, Opacity = 0.7 });
+        titles.Children.Add(new TextBlock { Text = "多设备协同套件", FontSize = 11, Foreground = SecondaryTextBrush() });
         row.Children.Add(titles);
         return row;
     }
@@ -234,7 +241,7 @@ internal static class AppLocalState
         {
             Text = label,
             FontSize = 12,
-            Opacity = 0.7,
+            Foreground = SecondaryTextBrush(),
             TextWrapping = TextWrapping.Wrap
         });
         stack.Children.Add(new TextBlock
@@ -250,8 +257,8 @@ internal static class AppLocalState
             BorderThickness = new Thickness(1),
             Padding = new Thickness(12, 10, 12, 10),
             MinWidth = 116,
-            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(16, 128, 128, 128)),
-            BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(28, 128, 128, 128)),
+            Background = TryThemeBrush("CardBackgroundFillColorSecondaryBrush") ?? CardBackgroundBrush(),
+            BorderBrush = CardBorderBrush(),
             Child = stack
         };
     }
@@ -262,8 +269,8 @@ internal static class AppLocalState
         BorderThickness = new Thickness(1),
         Padding = new Thickness(20, 18, 20, 18),
         Child = child,
-        Background = new SolidColorBrush(Windows.UI.Color.FromArgb(22, 128, 128, 128)),
-        BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(36, 128, 128, 128))
+        Background = CardBackgroundBrush(),
+        BorderBrush = CardBorderBrush()
     };
 
     public static Border BuildPairedDeviceCard(TrustedPeerRecord peer, string peerPlatform, bool isConnected, string? mountPoint, Action? onOpenDrive, Action onConnect, Action onDisconnect, Action onRemove)
@@ -279,9 +286,9 @@ internal static class AppLocalState
             Height = 48,
             CornerRadius = new CornerRadius(12),
             VerticalAlignment = VerticalAlignment.Center,
-            Background = new SolidColorBrush(isConnected
-                ? Windows.UI.Color.FromArgb(36, 0, 148, 224)
-                : Windows.UI.Color.FromArgb(24, 128, 128, 128)),
+            Background = isConnected
+                ? (TryThemeBrush("SystemFillColorAttentionBackgroundBrush") ?? TryThemeBrush("ControlFillColorSecondaryBrush"))
+                : TryThemeBrush("ControlFillColorSecondaryBrush"),
             Child = UiLayoutHelpers.CreateDeviceGlyphIcon(peerPlatform)
         };
         Grid.SetColumn(iconBadge, 0);
@@ -306,9 +313,9 @@ internal static class AppLocalState
             CornerRadius = new CornerRadius(10),
             Padding = new Thickness(10, 3, 10, 3),
             HorizontalAlignment = HorizontalAlignment.Left,
-            Background = new SolidColorBrush(isConnected
-                ? Windows.UI.Color.FromArgb(42, 34, 197, 94)
-                : Windows.UI.Color.FromArgb(32, 148, 163, 184)),
+            Background = isConnected
+                ? (TryThemeBrush("SystemFillColorSuccessBackgroundBrush") ?? TryThemeBrush("ControlFillColorSecondaryBrush"))
+                : TryThemeBrush("ControlFillColorSecondaryBrush"),
             Child = new TextBlock { Text = statusText, FontSize = 12, TextWrapping = TextWrapping.NoWrap }
         });
         Grid.SetColumn(titleStack, 1);
