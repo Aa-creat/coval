@@ -94,10 +94,11 @@ public sealed partial class VirtualCamHost : IDisposable
     }
 
     public bool IsGlobalFrameServerAttached { get; private set; }
+    private long _lastGlobalProbeMonoMs;
 
-    public bool OpenSharedRingForWrite(int width, int height)
+    public unsafe bool OpenSharedRingForWrite(int width, int height)
     {
-        if (_mapView != 0) return true;
+        if (_mapView != 0 && IsGlobalFrameServerAttached) return true;
         int totalBytes = VirtualCamRingProtocol.ComputeTotalRingBytes(width, height);
         nint hMap = OpenFileMappingW(FileMapWrite, 0, SharedMappingName);
         if (hMap == 0) return false;
@@ -108,6 +109,17 @@ public sealed partial class VirtualCamHost : IDisposable
             CloseHandle(hMap);
             return false;
         }
+        var hdr = new ReadOnlySpan<byte>((void*)view, VirtualCamRingProtocol.HeaderSizeBytes);
+        uint magic = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(hdr[0..4]);
+        uint ringW = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(hdr[8..12]);
+        uint ringH = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(hdr[12..16]);
+        if (magic != VirtualCamRingProtocol.Magic || ringW != (uint)width || ringH != (uint)height)
+        {
+            UnmapViewOfFile(view);
+            CloseHandle(hMap);
+            return false;
+        }
+        CloseMappingOnly();
         _mapHandle = hMap;
         _mapView = view;
         _mapSizeBytes = totalBytes;
@@ -119,7 +131,17 @@ public sealed partial class VirtualCamHost : IDisposable
 
     public unsafe bool OpenOrCreateLocalRing(int width, int height)
     {
-        if (_mapView != 0 && _mappedWidth == width && _mappedHeight == height) return true;
+        if (_mapView != 0 && _mappedWidth == width && _mappedHeight == height)
+        {
+            if (IsGlobalFrameServerAttached) return true;
+            long now = Environment.TickCount64;
+            if (now - _lastGlobalProbeMonoMs >= 1_000)
+            {
+                _lastGlobalProbeMonoMs = now;
+                OpenSharedRingForWrite(width, height);
+            }
+            return true;
+        }
         CloseMappingOnly();
         if (OpenSharedRingForWrite(width, height)) return true;
 

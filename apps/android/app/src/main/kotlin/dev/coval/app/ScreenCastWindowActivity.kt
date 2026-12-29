@@ -358,12 +358,12 @@ private fun CastWindowContent(
                         )
                         Slider(
                             value = bitrateMbps,
-                            onValueChange = { v ->
-                                bitrateMbps = v
+                            onValueChange = { v -> bitrateMbps = v },
+                            onValueChangeFinished = {
                                 AndroidSynergyHub.sendRawControl(
                                     peerId,
                                     AndroidMediaSessionHub.buildSignalEnvelope(
-                                        RtcSignalPayload("cast-win", "telemetry", bitrateBps = (v * 1_000_000f).toInt())
+                                        RtcSignalPayload("cast-win", "telemetry", bitrateBps = (bitrateMbps * 1_000_000f).toInt())
                                     )
                                 )
                             },

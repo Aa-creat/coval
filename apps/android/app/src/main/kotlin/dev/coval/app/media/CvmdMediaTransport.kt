@@ -57,6 +57,7 @@ object CvmdMediaTransport {
     private val outboundLock = Any()
     private val outboundOwners = ConcurrentHashMap.newKeySet<String>()
     private val senderRunning = AtomicBoolean(false)
+    private val outboundSessionSeq = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var senderThread: Thread? = null
     @Volatile private var targetPeerId: String? = null
     @Volatile private var incomingPeerId: String? = null
@@ -106,23 +107,30 @@ object CvmdMediaTransport {
             android.util.Log.i("CovalCvmd", "startOutbound connecting to $host:$port for peer=$peerId owner=$owner")
             targetPeerId = peerId
             sendQueue.clear()
-            if (!senderRunning.compareAndSet(false, true)) return
+            val mySession = outboundSessionSeq.incrementAndGet()
+            senderRunning.set(true)
+            val appCtx = context.applicationContext
 
             senderThread = Thread({
                 var client: LanTlsClient? = null
                 var dos: DataOutputStream? = null
                 try {
                     val identity = AndroidIdentityStore.loadOrCreate()
-                    client = LanTlsClient.connect(host, port, identity.keyManagers, timeoutMs = 5_000)
+                    client = LanTlsClient.connect(
+                        host, port, identity.keyManagers,
+                        expectedRemoteDeviceId = peerId,
+                        isRevoked = { AndroidTrustStore.isRevoked(appCtx, it) },
+                        timeoutMs = 5_000
+                    )
                     client.setReadTimeout(0)
                     dos = DataOutputStream(client.rawOutputStream)
                     dos.write(MAGIC)
                     dos.flush()
                     android.util.Log.i("CovalCvmd", "startOutbound connected to $host:$port")
 
-                    while (senderRunning.get()) {
+                    while (senderRunning.get() && outboundSessionSeq.get() == mySession) {
                         val frame = sendQueue.take()
-                        if (!senderRunning.get()) break
+                        if (!senderRunning.get() || outboundSessionSeq.get() != mySession) break
                         dos.writeInt(frame.payload.size)
                         dos.writeByte(frame.flags)
                         dos.writeShort(frame.width.coerceIn(0, 65535))
@@ -138,7 +146,9 @@ object CvmdMediaTransport {
                 } finally {
                     runCatching { dos?.close() }
                     runCatching { client?.close() }
-                    senderRunning.set(false)
+                    if (outboundSessionSeq.get() == mySession) {
+                        senderRunning.set(false)
+                    }
                 }
             }, "CovalCvmdSend").apply { isDaemon = true; start() }
         }

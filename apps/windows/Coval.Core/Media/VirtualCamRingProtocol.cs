@@ -92,21 +92,27 @@ public static class VirtualCamRingProtocol
         if (BinaryPrimitives.ReadUInt32LittleEndian(ringBuffer[0..4]) != Magic) return false;
         if (BinaryPrimitives.ReadUInt32LittleEndian(ringBuffer[4..8]) != Version) return false;
 
-        long seq = BinaryPrimitives.ReadInt64LittleEndian(ringBuffer[24..32]);
+        long seq1 = BinaryPrimitives.ReadInt64LittleEndian(ringBuffer[24..32]);
         Thread.MemoryBarrier();
-        if (seq <= 0) return false;
+        if (seq1 <= 0) return false;
+        uint flags = BinaryPrimitives.ReadUInt32LittleEndian(ringBuffer[44..48]);
+        if ((flags & FlagStopped) != 0 || (flags & FlagActive) == 0) return false;
 
+        long ts = BinaryPrimitives.ReadInt64LittleEndian(ringBuffer[32..40]);
         uint slotCount = BinaryPrimitives.ReadUInt32LittleEndian(ringBuffer[16..20]);
         uint stride = BinaryPrimitives.ReadUInt32LittleEndian(ringBuffer[20..24]);
         uint slot = BinaryPrimitives.ReadUInt32LittleEndian(ringBuffer[40..44]);
-        if (slotCount == 0 || slot >= slotCount || destination.Length < (int)stride) return false;
+        if (slotCount == 0 || slot >= slotCount || stride == 0 || stride > int.MaxValue || destination.Length < (int)stride) return false;
 
-        int offset = HeaderSizeBytes + (int)(slot * stride);
-        if (offset + (int)stride > ringBuffer.Length) return false;
+        long offset = HeaderSizeBytes + (long)slot * stride;
+        if (offset < HeaderSizeBytes || offset + stride > ringBuffer.Length) return false;
 
-        ringBuffer.Slice(offset, (int)stride).CopyTo(destination[..(int)stride]);
-        captureMonoUs = BinaryPrimitives.ReadInt64LittleEndian(ringBuffer[32..40]);
-        sequence = seq;
+        ringBuffer.Slice((int)offset, (int)stride).CopyTo(destination[..(int)stride]);
+        Thread.MemoryBarrier();
+        long seq2 = BinaryPrimitives.ReadInt64LittleEndian(ringBuffer[24..32]);
+        if (seq2 != seq1) return false;
+        captureMonoUs = ts;
+        sequence = seq1;
         return true;
     }
 }

@@ -310,11 +310,12 @@ internal sealed partial class WindowsScreenCastWindow
         _pipelineStarted = true;
         _streamWidth = (int)w; _streamHeight = (int)h; _codecFlag = codecFlag;
             bool isHevc = codecFlag == CvmdStreamProtocol.CodecHevc;
-            string codecLabel = isHevc ? "HEVC" : codecFlag == CvmdStreamProtocol.CodecAv1 ? "AV1" : "H.264";
+            bool isAv1 = codecFlag == CvmdStreamProtocol.CodecAv1;
+            string codecLabel = isHevc ? "HEVC" : isAv1 ? "AV1" : "H.264";
 
-            VideoEncodingProperties props = isHevc
-                ? VideoEncodingProperties.CreateHevc()
-                : VideoEncodingProperties.CreateH264();
+            VideoEncodingProperties props = isAv1
+                ? new VideoEncodingProperties { Subtype = "AV01" }
+                : (isHevc ? VideoEncodingProperties.CreateHevc() : VideoEncodingProperties.CreateH264());
             props.Width = w;
             props.Height = h;
             props.FrameRate.Numerator = 60;
@@ -341,7 +342,7 @@ internal sealed partial class WindowsScreenCastWindow
             {
                 if (!ReferenceEquals(_player, player)) return;
                 Phase3MediaUiHelper.LogDiag($"MediaFailed peer={_peerName} codec={codecLabel} err={args.Error} msg={args.ErrorMessage}");
-                _dispatcher.TryEnqueue(() => { if (_errorBanner is null || !ReferenceEquals(_player, player)) return; _errorBanner.Visibility = Visibility.Visible; _errorBanner.Text = isHevc ? "当前电脑缺少系统 HEVC 解码扩展，请在发送端切为 H.264 或在微软商店安装 HEVC 视频扩展" : $"画面解码失败：{args.ErrorMessage}"; });
+                _dispatcher.TryEnqueue(() => { if (_errorBanner is null || !ReferenceEquals(_player, player)) return; _errorBanner.Visibility = Visibility.Visible; _errorBanner.Text = isAv1 ? "当前电脑缺少系统 AV1 解码扩展，请在微软商店安装 AV1 Video Extension 或切换编码格式" : (isHevc ? "当前电脑缺少系统 HEVC 解码扩展，请在发送端切为 H.264 或在微软商店安装 HEVC 视频扩展" : $"画面解码失败：{args.ErrorMessage}"); });
             };
             player.MediaOpened += (_, _) => { Phase3MediaUiHelper.LogDiag($"MediaOpened peer={_peerName} {codecLabel} {w}x{h}"); _dispatcher.TryEnqueue(() => { if (_errorBanner is not null && ReferenceEquals(_player, player)) _errorBanner.Visibility = Visibility.Collapsed; }); };
             _player = player;
@@ -410,7 +411,9 @@ internal sealed partial class WindowsScreenCastWindow
                     request.Sample = sample;
                     return;
                 }
-                try { await _frameSignal.WaitAsync(_sampleCts?.Token ?? CancellationToken.None).ConfigureAwait(false); } catch (OperationCanceledException) { break; }
+                CancellationToken waitToken = CancellationToken.None;
+                try { waitToken = _sampleCts?.Token ?? CancellationToken.None; } catch (ObjectDisposedException) { break; }
+                try { await _frameSignal.WaitAsync(waitToken).ConfigureAwait(false); } catch (OperationCanceledException) { break; } catch (ObjectDisposedException) { break; }
             }
             request.Sample = null;
         }

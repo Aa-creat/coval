@@ -98,12 +98,12 @@ class AndroidScreenCastEngine(
         val (w, h) = computeScaledSize(rawWidth, rawHeight, maxLongEdge)
         if (!running.get() || (w == width && h == height)) return false
         codecRwLock.write {
+            val (newCodec, newSurf) = createAndStartEncoder(w, h, currentBitrateBps)
+            val oldCodec = codec
+            val oldSurf = inputSurface
             width = w
             height = h
             streamEpoch.incrementAndGet()
-            val oldCodec = codec
-            val oldSurf = inputSurface
-            val (newCodec, newSurf) = createAndStartEncoder(w, h, currentBitrateBps)
             // On Android 14/15/16, releasing & calling projection.createVirtualDisplay() again revokes the token.
             // Detach surface first -> resize VirtualDisplay -> attach new Surface so SurfaceFlinger resets viewport cleanly.
             virtualDisplay?.surface = null
@@ -180,11 +180,19 @@ class AndroidScreenCastEngine(
                 setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             }
         }
-        val enc = MediaCodec.createEncoderByType(mimeType)
-        enc.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        val surf = enc.createInputSurface()
-        enc.start()
-        return enc to surf
+        var enc: MediaCodec? = null
+        var surf: Surface? = null
+        try {
+            enc = MediaCodec.createEncoderByType(mimeType)
+            enc.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            surf = enc.createInputSurface()
+            enc.start()
+            return enc to surf
+        } catch (t: Throwable) {
+            runCatching { surf?.release() }
+            runCatching { enc?.release() }
+            throw t
+        }
     }
 
     private fun startDrainLoop() {

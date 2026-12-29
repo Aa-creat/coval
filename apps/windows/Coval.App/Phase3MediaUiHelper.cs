@@ -22,6 +22,10 @@ internal static class Phase3MediaUiHelper
     private static readonly bool DiagEnabled = PowerAdaptivePolicy.IsDiagLoggingEnabled(Environment.GetEnvironmentVariable("COVAL_DIAG_LOG"));
     private static CancellationTokenSource? _deadmanCts;
     private static int _runtimeAttached;
+    private static Phase2SynergyHub? _attachedHub;
+    private static Action<string, InputEventPayload>? _onRemoteInput;
+    private static Action<string, int[], int[]>? _onDeadmanReleased;
+    private static Action<string, RtcSignalPayload>? _onRemoteSignal;
 
     public static void LogDiag(string msg)
     {
@@ -133,7 +137,7 @@ internal static class Phase3MediaUiHelper
         }
         finally
         {
-            if (sawScreenCast && ActiveViewers.TryRemove(peerId, out var w)) w.Close();
+            if (sawScreenCast && viewer is not null && ActiveViewers.TryRemove(new KeyValuePair<string, WindowsScreenCastWindow>(peerId, viewer))) viewer.Close();
             if (sawVirtualCam) VirtualCamSessionController.OnPeerStreamEnded(peerId, hub);
             hub.TriggerUiRefresh();
         }
@@ -142,15 +146,15 @@ internal static class Phase3MediaUiHelper
     public static void AttachRuntime(Phase2SynergyHub hub)
     {
         if (Interlocked.Exchange(ref _runtimeAttached, 1) != 0) return;
-
-        hub.MediaHub.RemoteInputReceived += (_, evt) =>
+        _attachedHub = hub;
+        _onRemoteInput = (_, evt) =>
         {
             if (evt.Kind is "mouse_move" or "mouse_abs" or "mouse_btn" or "mouse_wheel" or "key_down" or "key_up")
                 WindowsInputInjector.ApplyEvent(evt);
             if (hub.MediaHub.HasActiveInputGuards && DeadmanWake.CurrentCount == 0) try { DeadmanWake.Release(); } catch { }
         };
-        hub.MediaHub.DeadmanReleased += (_, keys, buttons) => WindowsInputInjector.ReleaseAll(keys, buttons);
-        hub.MediaHub.RemoteSignalReceived += (peerId, sig) =>
+        _onDeadmanReleased = (_, keys, buttons) => WindowsInputInjector.ReleaseAll(keys, buttons);
+        _onRemoteSignal = (peerId, sig) =>
         {
             if (sig.Kind == "vcam_resp")
             {
@@ -167,7 +171,9 @@ internal static class Phase3MediaUiHelper
             }
             if (sig.Kind == "stop")
             {
-                StopLocalScreenCast();
+                bool matchesActive;
+                lock (SenderLock) { matchesActive = _activeSender?.PeerId == peerId; }
+                if (matchesActive) StopLocalScreenCast();
                 hub.TriggerUiRefresh();
                 return;
             }
@@ -187,12 +193,23 @@ internal static class Phase3MediaUiHelper
             hub.TriggerUiRefresh();
         };
 
+        hub.MediaHub.RemoteInputReceived += _onRemoteInput;
+        hub.MediaHub.DeadmanReleased += _onDeadmanReleased;
+        hub.MediaHub.RemoteSignalReceived += _onRemoteSignal;
+
         _deadmanCts = new CancellationTokenSource();
         _ = RunDeadmanLoopAsync(hub, _deadmanCts.Token);
     }
 
     public static void DetachRuntime()
     {
+        if (_attachedHub is not null)
+        {
+            if (_onRemoteInput is not null) _attachedHub.MediaHub.RemoteInputReceived -= _onRemoteInput;
+            if (_onDeadmanReleased is not null) _attachedHub.MediaHub.DeadmanReleased -= _onDeadmanReleased;
+            if (_onRemoteSignal is not null) _attachedHub.MediaHub.RemoteSignalReceived -= _onRemoteSignal;
+            _attachedHub = null;
+        }
         StopLocalScreenCast();
         _deadmanCts?.Cancel();
         _deadmanCts?.Dispose();
