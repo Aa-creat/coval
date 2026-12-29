@@ -20,7 +20,10 @@ internal sealed record RemoteNotificationItem(
     string Title,
     string Text,
     long PostTimeMs,
-    bool CanReply);
+    bool CanReply,
+    int PriorityRank = 1,
+    bool IsPinned = false,
+    bool IsSilent = false);
 
 /// <summary>
 /// Offloads large clipboard images (> 256 KiB, up to 20 MiB) to local cache files
@@ -78,6 +81,13 @@ internal static partial class ClipboardBlobHelper
         return ms.Length > 0 ? ms.ToArray() : null;
     }
 
+    public static string FormatSafeUnixMs(long unixMs)
+    {
+        if (unixMs <= 0 || unixMs > 253402300799999L) return DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss");
+        try { return DateTimeOffset.FromUnixTimeMilliseconds(unixMs).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"); }
+        catch { return DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss"); }
+    }
+
     private static bool _notificationsCollapsed;
 
     public static Border BuildNotificationSection(Phase2SynergyHub hub, IReadOnlyList<RemoteNotificationItem> items)
@@ -129,7 +139,7 @@ internal static partial class ClipboardBlobHelper
             topRow.Children.Add(dismissBtn);
             card.Children.Add(topRow);
 
-            string time = DateTimeOffset.FromUnixTimeMilliseconds(n.PostTimeMs).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+            string time = FormatSafeUnixMs(n.PostTimeMs);
             card.Children.Add(new TextBlock { Text = time, FontSize = 10, Opacity = 0.56 });
 
             if (!string.IsNullOrWhiteSpace(n.Title))

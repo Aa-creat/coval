@@ -88,12 +88,10 @@ object AndroidSynergyHub {
     }
 
     fun getAppContext(): Context? = appContext
-
     fun registerSender(peerId: String, sender: (String) -> Unit) {
-        activeSenders[peerId] = sender
-        _onlinePeerIds.value = activeSenders.keys.toSet()
-        notifyDocumentsRootsChanged()
+        activeSenders[peerId] = sender; _onlinePeerIds.value = activeSenders.keys.toSet(); notifyDocumentsRootsChanged()
         appContext?.let { ctx -> mainHandler.post { captureAndOptionallyPushClipboard(ctx, targetSender = sender) } }
+        CovalNotificationListenerService.syncActiveNotificationsSnapshot()
     }
 
     fun unregisterSender(peerId: String, sender: (String) -> Unit) {
@@ -107,10 +105,7 @@ object AndroidSynergyHub {
     fun refreshTrustedPeerMetadata(peerId: String, deviceName: String, platform: String, host: String, port: Int) {
         val ctx = appContext ?: return
         if (dev.coval.app.security.AndroidTrustStore.loadAll(ctx).any { it.deviceId == peerId }) {
-            dev.coval.app.security.AndroidTrustStore.saveOrUpdate(
-                ctx,
-                dev.coval.app.security.TrustedPeer(peerId, deviceName, platform, host, port)
-            )
+            dev.coval.app.security.AndroidTrustStore.saveOrUpdate(ctx, dev.coval.app.security.TrustedPeer(peerId, deviceName, platform, host, port))
             notifyDocumentsRootsChanged()
         }
     }
@@ -166,8 +161,8 @@ object AndroidSynergyHub {
         val hash = sha256Hex(text.replace("\r\n", "\n"))
         val name = dev.coval.app.security.AndroidDeviceInfo.getDeviceName(context)
         recordDedupClipboard(hash, name, text)
-        if (targetSender == null) return
-        val payload = JSONObject().apply { put("text", text); put("sha256", hash); put("sourceDeviceName", name); put("isSensitive", false) }
+        if (targetSender == null || isClipHashAlreadySynced(hash)) return
+        val payload = JSONObject().apply { put("text", text); put("sha256", hash); put("sourceDeviceName", name); put("isSensitive", false); put("historySync", true) }
         ioExecutor.execute { runCatching { targetSender(buildEnvelope("clipboard_push", payload)) } }
     }
 
@@ -334,7 +329,7 @@ object AndroidSynergyHub {
     private fun handleIncomingClipboard(peerId: String, peerName: String, payload: JSONObject) {
         if (payload.optBoolean("isSensitive", false)) return
         val historySync = payload.optBoolean("historySync", false)
-        val source = payload.optString("sourceDeviceName").ifBlank { peerName }; val clipSeq = payload.optLong("clipSeq", 0L); val imgMime = payload.optString("imageMime", "image/png")
+        val source = payload.optString("sourceDeviceName").ifBlank { peerName }; val clipSeq = payload.optLong("clipSeq", 0L); val imgMime = payload.optString("mimeType").ifBlank { payload.optString("imageMime", "image/png") }
         val blobPath = payload.optString("blobPath", "")
         if (blobPath.isNotEmpty()) {
             val blobSize = payload.optLong("blobSize", 0L).coerceIn(1L, 20L * 1024L * 1024L)
@@ -368,7 +363,7 @@ object AndroidSynergyHub {
         markClipHashSynced(ctx, hash, persist = !historySync)
         if (alreadySynced || historySync) return
         if (dev.coval.app.ime.RemoteImeRouter.onRemoteClipboardTextReceived(peerId, text, clipSeq)) return
-        mainHandler.post { runCatching { (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)?.setPrimaryClip(ClipData.newPlainText("Coval", text)) } }
+        mainHandler.post { val ok = runCatching { (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)?.setPrimaryClip(ClipData.newPlainText("Coval", text)) != null }.getOrDefault(false); if (clipSeq > 0L) sendControlToPeer(peerId, "clipboard_ack", JSONObject().put("clipSeq", clipSeq).put("applied", ok)) }
     }
 
     private fun applyIncomingImage(peerId: String, ctx: Context?, bytes: ByteArray, imgMime: String, hash: String, clipSeq: Long) {
@@ -428,6 +423,8 @@ object AndroidSynergyHub {
         synchronized(clipItemsList) {
             clipItemsList.removeAll { it.deviceKey == contentHash || (nowMono - it.createdAtMonoMs) > 86_400_000L }
             clipItemsList.add(0, DeviceClipboardState(contentHash, deviceName, preview, text, time, nowWall, imageBytes, nowMono))
+            while (clipItemsList.size > 50) clipItemsList.removeAt(clipItemsList.lastIndex)
+            var imgBytes = 0L; for (i in clipItemsList.indices) { val b = clipItemsList[i].imageBytes ?: continue; if (imgBytes + b.size > 48L * 1024 * 1024) clipItemsList[i] = clipItemsList[i].copy(imageBytes = null) else imgBytes += b.size }
             _deviceClipboards.value = clipItemsList.toList()
         }
     }

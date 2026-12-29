@@ -14,6 +14,7 @@ namespace Coval.App;
 internal static class SynergyOverlaysHelper
 {
     private static Popup? _activePopup;
+    public static Action? OnBeforeLocalClipboardWrite;
     public static bool IsOverlayOpen => _activePopup?.IsOpen == true;
 
     public static void CloseActiveOverlay()
@@ -145,7 +146,7 @@ internal static class SynergyOverlaysHelper
             content.Children.Add(new TextBlock { Text = $"{item.DeviceName} · {item.TimeText}", FontSize = 11, Opacity = 0.66 });
             var btn = new Button { Content = content, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(12, 10, 12, 10), CornerRadius = new CornerRadius(12) };
             DeviceClipboardState cap = item;
-            btn.Click += (_, _) => CopyItemToClipboard(cap);
+            btn.Click += (_, _) => _ = CopyItemToClipboardAsync(cap);
             weighted.Add((btn, item.ImageBytes is { Length: > 0 } ? 180 : 64 + Math.Min(120, item.Preview.Length)));
         }
         UIElement body = weighted.Count == 0
@@ -190,7 +191,7 @@ internal static class SynergyOverlaysHelper
 
         var meta = new StackPanel { Spacing = 1 };
         meta.Children.Add(new TextBlock { Text = $"{n.AppName} · {n.PeerName}", FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Opacity = 0.85 });
-        string time = DateTimeOffset.FromUnixTimeMilliseconds(n.PostTimeMs).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+        string time = ClipboardBlobHelper.FormatSafeUnixMs(n.PostTimeMs);
         meta.Children.Add(new TextBlock { Text = time, FontSize = 11, Opacity = 0.56 });
         Grid.SetColumn(meta, 0);
         top.Children.Add(meta);
@@ -284,28 +285,43 @@ internal static class SynergyOverlaysHelper
     {
         double availW = Math.Min(960, Math.Max(520, xamlRoot.Size.Width * 0.86));
         int cols = Math.Max(2, (int)(availW / 184));
-        var grid = new Grid { ColumnSpacing = 10, RowSpacing = 10 };
-        for (int c = 0; c < cols; c++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        try
-        {
-            List<DirectoryInfo> dirs = new DirectoryInfo($"{drive}\\").EnumerateDirectories()
-                .Where(d => !d.Name.StartsWith('.') && !d.Name.StartsWith('$')).Take(48).ToList();
-            for (int i = 0; i < dirs.Count; i++)
-            {
-                if (i % cols == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-                string path = dirs[i].FullName;
-                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-                row.Children.Add(new FontIcon { Glyph = "\uE8B7", FontSize = 18 });
-                row.Children.Add(new TextBlock { Text = dirs[i].Name, FontSize = 13, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
-                var btn = new Button { Content = row, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left, Padding = new Thickness(12, 10, 12, 10), CornerRadius = new CornerRadius(10) };
-                btn.Click += (_, _) => { try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { } };
-                Grid.SetRow(btn, i / cols); Grid.SetColumn(btn, i % cols); grid.Children.Add(btn);
-            }
-        }
-        catch { }
+        var container = new StackPanel { Spacing = 10 };
+        container.Children.Add(new TextBlock { Text = "正在加载远端目录...", FontSize = 13, Opacity = 0.72 });
         Button openExplorerBtn = AppLocalState.CreatePrimaryButton($"资源管理器打开 {drive}\\");
         openExplorerBtn.Click += (_, _) => { try { Process.Start(new ProcessStartInfo($"{drive}\\") { UseShellExecute = true }); } catch { } };
-        ShowLightDismissOverlay(xamlRoot, $"文件 · {peerName}", grid, preferredMaxWidth: 980, headerAction: openExplorerBtn);
+        ShowLightDismissOverlay(xamlRoot, $"文件 · {peerName}", container, preferredMaxWidth: 980, headerAction: openExplorerBtn);
+
+        var dq = container.DispatcherQueue;
+        _ = Task.Run(() =>
+        {
+            List<(string Name, string FullName)> dirs = [];
+            try
+            {
+                dirs = new DirectoryInfo($"{drive}\\").EnumerateDirectories()
+                    .Where(d => !d.Name.StartsWith('.') && !d.Name.StartsWith('$')).Take(48)
+                    .Select(d => (d.Name, d.FullName)).ToList();
+            }
+            catch { }
+            dq?.TryEnqueue(() =>
+            {
+                container.Children.Clear();
+                if (dirs.Count == 0) { container.Children.Add(new TextBlock { Text = "暂无可显示目录。", Opacity = 0.68 }); return; }
+                var grid = new Grid { ColumnSpacing = 10, RowSpacing = 10 };
+                for (int c = 0; c < cols; c++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                for (int i = 0; i < dirs.Count; i++)
+                {
+                    if (i % cols == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                    string path = dirs[i].FullName;
+                    var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                    row.Children.Add(new FontIcon { Glyph = "\uE8B7", FontSize = 18 });
+                    row.Children.Add(new TextBlock { Text = dirs[i].Name, FontSize = 13, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+                    var btn = new Button { Content = row, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left, Padding = new Thickness(12, 10, 12, 10), CornerRadius = new CornerRadius(10) };
+                    btn.Click += (_, _) => { try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { } };
+                    Grid.SetRow(btn, i / cols); Grid.SetColumn(btn, i % cols); grid.Children.Add(btn);
+                }
+                container.Children.Add(grid);
+            });
+        });
     }
 
     public static async Task LoadImageAsync(Image target, byte[] bytes)
@@ -315,22 +331,25 @@ internal static class SynergyOverlaysHelper
             using var ras = new InMemoryRandomAccessStream();
             await ras.WriteAsync(bytes.AsBuffer());
             ras.Seek(0);
-            var bmp = new BitmapImage();
+            var bmp = new BitmapImage { DecodePixelWidth = 320 };
             await bmp.SetSourceAsync(ras);
             target.Source = bmp;
         }
         catch { }
     }
 
-    public static void CopyItemToClipboard(DeviceClipboardState item)
+    public static void CopyItemToClipboard(DeviceClipboardState item) => _ = CopyItemToClipboardAsync(item);
+
+    public static async Task CopyItemToClipboardAsync(DeviceClipboardState item)
     {
         try
         {
+            OnBeforeLocalClipboardWrite?.Invoke();
             var pkg = new DataPackage();
             if (item.ImageBytes is { Length: > 0 } imgBytes)
             {
                 var ras = new InMemoryRandomAccessStream();
-                ras.WriteAsync(imgBytes.AsBuffer()).AsTask().GetAwaiter().GetResult();
+                await ras.WriteAsync(imgBytes.AsBuffer());
                 ras.Seek(0);
                 pkg.SetBitmap(RandomAccessStreamReference.CreateFromStream(ras));
             }

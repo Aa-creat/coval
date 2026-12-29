@@ -108,7 +108,7 @@ internal object AndroidClipboardImageHelper {
             put("sourcePeerId", dev.coval.app.security.AndroidIdentityStore.loadOrCreate().deviceId)
             if (clipSeq > 0L) put("clipSeq", clipSeq)
             put("isSensitive", false)
-            put("imageMime", mimeType.ifBlank { "image/png" })
+            put("mimeType", mimeType.ifBlank { "image/png" })
             if (blobPath != null) {
                 put("blobPath", blobPath)
                 put("blobSize", bytes.size.toLong())

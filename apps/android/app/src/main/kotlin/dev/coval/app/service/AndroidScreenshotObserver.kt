@@ -22,6 +22,7 @@ internal object AndroidScreenshotObserver {
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val seenIds = Collections.synchronizedSet(LinkedHashSet<Long>())
+    @Volatile private var lastProcessedId = 0L
     @Volatile private var started = false
     private var pendingCheck: Runnable? = null
 
@@ -70,32 +71,35 @@ internal object AndroidScreenshotObserver {
                 cols,
                 "${MediaStore.Images.Media.DATE_ADDED} >= ?",
                 arrayOf((nowSec - 15L).toString()),
-                "${MediaStore.Images.Media.DATE_ADDED} DESC"
+                "${MediaStore.Images.Media._ID} ASC"
             )?.use { cursor ->
-                if (!cursor.moveToFirst()) return
-                val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID))
-                val name = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)).orEmpty()
-                val mime = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Images.Media.MIME_TYPE)).orEmpty().ifBlank { "image/png" }
-                val size = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE))
-                val relPath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Images.Media.RELATIVE_PATH)).orEmpty()
-                } else ""
-                val isPending = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    cursor.getInt(cursor.getColumnIndexOrThrow(MediaStore.Images.Media.IS_PENDING)) != 0
-                } else false
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID))
+                    if (id <= lastProcessedId) continue
+                    val name = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)).orEmpty()
+                    val mime = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Images.Media.MIME_TYPE)).orEmpty().ifBlank { "image/png" }
+                    val size = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE))
+                    val relPath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Images.Media.RELATIVE_PATH)).orEmpty()
+                    } else ""
+                    val isPending = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        cursor.getInt(cursor.getColumnIndexOrThrow(MediaStore.Images.Media.IS_PENDING)) != 0
+                    } else false
 
-                if (isPending || size <= 0L || size > 20L * 1024L * 1024L) return
-                val combined = "$relPath/$name".lowercase()
-                val isScreenshot = combined.contains("screenshot") || combined.contains("截屏") || combined.contains("截图")
-                if (!isScreenshot) return
-                if (!seenIds.add(id)) return
-                if (seenIds.size > 64) seenIds.remove(seenIds.first())
+                    if (isPending || size <= 0L || size > 20L * 1024L * 1024L) continue
+                    val combined = "$relPath/$name".lowercase()
+                    val isScreenshot = combined.contains("screenshot") || combined.contains("截屏") || combined.contains("截图")
+                    if (!isScreenshot) continue
+                    if (!seenIds.add(id)) continue
+                    lastProcessedId = maxOf(lastProcessedId, id)
+                    if (seenIds.size > 64) seenIds.remove(seenIds.first())
 
-                val uri = Uri.withAppendedPath(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id.toString())
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return
-                if (bytes.isNotEmpty() && !dev.coval.app.ime.RemoteImeRouter.imageDedup.isDuplicateOrRecordBytes(bytes)) {
-                    AndroidSynergyHub.publishLocalImageClipboard(context, bytes) { hash, devName ->
-                        AndroidClipboardImageHelper.buildImageClipboardPayload(context, bytes, mime, hash, devName)
+                    val uri = Uri.withAppendedPath(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id.toString())
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: continue
+                    if (bytes.isNotEmpty() && !dev.coval.app.ime.RemoteImeRouter.imageDedup.isDuplicateOrRecordBytes(bytes)) {
+                        AndroidSynergyHub.publishLocalImageClipboard(context, bytes) { hash, devName ->
+                            AndroidClipboardImageHelper.buildImageClipboardPayload(context, bytes, mime, hash, devName)
+                        }
                     }
                 }
             }

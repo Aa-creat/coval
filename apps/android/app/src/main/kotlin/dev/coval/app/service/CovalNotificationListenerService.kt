@@ -22,6 +22,12 @@ class CovalNotificationListenerService : NotificationListenerService() {
         @Volatile
         private var activeInstance: WeakReference<CovalNotificationListenerService>? = null
         private val replyTargets = ConcurrentHashMap<String, ReplyTarget>()
+        private const val MAX_REPLY_TARGETS = 128
+
+        fun syncActiveNotificationsSnapshot() {
+            val svc = activeInstance?.get() ?: return
+            runCatching { svc.activeNotifications?.take(30)?.forEach { svc.onNotificationPosted(it) } }
+        }
 
         fun performRemoteAction(key: String, action: String, replyText: String?) {
             val svc = activeInstance?.get() ?: return
@@ -49,6 +55,7 @@ class CovalNotificationListenerService : NotificationListenerService() {
         super.onListenerConnected()
         activeInstance = WeakReference(this)
         AndroidSynergyHub.init(applicationContext)
+        syncActiveNotificationsSnapshot()
     }
 
     override fun onListenerDisconnected() {
@@ -69,14 +76,17 @@ class CovalNotificationListenerService : NotificationListenerService() {
         if (title.isEmpty() && text.isEmpty()) return
 
         val replyAction = findReplyTarget(n)
-        if (replyAction != null) replyTargets[item.key] = replyAction else replyTargets.remove(item.key)
+        if (replyAction != null) {
+            if (replyTargets.size >= MAX_REPLY_TARGETS) replyTargets.keys.firstOrNull()?.let { replyTargets.remove(it) }
+            replyTargets[item.key] = replyAction
+        } else replyTargets.remove(item.key)
 
         val appName = runCatching {
             val ai = packageManager.getApplicationInfo(item.packageName, 0)
             packageManager.getApplicationLabel(ai).toString()
         }.getOrDefault(item.packageName)
 
-        val isPinned = item.isOngoing || (n.flags and Notification.FLAG_NO_CLEAR) != 0
+        val isPinned = (n.flags and Notification.FLAG_NO_CLEAR) != 0
         val importance = runCatching {
             val rank = Ranking()
             if (currentRanking?.getRanking(item.key, rank) == true) rank.importance else 3

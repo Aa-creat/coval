@@ -36,19 +36,26 @@ class CovalAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         if (instance === this) instance = null
         super.onDestroy()
     }
 
-    // WinCastInputForwarder sends [0, 1]; RemoteInputOverlay sends [0, 65535].
-    // Normalize both unit scales until the cross-platform input contract unifies them.
-    private fun normalizeCoord(raw: Double): Float {
-        val scaled = if (raw > 1.0) raw / 65535.0 else raw
+    // Explicit coordSpace ("u16" vs "norm") avoids ambiguity at raw == 1.0.
+    // Fallback: integer values >= 1.0 when coordSpace is absent are treated as u16 [0..65535]
+    // unless explicitly normalized fractional values in [0, 1).
+    private fun normalizeCoord(raw: Double, coordSpace: String = ""): Float {
+        val scaled = when (coordSpace) {
+            "u16" -> raw / 65535.0
+            "norm" -> raw
+            else -> if (raw > 1.0 || (raw == 1.0 && coordSpace != "norm")) raw / 65535.0 else raw
+        }
         return scaled.toFloat().coerceIn(0f, 1f)
     }
 
     private fun handleInput(payload: JSONObject) {
         val kind = payload.optString("kind")
+        val coordSpace = payload.optString("coordSpace", "")
         val (w, h) = AndroidScreenCastEngine.getRealDisplaySize(this)
         val sw = w.coerceAtLeast(1).toFloat()
         val sh = h.coerceAtLeast(1).toFloat()
@@ -58,8 +65,8 @@ class CovalAccessibilityService : AccessibilityService() {
                 val nx = payload.optDouble("x", Double.NaN)
                 val ny = payload.optDouble("y", Double.NaN)
                 if (!nx.isNaN() && !ny.isNaN()) {
-                    lastX = normalizeCoord(nx) * sw
-                    lastY = normalizeCoord(ny) * sh
+                    lastX = normalizeCoord(nx, coordSpace) * sw
+                    lastY = normalizeCoord(ny, coordSpace) * sh
                 }
             }
             "mouse_btn" -> {
@@ -68,8 +75,8 @@ class CovalAccessibilityService : AccessibilityService() {
                 val nx = payload.optDouble("x", Double.NaN)
                 val ny = payload.optDouble("y", Double.NaN)
                 if (!nx.isNaN() && !ny.isNaN()) {
-                    lastX = normalizeCoord(nx) * sw
-                    lastY = normalizeCoord(ny) * sh
+                    lastX = normalizeCoord(nx, coordSpace) * sw
+                    lastY = normalizeCoord(ny, coordSpace) * sh
                 }
                 if (code == 2) {
                     if (!down) performGlobalAction(GLOBAL_ACTION_BACK)
@@ -146,21 +153,45 @@ class CovalAccessibilityService : AccessibilityService() {
     
         fun injectTextFallback(text: String): Boolean {
             val svc = instance ?: return false
-            val focused = svc.rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
-            val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
-            val ok = focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-            @Suppress("DEPRECATION")
-            focused.recycle()
-            return ok
+            return runOnMainSync(svc) {
+                val root = svc.rootInActiveWindow ?: return@runOnMainSync false
+                var focused: AccessibilityNodeInfo? = null
+                try {
+                    focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@runOnMainSync false
+                    val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
+                    focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                } finally {
+                    @Suppress("DEPRECATION") runCatching { focused?.recycle() }
+                    @Suppress("DEPRECATION") runCatching { root.recycle() }
+                }
+            }
         }
 
         fun performPasteFallback(): Boolean {
             val svc = instance ?: return false
-            val focused = svc.rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
-            val ok = focused.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-            @Suppress("DEPRECATION")
-            focused.recycle()
-            return ok
+            return runOnMainSync(svc) {
+                val root = svc.rootInActiveWindow ?: return@runOnMainSync false
+                var focused: AccessibilityNodeInfo? = null
+                try {
+                    focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@runOnMainSync false
+                    focused.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                } finally {
+                    @Suppress("DEPRECATION") runCatching { focused?.recycle() }
+                    @Suppress("DEPRECATION") runCatching { root.recycle() }
+                }
+            }
+        }
+
+        private fun runOnMainSync(svc: CovalAccessibilityService, block: () -> Boolean): Boolean {
+            if (Looper.myLooper() == Looper.getMainLooper()) return runCatching(block).getOrDefault(false)
+            val latch = java.util.concurrent.CountDownLatch(1)
+            var result = false
+            svc.mainHandler.post {
+                result = runCatching(block).getOrDefault(false)
+                latch.countDown()
+            }
+            latch.await(1_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
+            return result
         }
 }
 }
