@@ -15,8 +15,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -79,13 +81,15 @@ internal fun AllPhotosGalleryPage(
         if (photos.isEmpty()) {
             Text("暂无照片", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
-            LazyColumn(
+            LazyVerticalGrid(
+                columns = if (isExpandedScreen) GridCells.Adaptive(148.dp) else GridCells.Fixed(2),
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 84.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(groups, key = { it.dateKey }) { group ->
-                    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                groups.forEach { group ->
+                    item(key = "hdr-${group.dateKey}", span = { GridItemSpan(maxLineSpan) }) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -104,44 +108,15 @@ internal fun AllPhotosGalleryPage(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        if (isExpandedScreen) {
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                group.photos.forEach { entry ->
-                                    RemotePhotoThumbCard(
-                                        peerId = peerId,
-                                        entry = entry,
-                                        onClick = { onOpenFile(entry) },
-                                        fillWidth = false,
-                                        onLongClick = { startCovalFileDragOut(view, context, peerId, entry) }
-                                    )
-                                }
-                            }
-                        } else {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                group.photos.chunked(2).forEach { rowPhotos ->
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        rowPhotos.forEach { entry ->
-                                            RemotePhotoThumbCard(
-                                                peerId = peerId,
-                                                entry = entry,
-                                                onClick = { onOpenFile(entry) },
-                                                modifier = Modifier.weight(1f),
-                                                fillWidth = true,
-                                                onLongClick = { startCovalFileDragOut(view, context, peerId, entry) }
-                                            )
-                                        }
-                                        if (rowPhotos.size == 1) Spacer(modifier = Modifier.weight(1f))
-                                    }
-                                }
-                            }
-                        }
+                    }
+                    items(group.photos, key = { it.posixPath }) { entry ->
+                        RemotePhotoThumbCard(
+                            peerId = peerId,
+                            entry = entry,
+                            onClick = { onOpenFile(entry) },
+                            fillWidth = true,
+                            onLongClick = { startCovalFileDragOut(view, context, peerId, entry) }
+                        )
                     }
                 }
             }
@@ -155,7 +130,7 @@ private fun groupPhotosByDay(photos: List<RemoteVfsEntry>): List<TimelineDayGrou
     val todayKey = keyFmt.format(Date())
     val yesterdayKey = keyFmt.format(Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }.time)
     val grouped = LinkedHashMap<String, MutableList<RemoteVfsEntry>>()
-    for (p in photos) {
+    for (p in photos.sortedByDescending { it.modifiedMs }) {
         val k = if (p.modifiedMs > 0L) keyFmt.format(Date(p.modifiedMs)) else "unknown"
         grouped.getOrPut(k) { ArrayList() }.add(p)
     }

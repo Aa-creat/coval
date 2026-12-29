@@ -64,11 +64,14 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
     public void AttachUiDispatcher(DispatcherQueue dispatcher)
     {
         _dispatcher = dispatcher;
+        SynergyOverlaysHelper.OnBeforeLocalClipboardWrite = () => SuppressLocalClipEcho(1500);
         if (!_clipboardHooked) { _clipboardHooked = true; Clipboard.ContentChanged += OnLocalClipboardChanged; Clipboard.HistoryChanged += OnLocalClipboardHistoryChanged; }
         if (_winFspHost.IsAvailable) WinFspDriveHost.CleanupLegacyCloudSyncEntry();
         Phase3MediaUiHelper.AttachRuntime(this);
         _dispatcher.TryEnqueue(async () => { try { await LoadWindowsClipboardHistoryAsync(); await CaptureLocalClipboardAsync(targetTransport: null, broadcastAll: false); } catch { } });
     }
+
+    public void SuppressLocalClipEcho(long durationMs = 1500) => _suppressLocalClipEchoUntilMonoMs = Environment.TickCount64 + durationMs;
 
     public string? GetMountPoint(string peerId) => _winFspHost.GetMountPoint(peerId);
     public string GetPeerPlatform(string peerId) => _peerPlatforms.TryGetValue(peerId, out string? p) ? p : "android";
@@ -98,15 +101,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
         }
         _dispatcher?.TryEnqueue(async () =>
         {
-            try
-            {
-                await LoadWindowsClipboardHistoryAsync();
-                await CaptureLocalClipboardAsync(targetTransport: null, broadcastAll: false);
-                List<DeviceClipboardState> snap;
-                lock (_clipLock) { PruneExpiredClipboardsLocked(); snap = _clipItems.Take(15).Reverse().ToList(); }
-                await ClipboardBlobHelper.SyncHistoryToPeerAsync(transport, snap, SendClipPayloadAsync);
-            }
-            catch { }
+            try { await LoadWindowsClipboardHistoryAsync(); await CaptureLocalClipboardAsync(null, false); List<DeviceClipboardState> snap; lock (_clipLock) { PruneExpiredClipboardsLocked(); snap = _clipItems.Take(15).Reverse().ToList(); } await ClipboardBlobHelper.SyncHistoryToPeerAsync(transport, snap, SendClipPayloadAsync); } catch { }
         });
     }
 
@@ -125,11 +120,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
             var cts = new CancellationTokenSource();
             if (_pendingUnmounts.TryRemove(peerId, out var old)) { try { old.Cancel(); old.Dispose(); } catch { } }
             _pendingUnmounts[peerId] = cts;
-            _ = Task.Run(async () =>
-            {
-                try { await Task.Delay(20_000, cts.Token).ConfigureAwait(false); if (!_activeTransports.ContainsKey(peerId) && _pendingUnmounts.TryRemove(new KeyValuePair<string, CancellationTokenSource>(peerId, cts))) { _winFspHost.UnmountDevice(peerId); _dispatcher?.TryEnqueue(() => StateChanged?.Invoke()); } }
-                catch { }
-            });
+            _ = Task.Run(async () => { try { await Task.Delay(20_000, cts.Token).ConfigureAwait(false); if (!_activeTransports.ContainsKey(peerId) && _pendingUnmounts.TryRemove(new KeyValuePair<string, CancellationTokenSource>(peerId, cts))) { _winFspHost.UnmountDevice(peerId); _dispatcher?.TryEnqueue(() => StateChanged?.Invoke()); } } catch { } finally { try { cts.Dispose(); } catch { } } });
             _dispatcher?.TryEnqueue(() => StateChanged?.Invoke());
         }
     }
@@ -199,7 +190,8 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
             _notifications.RemoveAll(n => n.PeerId == peerId && n.Key == ev.Key);
             if (ev.Action != "removed")
             {
-                _notifications.Insert(0, new RemoteNotificationItem(peerId, peerName, ev.Key, ev.AppName, ev.Title, ev.Text, ev.PostTimeMs, ev.CanReply));
+                _notifications.Insert(0, new RemoteNotificationItem(peerId, peerName, ev.Key, ev.AppName, ev.Title, ev.Text, ev.PostTimeMs, ev.CanReply, ev.PriorityRank, ev.IsPinned, ev.IsSilent));
+                _notifications.Sort((a, b) => { int c = b.IsPinned.CompareTo(a.IsPinned); if (c != 0) return c; c = b.PriorityRank.CompareTo(a.PriorityRank); return c != 0 ? c : b.PostTimeMs.CompareTo(a.PostTimeMs); });
                 if (_notifications.Count > 30) _notifications.RemoveRange(30, _notifications.Count - 30);
             }
         }
@@ -250,7 +242,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
         _dispatcher?.TryEnqueue(() =>
         {
             bool ok = true;
-            if (isNewText && !msg.HistorySync) { try { var pkg = new DataPackage(); pkg.SetText(msg.Text); Clipboard.SetContent(pkg); } catch (Exception ex) { ok = false; Debug.WriteLine($"[SynergyHub] SetClipboardText failed: {ex.Message}"); } }
+            if (isNewText && !msg.HistorySync) { try { SuppressLocalClipEcho(1500); var pkg = new DataPackage(); pkg.SetText(msg.Text); Clipboard.SetContent(pkg); } catch (Exception ex) { ok = false; Debug.WriteLine($"[SynergyHub] SetClipboardText failed: {ex.Message}"); } }
             StateChanged?.Invoke();
             SendClipAck(peerId, msg, ok);
         });
@@ -437,6 +429,9 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
     {
         long nowMono = MonotonicClock.NowMs();
         _clipItems.RemoveAll(x => x.CreatedAtMonoMs > 0 ? (nowMono - x.CreatedAtMonoMs) > 86_400_000L : x.CreatedAtMs < DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 86_400_000L);
+        if (_clipItems.Count > 50) _clipItems.RemoveRange(50, _clipItems.Count - 50);
+        long imgBytes = 0;
+        for (int i = 0; i < _clipItems.Count; i++) { if (_clipItems[i].ImageBytes is { Length: > 0 } b) { if (imgBytes + b.Length > 48L * 1024 * 1024) _clipItems[i] = _clipItems[i] with { ImageBytes = null }; else imgBytes += b.Length; } }
     }
 
     public ValueTask SendMediaSignalAsync(string peerId, RtcSignalPayload signal) =>

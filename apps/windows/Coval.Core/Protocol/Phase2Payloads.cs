@@ -25,7 +25,10 @@ public sealed record NotificationEventPayload(
     [property: JsonPropertyName("title")] string Title,
     [property: JsonPropertyName("text")] string Text,
     [property: JsonPropertyName("postTimeMs")] long PostTimeMs,
-    [property: JsonPropertyName("canReply")] bool CanReply);
+    [property: JsonPropertyName("canReply")] bool CanReply,
+    [property: JsonPropertyName("priorityRank")] int PriorityRank = 1,
+    [property: JsonPropertyName("isPinned")] bool IsPinned = false,
+    [property: JsonPropertyName("isSilent")] bool IsSilent = false);
 
 public sealed record NotificationActionPayload(
     [property: JsonPropertyName("key")] string Key,
