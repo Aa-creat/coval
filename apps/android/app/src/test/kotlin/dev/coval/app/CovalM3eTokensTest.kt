@@ -60,12 +60,16 @@ class CovalM3eTokensTest {
     fun motionTokensSeparateSpatialOvershootFromZeroOvershootEffects() {
         val fastSpatial = CovalMotion.fastSpatialSpec<Float>() as SpringSpec<Float>
         val defaultSpatial = CovalMotion.defaultSpatialSpec<Float>() as SpringSpec<Float>
+        val slowSpatial = CovalMotion.slowSpatialSpec<Float>() as SpringSpec<Float>
         val fastEffects = CovalMotion.fastEffectsSpec<Float>() as SpringSpec<Float>
         val defaultEffects = CovalMotion.defaultEffectsSpec<Float>() as SpringSpec<Float>
         val slowEffects = CovalMotion.slowEffectsSpec<Float>() as SpringSpec<Float>
 
         assertTrue("Spatial spring should allow controlled overshoot", fastSpatial.dampingRatio < 1.0f)
         assertTrue("Spatial spring should allow controlled overshoot", defaultSpatial.dampingRatio < 1.0f)
+        assertTrue("Spatial spring should allow controlled overshoot", slowSpatial.dampingRatio < 1.0f)
+        assertTrue(fastSpatial.stiffness > defaultSpatial.stiffness)
+        assertTrue(defaultSpatial.stiffness > slowSpatial.stiffness)
         assertEquals(1.0f, fastEffects.dampingRatio, 1e-6f)
         assertEquals(1.0f, defaultEffects.dampingRatio, 1e-6f)
         assertEquals(1.0f, slowEffects.dampingRatio, 1e-6f)

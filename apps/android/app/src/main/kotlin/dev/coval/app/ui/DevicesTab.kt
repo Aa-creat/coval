@@ -61,7 +61,7 @@ fun DevicesTab(
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useTwoPane = widthClass.usesTwoPaneDevices && maxWidth >= 600.dp
-        val peerColumns = widthClass.devicesPeerColumns
+        val peerColumns = if (widthClass.devicesPeerColumns > 1 && maxWidth >= 1100.dp) widthClass.devicesPeerColumns else 1
 
         if (useTwoPane) {
             Row(
