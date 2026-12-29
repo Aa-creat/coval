@@ -133,15 +133,20 @@ class BleDoorbellController(
                     details = mapOf("bytes" to value.size.toString())
                 )
                 if (isHelloProbe) return
+                val trustedPeers = dev.coval.app.security.AndroidTrustStore.loadAll(context)
+                val authenticatedPeer = verifySignedBleWake(trustedPeers, value)
+                if (authenticatedPeer == null) {
+                    blackBox.log(SystemClock.elapsedRealtime(), "warn", "transport", "ble_doorbell_unauthenticated_rejected", details = mapOf("bytes" to value.size.toString()))
+                    return
+                }
+                lastAuthenticatedBlePeerId = authenticatedPeer.deviceId
                 if (isP2pReq) {
                     WifiDirectLinkManager.invalidateCache()
                     Thread({ WifiDirectLinkManager.ensureGroupOwnerBlocking(context, blackBox = blackBox) }, "CovalP2pGo").apply { isDaemon = true; start() }
                 }
-                dev.coval.app.security.AndroidTrustStore.loadAll(context).forEach { p ->
-                    val hasLan = dev.coval.app.service.UsbHandshakeRunner.hasActiveClient(p.deviceId) ||
-                        dev.coval.app.service.AndroidPeerServer.hasActiveInbound(p.deviceId)
-                    if (!hasLan) WanAutoDialCoordinator.pollIncomingOfferAsync(context, p.deviceId)
-                }
+                val hasLan = dev.coval.app.service.UsbHandshakeRunner.hasActiveClient(authenticatedPeer.deviceId) ||
+                    dev.coval.app.service.AndroidPeerServer.hasActiveInbound(authenticatedPeer.deviceId)
+                if (!hasLan) WanAutoDialCoordinator.pollIncomingOfferAsync(context, authenticatedPeer.deviceId)
                 onWakeInviteReceived(value)
             }
         }
@@ -154,12 +159,49 @@ class BleDoorbellController(
             characteristic: BluetoothGattCharacteristic
         ) {
             if (characteristic.uuid == P2P_CRED_CHAR_UUID) {
-                val payload = WifiDirectLinkManager.currentCredentials()?.encodeBlePayload() ?: ByteArray(0)
+                val peerId = lastAuthenticatedBlePeerId
+                val plain = if (peerId != null) WifiDirectLinkManager.currentCredentials()?.encodeBlePayload() else null
+                val payload = if (peerId != null && plain != null && plain.isNotEmpty()) {
+                    val myId = dev.coval.app.security.AndroidIdentityStore.loadOrCreate().deviceId
+                    val pairKey = WanAutoDialCoordinator.derivePairKey32(myId, peerId, context)
+                    runCatching { encryptBleCreds(pairKey, plain) }.getOrDefault(ByteArray(0))
+                } else ByteArray(0)
                 val slice = if (offset in 0..payload.size) payload.copyOfRange(offset, payload.size) else ByteArray(0)
-                runCatching { gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, slice) }
+                runCatching { gattServer?.sendResponse(device, requestId, if (payload.isNotEmpty()) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION, offset, slice) }
             } else {
                 runCatching { gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null) }
             }
+        }
+    }
+
+    @Volatile
+    private var lastAuthenticatedBlePeerId: String? = null
+
+    private fun verifySignedBleWake(trustedPeers: List<dev.coval.app.security.TrustedPeer>, payload: ByteArray): dev.coval.app.security.TrustedPeer? {
+        if (payload.size < 28) return null
+        val myId = dev.coval.app.security.AndroidIdentityStore.loadOrCreate().deviceId
+        val prefixHex = payload.copyOfRange(4, 12).joinToString("") { "%02x".format(it) }
+        val peer = trustedPeers.firstOrNull { it.deviceId.startsWith(prefixHex, ignoreCase = true) } ?: return null
+        val key = WanAutoDialCoordinator.derivePairKey32(myId, peer.deviceId, context)
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256").apply {
+            init(javax.crypto.spec.SecretKeySpec(key, "HmacSHA256"))
+            update(payload, 0, payload.size - 16)
+        }.doFinal()
+        var diff = 0
+        for (i in 0 until 16) diff = diff or (mac[i].toInt() xor payload[payload.size - 16 + i].toInt())
+        return if (diff == 0) peer else null
+    }
+
+    private fun encryptBleCreds(key32: ByteArray, plain: ByteArray): ByteArray {
+        val nonce = ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(javax.crypto.Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(key32, "AES"), javax.crypto.spec.GCMParameterSpec(128, nonce))
+            updateAAD("coval-ble-p2p-v5".toByteArray(Charsets.UTF_8))
+        }
+        val ct = cipher.doFinal(plain)
+        return ByteArray(nonce.size + ct.size).apply {
+            System.arraycopy(nonce, 0, this, 0, nonce.size)
+            System.arraycopy(ct, 0, this, nonce.size, ct.size)
         }
     }
 

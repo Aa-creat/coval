@@ -67,7 +67,8 @@ public sealed class DeviceIdentity : IDisposable
 public sealed record TrustedPeerRecord(
     string DeviceId,
     string DisplayName,
-    long PairedAtMonoMs);
+    long PairedAtMonoMs,
+    string? PairSecretHex = null);
 
 public sealed class TrustStore
 {
@@ -91,7 +92,7 @@ public sealed class TrustStore
         }
     }
 
-    public void Trust(string deviceId, string displayName, long monoMs)
+    public void Trust(string deviceId, string displayName, long monoMs, string? pairSecretHex = null)
     {
         if (string.IsNullOrWhiteSpace(deviceId))
         {
@@ -103,7 +104,34 @@ public sealed class TrustStore
             {
                 throw new InvalidOperationException($"Peer {deviceId} is revoked and cannot be trusted.");
             }
-            _trusted[deviceId] = new TrustedPeerRecord(deviceId, displayName, monoMs);
+            string? existingSecret = _trusted.TryGetValue(deviceId, out var prev) ? prev.PairSecretHex : null;
+            string? resolvedSecret = !string.IsNullOrWhiteSpace(pairSecretHex) ? pairSecretHex : existingSecret;
+            _trusted[deviceId] = new TrustedPeerRecord(deviceId, displayName, monoMs, resolvedSecret);
+        }
+    }
+
+    public bool TryGetPairSecret(string deviceId, out byte[] secret32)
+    {
+        lock (_gate)
+        {
+            if (!_revoked.Contains(deviceId) && _trusted.TryGetValue(deviceId, out var rec) &&
+                !string.IsNullOrWhiteSpace(rec.PairSecretHex) && rec.PairSecretHex.Length == 64)
+            {
+                try { secret32 = Convert.FromHexString(rec.PairSecretHex); return secret32.Length == 32; }
+                catch { }
+            }
+        }
+        secret32 = [];
+        return false;
+    }
+
+    public void SetPairSecret(string deviceId, byte[] secret32)
+    {
+        if (secret32.Length != 32) return;
+        lock (_gate)
+        {
+            if (!_revoked.Contains(deviceId) && _trusted.TryGetValue(deviceId, out var rec))
+                _trusted[deviceId] = rec with { PairSecretHex = Convert.ToHexStringLower(secret32) };
         }
     }
 
@@ -130,6 +158,29 @@ public sealed class TrustStore
         lock (_gate)
         {
             return [.. _trusted.Values];
+        }
+    }
+
+    public IReadOnlyList<string> ListRevoked()
+    {
+        lock (_gate)
+        {
+            return [.. _revoked];
+        }
+    }
+
+    public void LoadRevoked(IEnumerable<string> revokedIds)
+    {
+        lock (_gate)
+        {
+            foreach (string id in revokedIds)
+            {
+                if (id.Length == 64)
+                {
+                    _trusted.Remove(id);
+                    _revoked.Add(id);
+                }
+            }
         }
     }
 }

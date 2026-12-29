@@ -95,57 +95,14 @@ internal static class AppLocalState
         File.WriteAllLines(path, lines);
     }
 
-    public static DeviceIdentity LoadOrCreatePersistentIdentity()
-    {
-        string pfxPath = Path.Combine(GetDataDir(), "identity.pfx");
-        if (File.Exists(pfxPath))
-        {
-            try
-            {
-                byte[] pfx = File.ReadAllBytes(pfxPath);
-                X509Certificate2 cert = X509CertificateLoader.LoadPkcs12(
-                    pfx,
-                    password: null,
-                    X509KeyStorageFlags.Exportable | X509KeyStorageFlags.UserKeySet);
-                return new DeviceIdentity(cert);
-            }
-            catch { }
-        }
+    public static DeviceIdentity LoadOrCreatePersistentIdentity() =>
+        AppIdentityStorage.LoadOrCreatePersistentIdentity(GetDataDir());
 
-        DeviceIdentity created = DeviceIdentity.Generate(Environment.MachineName);
-        try
-        {
-            byte[] pfx = created.Certificate.Export(X509ContentType.Pfx);
-            File.WriteAllBytes(pfxPath, pfx);
-        }
-        catch { }
-        return created;
-    }
+    public static void LoadTrustStore(TrustStore trustStore) =>
+        AppIdentityStorage.LoadTrustStore(GetDataDir(), trustStore);
 
-    public static void LoadTrustStore(TrustStore trustStore)
-    {
-        string storePath = Path.Combine(GetDataDir(), "trust-store.txt");
-        if (!File.Exists(storePath)) return;
-        foreach (string line in File.ReadAllLines(storePath))
-        {
-            int sep = line.IndexOf('|');
-            if (sep <= 0) continue;
-            string id = line[..sep].Trim();
-            string name = line[(sep + 1)..].Trim();
-            if (id.Length == 64 && name.Length > 0)
-            {
-                trustStore.Trust(id, name, Environment.TickCount64);
-            }
-        }
-    }
-
-    public static void SaveTrustStore(TrustStore trustStore)
-    {
-        string storePath = Path.Combine(GetDataDir(), "trust-store.txt");
-        IReadOnlyList<TrustedPeerRecord> trusted = trustStore.ListTrusted();
-        IEnumerable<string> lines = trusted.Select(p => $"{p.DeviceId}|{p.DisplayName.Replace('|', ' ')}");
-        File.WriteAllLines(storePath, lines);
-    }
+    public static void SaveTrustStore(TrustStore trustStore) =>
+        AppIdentityStorage.SaveTrustStore(GetDataDir(), trustStore);
 
     public static (string Ip, IPAddress? Broadcast) ResolvePhysicalLanIpv4()
     {

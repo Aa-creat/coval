@@ -61,9 +61,21 @@ object WanAutoDialCoordinator {
         notifyStateChanged()
     }
 
-    fun derivePairKey32(localDeviceId: String, remoteDeviceId: String): ByteArray {
+    fun derivePairKey32(localDeviceId: String, remoteDeviceId: String, context: Context? = null): ByteArray {
         val (a, b) = if (localDeviceId <= remoteDeviceId) localDeviceId to remoteDeviceId else remoteDeviceId to localDeviceId
-        return MessageDigest.getInstance("SHA-256").digest("coval-pair-v5|$a|$b".toByteArray(Charsets.UTF_8))
+        val salt = MessageDigest.getInstance("SHA-256").digest("coval-pair-v5|$a|$b".toByteArray(Charsets.UTF_8))
+        val secret32 = context?.let { AndroidTrustStore.getPairSecret(it, remoteDeviceId) }
+        if (secret32 != null && secret32.size == 32) {
+            val prk = javax.crypto.Mac.getInstance("HmacSHA256").apply {
+                init(javax.crypto.spec.SecretKeySpec(salt, "HmacSHA256"))
+            }.doFinal(secret32)
+            return javax.crypto.Mac.getInstance("HmacSHA256").apply {
+                init(javax.crypto.spec.SecretKeySpec(prk, "HmacSHA256"))
+                update("coval-wan-key-v5".toByteArray(Charsets.UTF_8))
+                update(1.toByte())
+            }.doFinal()
+        }
+        return salt
     }
 
     private fun clientPfx(context: Context): File? =

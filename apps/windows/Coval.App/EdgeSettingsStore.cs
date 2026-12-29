@@ -90,6 +90,43 @@ internal static partial class EdgeSettingsStore
         catch { return string.Empty; }
     }
 
+    internal static unsafe byte[] ProtectBytes(byte[] plain)
+    {
+        if (plain.Length == 0) return [];
+        fixed (byte* pIn = plain)
+        {
+            var inBlob = new DATA_BLOB { cbData = (uint)plain.Length, pbData = (nint)pIn };
+            if (!CryptProtectData(in inBlob, "CovalSecret", nint.Zero, nint.Zero, nint.Zero, CryptProtectUiForbidden, out DATA_BLOB outBlob))
+                return [];
+            try
+            {
+                byte[] cipher = new byte[outBlob.cbData];
+                Marshal.Copy(outBlob.pbData, cipher, 0, cipher.Length);
+                return cipher;
+            }
+            finally { _ = LocalFree(outBlob.pbData); }
+        }
+    }
+
+    internal static unsafe bool TryUnprotectBytes(byte[] cipher, out byte[] plain)
+    {
+        plain = [];
+        if (cipher.Length == 0) return false;
+        fixed (byte* pIn = cipher)
+        {
+            var inBlob = new DATA_BLOB { cbData = (uint)cipher.Length, pbData = (nint)pIn };
+            if (!CryptUnprotectData(in inBlob, nint.Zero, nint.Zero, nint.Zero, nint.Zero, CryptProtectUiForbidden, out DATA_BLOB outBlob))
+                return false;
+            try
+            {
+                plain = new byte[outBlob.cbData];
+                Marshal.Copy(outBlob.pbData, plain, 0, plain.Length);
+                return true;
+            }
+            finally { _ = LocalFree(outBlob.pbData); }
+        }
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct DATA_BLOB { public uint cbData; public nint pbData; }
 
