@@ -270,13 +270,14 @@ public sealed class CvdtDataClientPool : IDisposable
 
     private async Task<CvdtReadResult> FetchAndCacheBlockAsync(BlockCacheKey key, int blockSize, ushort priority, CancellationToken ct)
     {
+        long pathVer = _diskCache.GetPathVersion(key.PeerId, key.PosixPath);
         try
         {
             CvdtReadResult res = await ExecuteRawReadWithRetryAsync(key.PeerId, key.PosixPath, key.BlockIndex * blockSize, blockSize, priority, ct).ConfigureAwait(false);
-            if (res.Ok)
+            if (res.Ok && _diskCache.GetPathVersion(key.PeerId, key.PosixPath) == pathVer)
             {
                 PutCache(key, res.Data, res.Eof);
-                _diskCache.Put(key.PeerId, key.PosixPath, key.FileSize, key.MtimeMs, key.BlockIndex, res.Data, res.Eof);
+                _diskCache.Put(key.PeerId, key.PosixPath, key.FileSize, key.MtimeMs, key.BlockIndex, res.Data, res.Eof, pathVer);
             }
             return res;
         }

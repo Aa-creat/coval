@@ -18,6 +18,8 @@ public sealed class VfsDiskBlockCache
     private readonly Dictionary<string, LinkedListNode<DiskEntry>> _byKey = new(StringComparer.Ordinal);
     private readonly Dictionary<string, HashSet<string>> _keysByPath = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _pathGenerations = new(StringComparer.Ordinal);
+    private long _clearVersion;
+    private long _nextVersion;
     private long _totalBytes;
 
     public long TotalBytes
@@ -28,6 +30,15 @@ public sealed class VfsDiskBlockCache
     public int EntryCount
     {
         get { lock (_lock) { return _byKey.Count; } }
+    }
+
+    private long GetVersionLocked(string pathHash) =>
+        _pathGenerations.TryGetValue(pathHash, out long g) ? g : _clearVersion;
+
+    public long GetPathVersion(string peerId, string posixPath)
+    {
+        string pathHash = BuildPathHash(peerId, posixPath);
+        lock (_lock) { return GetVersionLocked(pathHash); }
     }
 
     public VfsDiskBlockCache(string? rootDir = null, long maxBytes = DefaultMaxBytes)
@@ -56,7 +67,7 @@ public sealed class VfsDiskBlockCache
         long genSnapshot;
         lock (_lock)
         {
-            _pathGenerations.TryGetValue(pathHash, out genSnapshot);
+            genSnapshot = GetVersionLocked(pathHash);
             if (_byKey.TryGetValue(key, out var node))
             {
                 _lru.Remove(node);
@@ -76,8 +87,7 @@ public sealed class VfsDiskBlockCache
             data = raw.Length == 1 ? [] : raw.AsSpan(1).ToArray();
             lock (_lock)
             {
-                _pathGenerations.TryGetValue(pathHash, out long currentGen);
-                if (currentGen != genSnapshot)
+                if (GetVersionLocked(pathHash) != genSnapshot)
                 {
                     // Path was invalidated while reading from disk; do not resurrect entry.
                     data = [];
@@ -103,7 +113,8 @@ public sealed class VfsDiskBlockCache
         long mtimeMs,
         long blockIndex,
         ReadOnlySpan<byte> data,
-        bool eof)
+        bool eof,
+        long? expectedVersion = null)
     {
         int rawLen = data.Length + 1;
         if (rawLen > _maxBytes) return;
@@ -112,7 +123,7 @@ public sealed class VfsDiskBlockCache
         string finalPath = Path.Combine(_rootDir, key + ".blk");
         string tempPath = Path.Combine(_rootDir, $"{key}.{Guid.NewGuid():N}.tmp");
         long genSnapshot;
-        lock (_lock) { _pathGenerations.TryGetValue(pathHash, out genSnapshot); }
+        lock (_lock) { long cur = GetVersionLocked(pathHash); genSnapshot = expectedVersion ?? cur; if (cur != genSnapshot) return; }
         try
         {
             Directory.CreateDirectory(_rootDir);
@@ -122,8 +133,7 @@ public sealed class VfsDiskBlockCache
             File.WriteAllBytes(tempPath, buf);
             lock (_lock)
             {
-                _pathGenerations.TryGetValue(pathHash, out long currentGen);
-                if (currentGen != genSnapshot)
+                if (GetVersionLocked(pathHash) != genSnapshot)
                 {
                     TryDeleteQuietly(tempPath);
                     return;
@@ -145,7 +155,7 @@ public sealed class VfsDiskBlockCache
         List<string>? keys = null;
         lock (_lock)
         {
-            _pathGenerations[pathHash] = (_pathGenerations.TryGetValue(pathHash, out long prev) ? prev : 0) + 1;
+            _pathGenerations[pathHash] = ++_nextVersion;
             if (_keysByPath.Remove(pathHash, out var set))
             {
                 keys = [.. set];
@@ -166,6 +176,7 @@ public sealed class VfsDiskBlockCache
             _lru.Clear();
             _byKey.Clear();
             _keysByPath.Clear();
+            _clearVersion = ++_nextVersion;
             _pathGenerations.Clear();
             _totalBytes = 0;
         }
