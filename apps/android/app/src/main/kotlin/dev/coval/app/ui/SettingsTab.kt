@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -55,6 +54,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.coval.app.ui.theme.CovalMd3ePalette
+import dev.coval.app.ui.theme.CovalShapeTokens
 import dev.coval.app.ui.theme.CovalThemeStore
 import dev.coval.app.ui.theme.SeedColorPickerDialog
 import dev.coval.app.ui.theme.ThemePreference
@@ -130,7 +130,7 @@ fun SettingsTab(
         // Theme & Dynamic Color / Seed Color Card
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(28.dp),
+            shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
             Column(
@@ -296,7 +296,7 @@ fun SettingsTab(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable { showPermissionsPage = true },
-            shape = RoundedCornerShape(28.dp),
+            shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
             Row(
@@ -348,7 +348,7 @@ fun SettingsTab(
         // Utility diagnostics (tucked cleanly inside Settings, never in main nav)
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
+            shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.surfaceContainer
         ) {
             Column(
@@ -367,7 +367,7 @@ fun SettingsTab(
                 }
                 OutlinedButton(
                     onClick = onExportDiagnosticSnapshot,
-                    shape = RoundedCornerShape(20.dp)
+                    shape = CovalShapeTokens.LargeIncreased
                 ) {
                     Text("生成脱敏诊断记录")
                 }

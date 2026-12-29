@@ -15,7 +15,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -32,9 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.AlertDialog
@@ -75,8 +72,11 @@ import dev.coval.app.ui.ExpressiveNavRail
 import dev.coval.app.ui.FeaturesTab
 import dev.coval.app.ui.SasConfirmDialog
 import dev.coval.app.ui.SettingsTab
+import dev.coval.app.ui.theme.CovalMotion
+import dev.coval.app.ui.theme.CovalShapeTokens
 import dev.coval.app.ui.theme.CovalTheme
 import dev.coval.app.ui.theme.CovalThemeStore
+import dev.coval.app.ui.theme.rememberWindowWidthClass
 import dev.coval.core.session.BlackBoxLogger
 import kotlinx.coroutines.launch
 import java.io.File
@@ -199,7 +199,8 @@ class MainActivity : ComponentActivity() {
                 onDispose { LivePeerRegistry.removeListener(listener) }
             }
 
-            val isExpandedScreen = LocalConfiguration.current.screenWidthDp >= 600
+            val widthClass = rememberWindowWidthClass()
+            val isExpandedScreen = widthClass.usesNavigationRail
             val selectTab: (Int) -> Unit = { index ->
                 selectedTab = index
                 uiPrefs.edit().putInt("selected_tab", index).apply()
@@ -220,7 +221,8 @@ class MainActivity : ComponentActivity() {
                         ExpressiveNavRail(
                             selectedTab = selectedTab,
                             onSelectTab = selectTab,
-                            onOpenAddDevice = openAddDevice
+                            onOpenAddDevice = openAddDevice,
+                            expanded = widthClass.usesExpandedNavigationRail
                         )
                     }
                     Scaffold(
@@ -231,7 +233,7 @@ class MainActivity : ComponentActivity() {
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .statusBarsPadding()
-                                    .padding(horizontal = if (isExpandedScreen) 28.dp else 20.dp, vertical = 14.dp)
+                                    .padding(horizontal = widthClass.horizontalMarginDp, vertical = 14.dp)
                             ) {
                                 Text(
                                     text = tabTitles[selectedTab],
@@ -249,7 +251,7 @@ class MainActivity : ComponentActivity() {
                             if (!isExpandedScreen && selectedTab == 0) {
                                 FloatingActionButton(
                                     onClick = openAddDevice,
-                                    shape = RoundedCornerShape(20.dp),
+                                    shape = CovalShapeTokens.LargeIncreased,
                                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                                 ) {
@@ -266,7 +268,7 @@ class MainActivity : ComponentActivity() {
                         AnimatedContent(
                             targetState = selectedTab,
                             transitionSpec = {
-                                fadeIn(animationSpec = tween(220)) togetherWith fadeOut(animationSpec = tween(160))
+                                fadeIn(animationSpec = CovalMotion.defaultEffectsSpec()) togetherWith fadeOut(animationSpec = CovalMotion.fastEffectsSpec())
                             },
                             label = "tab_switch"
                         ) { tab ->
@@ -306,6 +308,7 @@ class MainActivity : ComponentActivity() {
                                     scope.launch { snackbarHostState.showSnackbar("已取消与「${peer.deviceName}」的配对") }
                                 },
                                 onOpenAddDevice = openAddDevice,
+                                widthClass = widthClass,
                                 isExpandedScreen = isExpandedScreen
                             )
                             1 -> FeaturesTab(isExpandedScreen = isExpandedScreen)

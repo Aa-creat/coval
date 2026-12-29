@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cast
@@ -208,7 +207,7 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             feedbackBanner?.let { msg ->
-                Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
+                Surface(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.secondaryContainer) {
                     Text(msg, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
                 }
             }
@@ -227,7 +226,7 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
             val incomingCastPeers by dev.coval.app.media.CvmdMediaTransport.activeIncomingPeers.collectAsState()
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
+                shape = MaterialTheme.shapes.extraLarge,
                 color = MaterialTheme.colorScheme.surfaceContainerLow
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -239,7 +238,7 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
                         val targetName = trustedPeers.firstOrNull { it.deviceId == cast.peerId }?.deviceName ?: cast.peerId.take(8)
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
+                            shape = MaterialTheme.shapes.medium,
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
                         ) {
                             Row(
@@ -274,7 +273,7 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
                                         )
                                         feedbackBanner = "已停止向「$targetName」共享屏幕"
                                     },
-                                    shape = RoundedCornerShape(12.dp)
+                                    shape = MaterialTheme.shapes.medium
                                 ) { Text("停止共享") }
                             }
                         }
@@ -297,7 +296,7 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
                                         }
                                         dev.coval.app.ScreenCastWindowActivity.launch(context, p.deviceId, p.deviceName)
                                     },
-                                    shape = RoundedCornerShape(16.dp)
+                                    shape = MaterialTheme.shapes.large
                                 ) {
                                     Text(if (receiving) "打开「${p.deviceName}」窗口" else "查看「${p.deviceName}」屏幕")
                                 }
@@ -376,7 +375,7 @@ private data class HubTileSpec(
 private fun HubCompactTileCard(tile: HubTileSpec, modifier: Modifier = Modifier) {
     Surface(
         modifier = modifier.height(132.dp).clickable(onClick = tile.onClick),
-        shape = RoundedCornerShape(24.dp),
+        shape = MaterialTheme.shapes.extraLarge,
         color = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
         Column(

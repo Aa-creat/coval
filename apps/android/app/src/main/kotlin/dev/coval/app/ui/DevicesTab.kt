@@ -3,7 +3,6 @@ package dev.coval.app.ui
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -44,6 +42,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.coval.app.security.TrustedPeer
+import dev.coval.app.ui.theme.CovalMotion
+import dev.coval.app.ui.theme.CovalShapeTokens
+import dev.coval.app.ui.theme.CovalWindowWidthClass
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -55,12 +56,12 @@ fun DevicesTab(
     onDisconnectTrustedPeer: (TrustedPeer) -> Unit,
     onRemoveTrustedPeer: (TrustedPeer) -> Unit,
     onOpenAddDevice: () -> Unit,
-    isExpandedScreen: Boolean = false
+    widthClass: CovalWindowWidthClass = CovalWindowWidthClass.COMPACT,
+    isExpandedScreen: Boolean = widthClass.usesNavigationRail
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val availableWidth = maxWidth
-        val useTwoPane = isExpandedScreen && availableWidth >= 760.dp
-        val peerColumns = if (availableWidth >= 1060.dp) 2 else 1
+        val useTwoPane = widthClass.usesTwoPaneDevices && maxWidth >= 600.dp
+        val peerColumns = if (widthClass.devicesPeerColumns > 1 && maxWidth >= 1100.dp) widthClass.devicesPeerColumns else 1
 
         if (useTwoPane) {
             Row(
@@ -194,7 +195,7 @@ private fun LocalHostStatusCard(
 ) {
     ElevatedCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(28.dp),
+        shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
         Column(
@@ -210,7 +211,7 @@ private fun LocalHostStatusCard(
                 Box(
                     modifier = Modifier
                         .size(52.dp)
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(MaterialTheme.shapes.large)
                         .background(MaterialTheme.colorScheme.secondaryContainer),
                     contentAlignment = Alignment.Center
                 ) {
@@ -247,7 +248,7 @@ private fun LocalHostStatusCard(
             )
             Button(
                 onClick = onOpenAddDevice,
-                shape = RoundedCornerShape(20.dp)
+                shape = CovalShapeTokens.LargeIncreased
             ) {
                 Text("添加设备")
             }
@@ -259,7 +260,7 @@ private fun LocalHostStatusCard(
 private fun EmptyDevicesCard(onOpenAddDevice: () -> Unit) {
     ElevatedCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(28.dp),
+        shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
         Column(
@@ -287,7 +288,7 @@ private fun EmptyDevicesCard(onOpenAddDevice: () -> Unit) {
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Button(onClick = onOpenAddDevice, shape = RoundedCornerShape(20.dp)) {
+            Button(onClick = onOpenAddDevice, shape = CovalShapeTokens.LargeIncreased) {
                 Text("添加设备")
             }
         }
@@ -310,14 +311,14 @@ private fun PairedDeviceHeroCard(
         } else {
             MaterialTheme.colorScheme.surfaceContainerLow
         },
-        animationSpec = spring(dampingRatio = 0.8f, stiffness = 360f),
+        animationSpec = CovalMotion.defaultEffectsSpec(),
         label = "card_bg"
     )
     ElevatedCard(
         modifier = Modifier
             .fillMaxWidth()
-            .animateContentSize(animationSpec = spring(dampingRatio = 0.75f, stiffness = 380f)),
-        shape = RoundedCornerShape(28.dp),
+            .animateContentSize(animationSpec = CovalMotion.defaultSpatialSpec()),
+        shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.elevatedCardColors(
             containerColor = cardContainerColor
         )
@@ -336,7 +337,7 @@ private fun PairedDeviceHeroCard(
                     Box(
                         modifier = Modifier
                             .size(width = if (compactCard) 56.dp else 72.dp, height = if (compactCard) 48.dp else 56.dp)
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(MaterialTheme.shapes.large)
                             .background(
                                 if (isConnected) {
                                     MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
@@ -382,7 +383,7 @@ private fun PairedDeviceHeroCard(
                             }
                         )
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
+                            shape = MaterialTheme.shapes.medium,
                             color = if (isConnected) {
                                 MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
                             } else {
@@ -432,11 +433,11 @@ private fun PairedDeviceHeroCard(
                         Text("取消配对", maxLines = 1, softWrap = false)
                     }
                     if (isConnected) {
-                        FilledTonalButton(onClick = onDisconnect, shape = RoundedCornerShape(20.dp)) {
+                        FilledTonalButton(onClick = onDisconnect, shape = CovalShapeTokens.LargeIncreased) {
                             Text("断开连接", maxLines = 1, softWrap = false)
                         }
                     } else {
-                        Button(onClick = onConnect, shape = RoundedCornerShape(20.dp)) {
+                        Button(onClick = onConnect, shape = CovalShapeTokens.LargeIncreased) {
                             Text("连接", maxLines = 1, softWrap = false)
                         }
                     }
