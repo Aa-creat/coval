@@ -404,16 +404,21 @@ internal fun copyClipboardStateToSystem(
     val imgBytes = item.imageBytes
     if (imgBytes != null && imgBytes.isNotEmpty()) {
         val appContext = context.applicationContext
-        val safeHash = item.deviceKey.filter { it.isLetterOrDigit() }.ifBlank { "clip_${System.currentTimeMillis()}" }
         scope.launch(Dispatchers.IO) {
-            val ok = AndroidClipboardImageHelper.writeRemoteImageToSystemClipboard(
+            val mime = AndroidClipboardImageHelper.detectImageMimeType(imgBytes)
+            val hash = AndroidClipboardImageHelper.contentHashPrefix(imgBytes)
+            val clip = AndroidClipboardImageHelper.prepareRemoteImageClipData(
                 context = appContext,
                 bytes = imgBytes,
-                mimeType = "image/png",
-                hash = safeHash,
+                mimeType = mime,
+                hash = hash,
                 clipSeq = 0L
             )
             withContext(Dispatchers.Main) {
+                val ok = clip != null && runCatching {
+                    val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm != null && run { cm.setPrimaryClip(clip); true }
+                }.getOrDefault(false)
                 onFeedback(if (ok) "已复制图片到剪贴板" else "复制图片失败")
             }
         }

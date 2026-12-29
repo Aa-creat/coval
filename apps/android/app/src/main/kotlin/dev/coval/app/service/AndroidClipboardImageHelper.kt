@@ -17,6 +17,7 @@ import dev.coval.app.vfs.CvdtDataClientPool
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.Executor
 
 /**
@@ -170,6 +171,46 @@ internal object AndroidClipboardImageHelper {
         return out.toByteArray().takeIf { it.isNotEmpty() }
     }
 
+    fun detectImageMimeType(bytes: ByteArray): String = when {
+        bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte() -> "image/jpeg"
+        bytes.size >= 4 && bytes[0] == 0x47.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte() && bytes[3] == 0x38.toByte() -> "image/gif"
+        bytes.size >= 12 &&
+            bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte() && bytes[3] == 0x46.toByte() &&
+            bytes[8] == 0x57.toByte() && bytes[9] == 0x45.toByte() && bytes[10] == 0x42.toByte() && bytes[11] == 0x50.toByte() -> "image/webp"
+        else -> "image/png"
+    }
+
+    fun contentHashPrefix(bytes: ByteArray): String = runCatching {
+        MessageDigest.getInstance("SHA-256").digest(bytes)
+            .take(8)
+            .joinToString("") { "%02x".format(it) }
+    }.getOrElse { "clip_${System.currentTimeMillis()}" }
+
+    fun prepareRemoteImageClipData(
+        context: Context,
+        bytes: ByteArray,
+        mimeType: String,
+        hash: String,
+        clipSeq: Long
+    ): ClipData? = runCatching {
+        val safeMime = if (mimeType.startsWith("image/", ignoreCase = true)) mimeType else detectImageMimeType(bytes)
+        val ext = extensionForMime(safeMime)
+        val file = writeCachedBlob(context, "${hash.take(16)}.$ext", bytes) ?: return@runCatching null
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.clipfileprovider", file)
+        val clientPkg = CovalGboardBridgeService.connectedClientPkg
+        if (clientPkg.isNotBlank()) {
+            runCatching { context.grantUriPermission(clientPkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        }
+        val desc = ClipDescription("Coval", arrayOf(safeMime)).apply {
+            extras = PersistableBundle().apply {
+                putLong(CovalGboardBridgeContract.EXTRA_COVAL_ORIGIN_SEQ, clipSeq)
+            }
+        }
+        ClipData(desc, ClipData.Item(uri))
+    }.onFailure {
+        Log.w("CovalClip", "prepareRemoteImageClipData failed: ${it.message}")
+    }.getOrNull()
+
     fun writeRemoteImageToSystemClipboard(
         context: Context,
         bytes: ByteArray,
@@ -177,22 +218,10 @@ internal object AndroidClipboardImageHelper {
         hash: String,
         clipSeq: Long
     ): Boolean = runCatching {
-        val ext = extensionForMime(mimeType)
-        val file = writeCachedBlob(context, "${hash.take(16)}.$ext", bytes) ?: return@runCatching false
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.clipfileprovider", file)
-        val clientPkg = CovalGboardBridgeService.connectedClientPkg
-        if (clientPkg.isNotBlank()) {
-            runCatching { context.grantUriPermission(clientPkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-        }
-        val safeMime = if (mimeType.startsWith("image/", ignoreCase = true)) mimeType else "image/png"
-        val desc = ClipDescription("Coval", arrayOf(safeMime)).apply {
-            extras = PersistableBundle().apply {
-                putLong(CovalGboardBridgeContract.EXTRA_COVAL_ORIGIN_SEQ, clipSeq)
-            }
-        }
+        val clip = prepareRemoteImageClipData(context, bytes, mimeType, hash, clipSeq) ?: return@runCatching false
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@runCatching false
-        cm.setPrimaryClip(ClipData(desc, ClipData.Item(uri)))
-        Log.i("CovalClip", "writeRemoteImageToSystemClipboard ok bytes=${bytes.size} uri=$uri granted=$clientPkg")
+        cm.setPrimaryClip(clip)
+        Log.i("CovalClip", "writeRemoteImageToSystemClipboard ok bytes=${bytes.size}")
         true
     }.onFailure {
         Log.w("CovalClip", "writeRemoteImageToSystemClipboard failed: ${it.message}")

@@ -17,10 +17,11 @@ class CovalMd3ePaletteTest {
     )
 
     @Test
-    fun relativeLuminanceUsesStandard04045Threshold() {
-        val sample = Color(0.04f, 0.04f, 0.04f)
-        val expected = 0.04 / 12.92
-        assertEquals(expected, CovalMd3ePalette.relativeLuminance(sample), 1e-6)
+    fun linearizeSrgbUsesStandard04045Threshold() {
+        assertEquals(0.04f.toDouble() / 12.92, CovalMd3ePalette.linearizeSrgb(0.04f), 1e-9)
+        assertEquals(0.04045f.toDouble() / 12.92, CovalMd3ePalette.linearizeSrgb(0.04045f), 1e-9)
+        val above = Math.pow((0.04046f.toDouble() + 0.055) / 1.055, 2.4)
+        assertEquals(above, CovalMd3ePalette.linearizeSrgb(0.04046f), 1e-9)
     }
 
     @Test
@@ -75,7 +76,10 @@ class CovalMd3ePaletteTest {
 
     @Test
     fun bestOnColorEnsuresReadableSwatchIconContrast() {
-        for ((name, seed) in extraSeeds) {
+        val targets = listOf("black" to Color.Black, "white" to Color.White) +
+            CovalThemeStore.seedOptions.map { it.id to it.seed } +
+            extraSeeds
+        for ((name, seed) in targets) {
             val onColor = CovalMd3ePalette.bestOnColor(seed)
             val ratio = CovalMd3ePalette.contrastRatio(onColor, seed)
             assertTrue("bestOnColor contrast too low for $name: $ratio", ratio >= 4.5)

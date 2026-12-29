@@ -60,10 +60,11 @@ internal object CovalMd3ePalette {
         )
     }
 
-    fun relativeLuminance(c: Color): Double {
-        fun lin(v: Float): Double = if (v <= 0.04045f) v / 12.92 else ((v + 0.055) / 1.055).pow(2.4)
-        return 0.2126 * lin(c.red) + 0.7152 * lin(c.green) + 0.0722 * lin(c.blue)
-    }
+    internal fun linearizeSrgb(v: Float): Double =
+        if (v <= 0.04045f) v / 12.92 else ((v + 0.055) / 1.055).pow(2.4)
+
+    fun relativeLuminance(c: Color): Double =
+        0.2126 * linearizeSrgb(c.red) + 0.7152 * linearizeSrgb(c.green) + 0.0722 * linearizeSrgb(c.blue)
 
     fun contrastRatio(a: Color, b: Color): Double {
         val la = relativeLuminance(a)
@@ -134,7 +135,12 @@ internal object CovalMd3ePalette {
 
     private fun ensureMinContrastBoth(fg: Color, bgA: Color, bgB: Color, minRatio: Double = WCAG_AA_NORMAL_TEXT): Color {
         val adjustedA = ensureMinContrast(fg, bgA, minRatio)
-        return if (contrastRatio(adjustedA, bgB) >= minRatio) adjustedA else ensureMinContrast(adjustedA, bgB, minRatio)
+        if (contrastRatio(adjustedA, bgB) >= minRatio) return adjustedA
+        val adjustedB = ensureMinContrast(adjustedA, bgB, minRatio)
+        if (contrastRatio(adjustedB, bgA) >= minRatio && contrastRatio(adjustedB, bgB) >= minRatio) return adjustedB
+        val blackMin = min(contrastRatio(Color.Black, bgA), contrastRatio(Color.Black, bgB))
+        val whiteMin = min(contrastRatio(Color.White, bgA), contrastRatio(Color.White, bgB))
+        return if (blackMin >= whiteMin) Color.Black else Color.White
     }
 
     fun generateColorScheme(seed: Color, darkTheme: Boolean): ColorScheme {
