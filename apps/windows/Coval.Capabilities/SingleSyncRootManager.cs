@@ -187,9 +187,11 @@ public static partial class SingleSyncRootManager
                     else if (File.Exists(physical)) File.Move(physical, dst, overwrite: true);
                     return new VfsMutateResultPayload(true, null);
                 case "write_chunk":
+                    if (req.Offset < 0) return new VfsMutateResultPayload(false, "无效写入偏移");
+                    byte[] bytes = string.IsNullOrEmpty(req.DataB64) ? [] : Convert.FromBase64String(req.DataB64);
+                    if (bytes.Length > 4 * 1024 * 1024) return new VfsMutateResultPayload(false, "单次写入块超出上限");
                     string? parent = Path.GetDirectoryName(physical);
                     if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
-                    byte[] bytes = string.IsNullOrEmpty(req.DataB64) ? [] : Convert.FromBase64String(req.DataB64);
                     using (var fs = new FileStream(physical, req.Offset == 0 ? FileMode.Create : FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read))
                     {
                         fs.Seek(req.Offset, SeekOrigin.Begin);
@@ -209,6 +211,7 @@ public static partial class SingleSyncRootManager
     private static bool IsProtectedRootPath(string normalizedPosixPath)
     {
         if (string.IsNullOrWhiteSpace(normalizedPosixPath) || normalizedPosixPath == "/") return true;
+        if (TryResolveWellKnownAlias(normalizedPosixPath) is not null) return true;
         string[] segs = normalizedPosixPath.TrimStart('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
         return segs.Length <= 1 && segs.Length > 0 && segs[0].TrimEnd(':').Length == 1;
     }

@@ -54,8 +54,8 @@ internal object CovalSafThumbnailHelper {
             ?: readRemoteImageBytes(peerId, posixPath, knownSize, mtime, signal)
                 ?.let { decodeSampled(it, targetW, targetH) }
             ?: throw FileNotFoundException("Failed to decode thumbnail")
+        val tmp = File(cacheDir, "$key.${java.util.UUID.randomUUID()}.tmp")
         try {
-            val tmp = File(cacheDir, "$key.tmp")
             FileOutputStream(tmp).use { out -> bmp.compress(Bitmap.CompressFormat.JPEG, 82, out) }
             if (!tmp.renameTo(thumbFile)) {
                 tmp.copyTo(thumbFile, overwrite = true)
@@ -63,6 +63,7 @@ internal object CovalSafThumbnailHelper {
             }
             pruneCache(cacheDir)
         } finally {
+            if (tmp.exists()) runCatching { tmp.delete() }
             bmp.recycle()
         }
         val pfd = ParcelFileDescriptor.open(thumbFile, ParcelFileDescriptor.MODE_READ_ONLY)

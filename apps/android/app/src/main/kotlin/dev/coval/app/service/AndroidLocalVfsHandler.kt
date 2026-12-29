@@ -13,8 +13,10 @@ internal object AndroidLocalVfsHandler {
     const val DEFAULT_LIST_PAGE_SIZE = 1024
     const val MAX_LIST_PAGE_SIZE = 4096
 
-    fun resolveAndroidRootFile(safePath: String): File? {
-        AndroidClipboardImageHelper.resolveCachedBlobFile(AndroidSynergyHub.getAppContext(), safePath)?.let { return it }
+    fun resolveAndroidRootFile(safePath: String, allowReadOnlyAlias: Boolean = false): File? {
+        if (allowReadOnlyAlias) {
+            AndroidClipboardImageHelper.resolveCachedBlobFile(AndroidSynergyHub.getAppContext(), safePath)?.let { return it }
+        }
         val extRoot = Environment.getExternalStorageDirectory()
         val target = if (safePath == "/") extRoot else File(extRoot, safePath.trimStart('/'))
         val canonRoot = runCatching { extRoot.canonicalPath }.getOrNull() ?: return null
@@ -70,7 +72,7 @@ internal object AndroidLocalVfsHandler {
 
     fun buildStatPayload(reqPayload: JSONObject?): JSONObject {
         val safePath = AndroidSynergyHub.normalizeSafePosixPath(reqPayload?.optString("path", "/"))
-        val target = resolveAndroidRootFile(safePath)
+        val target = resolveAndroidRootFile(safePath, allowReadOnlyAlias = true)
         return JSONObject().apply {
             put("path", safePath)
             if (target == null) {
@@ -99,7 +101,7 @@ internal object AndroidLocalVfsHandler {
         val offset = reqPayload?.optLong("offset", 0L) ?: 0L
         val length = (reqPayload?.optInt("length", AndroidSynergyHub.MAX_READ_CHUNK_BYTES)
             ?: AndroidSynergyHub.MAX_READ_CHUNK_BYTES).coerceIn(1, AndroidSynergyHub.MAX_READ_CHUNK_BYTES)
-        val target = resolveAndroidRootFile(safePath)
+        val target = resolveAndroidRootFile(safePath, allowReadOnlyAlias = true)
         return JSONObject().apply {
             put("path", safePath)
             put("offset", offset)
@@ -144,7 +146,7 @@ internal object AndroidLocalVfsHandler {
                 when (op) {
                     "mkdir" -> ok = target.mkdirs() || target.isDirectory
                     "delete" -> {
-                        if (safePath == "/" || safePath.equals("/Android", ignoreCase = true)) {
+                        if (isProtectedSystemPath(safePath)) {
                             errMsg = "禁止删除根目录或系统受保护目录"
                         } else {
                             ok = if (target.isDirectory) target.deleteRecursively() else target.delete()
@@ -152,24 +154,28 @@ internal object AndroidLocalVfsHandler {
                     }
                     "rename" -> {
                         val dstSafe = AndroidSynergyHub.normalizeSafePosixPath(reqPayload?.optString("targetPath", "/"))
-                        if (safePath == "/" || dstSafe == "/") {
-                            errMsg = "禁止重命名根目录"
+                        if (isProtectedSystemPath(safePath) || isProtectedSystemPath(dstSafe)) {
+                            errMsg = "禁止重命名根目录或系统受保护目录"
                         } else {
                             val dst = resolveAndroidRootFile(dstSafe)
                             ok = dst != null && target.renameTo(dst)
                         }
                     }
                     "write_chunk" -> {
-                        target.parentFile?.mkdirs()
                         val offset = reqPayload?.optLong("offset", 0L) ?: 0L
                         val data = reqPayload?.optString("dataB64", "").orEmpty()
                             .let { if (it.isEmpty()) ByteArray(0) else Base64.decode(it, Base64.DEFAULT) }
-                        RandomAccessFile(target, "rw").use { raf ->
-                            if (offset == 0L) raf.setLength(0L)
-                            raf.seek(offset)
-                            raf.write(data)
+                        if (offset < 0L || data.size > 4 * 1024 * 1024) {
+                            errMsg = "无效写入偏移或写入块超出上限"
+                        } else {
+                            target.parentFile?.mkdirs()
+                            RandomAccessFile(target, "rw").use { raf ->
+                                if (offset == 0L) raf.setLength(0L)
+                                raf.seek(offset)
+                                raf.write(data)
+                            }
+                            ok = true
                         }
-                        ok = true
                     }
                     else -> errMsg = "不支持的操作"
                 }
