@@ -33,6 +33,7 @@ jobs:
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version_name: ${{ steps.meta.outputs.version_name }}
+      version_code: ${{ steps.meta.outputs.version_code }}
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
     steps:
       - name: Resolve and validate release tag
@@ -50,16 +51,34 @@ jobs:
             TAG="$REF_NAME"
           fi
 
-          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+          if ! [[ "$TAG" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-([0-9A-Za-z.]+))?$ ]]; then
             echo "::error::Invalid release tag '$TAG'. Expected semver tag starting with 'v' (e.g. v0.2.0-pre.2)."
             exit 1
           fi
+
+          MAJOR=$((10#${BASH_REMATCH[1]}))
+          MINOR=$((10#${BASH_REMATCH[2]}))
+          PATCH=$((10#${BASH_REMATCH[3]}))
+          PRERELEASE_SUFFIX="${BASH_REMATCH[5]}"
+
+          if [ -z "$PRERELEASE_SUFFIX" ]; then
+            PRE_OFFSET=99
+          elif [[ "$PRERELEASE_SUFFIX" =~ ([0-9]+)$ ]]; then
+            PRE_OFFSET=$((10#${BASH_REMATCH[1]}))
+            if [ "$PRE_OFFSET" -lt 1 ]; then PRE_OFFSET=1; fi
+            if [ "$PRE_OFFSET" -gt 98 ]; then PRE_OFFSET=98; fi
+          else
+            PRE_OFFSET=1
+          fi
+
+          # Offset by 100000 so all semver releases strictly exceed legacy default versionCode (50000).
+          VERSION_CODE=$((100000 + MAJOR * 1000000 + MINOR * 10000 + PATCH * 100 + PRE_OFFSET))
 
           if [ "$INPUT_PRERELEASE" = "true" ]; then
             IS_PRE="true"
           elif [ "$INPUT_PRERELEASE" = "false" ]; then
             IS_PRE="false"
-          elif [[ "$TAG" == *-* ]]; then
+          elif [ -n "$PRERELEASE_SUFFIX" ]; then
             IS_PRE="true"
           else
             IS_PRE="false"
@@ -67,13 +86,14 @@ jobs:
 
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version_name=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
           echo "is_prerelease=$IS_PRE" >> "$GITHUB_OUTPUT"
 
   windows-release:
     needs: resolve-tag
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Verify 450-line source limit
         shell: pwsh
@@ -84,7 +104,7 @@ jobs:
           if ($over) { Write-Error ("Files exceeding 450 lines:`n" + ($over -join "`n")); exit 1 }
 
       - name: Setup .NET 10
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: '10.0.x'
 
@@ -93,9 +113,12 @@ jobs:
         run: |
           cmake -S apps/windows/native -B apps/windows/build-native -A x64
           cmake --build apps/windows/build-native --config Release
-          if (Test-Path apps/windows/build-native/Release/Coval.ScreenEnc.dll) {
-            Copy-Item apps/windows/build-native/Release/Coval.ScreenEnc.dll apps/windows/build-native/Coval.ScreenEnc.dll -Force
+          $screenEncSrc = "apps/windows/build-native/Release/Coval.ScreenEnc.dll"
+          if (-not (Test-Path $screenEncSrc)) {
+            Write-Error "Missing required native DLL after CMake build: $screenEncSrc"
+            exit 1
           }
+          Copy-Item $screenEncSrc apps/windows/build-native/Coval.ScreenEnc.dll -Force
 
       - name: Run Windows unit tests
         shell: pwsh
@@ -115,7 +138,11 @@ jobs:
           $pubDir = "apps/windows/Coval.App/bin/x64/Release/net10.0-windows10.0.22621.0/win-x64/publish"
           foreach ($dll in @("Coval.ScreenEnc.dll", "Coval.ShellExt.dll", "Coval.VirtualCamSource.dll")) {
             $src = "apps/windows/build-native/Release/$dll"
-            if (Test-Path $src) { Copy-Item $src (Join-Path $pubDir $dll) -Force }
+            if (-not (Test-Path $src)) {
+              Write-Error "Missing required native /MT DLL: $src"
+              exit 1
+            }
+            Copy-Item $src (Join-Path $pubDir $dll) -Force
           }
           Get-ChildItem $pubDir -Filter *.pdb -ErrorAction SilentlyContinue | Remove-Item -Force
           New-Item -ItemType Directory -Force -Path dist | Out-Null
@@ -124,7 +151,7 @@ jobs:
           Get-Item $zipPath | Select-Object Name, Length
 
       - name: Upload Windows release artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-release
           path: dist/Coval-Windows-x64-*.zip
@@ -134,10 +161,10 @@ jobs:
     needs: resolve-tag
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: '17'
@@ -168,6 +195,7 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           COVAL_VERSION_NAME: ${{ needs.resolve-tag.outputs.version_name }}
+          COVAL_VERSION_CODE: ${{ needs.resolve-tag.outputs.version_code }}
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon testDebugUnitTest assembleRelease
@@ -195,7 +223,7 @@ jobs:
         run: rm -f "$RUNNER_TEMP/coval-release.jks"
 
       - name: Upload Android release artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: android-release
           path: dist/Coval-Android-*.apk
@@ -207,10 +235,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Download release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
           merge-multiple: true
