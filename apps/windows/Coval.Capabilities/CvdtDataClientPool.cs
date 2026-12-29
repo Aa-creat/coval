@@ -125,22 +125,52 @@ public sealed class CvdtDataClientPool : IDisposable
         });
     }
 
+    private const int MaxParallelWriteChunks = 4;
+
     public async Task<CovalFsError> WriteAsync(string peerId, string posixPath, long offset, ReadOnlyMemory<byte> data, CvdtWriteFlags flags = CvdtWriteFlags.None, CancellationToken ct = default)
     {
         InvalidatePath(peerId, posixPath);
-        int pos = 0, total = data.Length;
-        do
+        int maxChunk = (int)DataChunkHeader.MaxChunkPayloadBytes;
+        int total = data.Length;
+        if (total <= maxChunk || (flags & CvdtWriteFlags.CreateTruncate) != 0)
         {
-            int slicePos = pos, sliceLen = Math.Min(total - pos, (int)DataChunkHeader.MaxChunkPayloadBytes);
-            long sliceOffset = offset + pos;
-            CvdtWriteFlags chunkFlags = pos == 0 ? flags : (flags & ~CvdtWriteFlags.CreateTruncate);
-            CovalFsError err = await ExecuteMutateWithRetryAsync(
-                peerId,
-                sid => CvdtProtocol.BuildWriteReq(sid, chunkFlags, sliceOffset, posixPath, data.Span.Slice(slicePos, sliceLen)),
-                ct).ConfigureAwait(false);
-            if (err != CovalFsError.Ok) return err;
-            pos += sliceLen;
-        } while (pos < total);
+            int pos = 0;
+            do
+            {
+                int slicePos = pos, sliceLen = Math.Min(total - pos, maxChunk);
+                long sliceOffset = offset + pos;
+                CvdtWriteFlags chunkFlags = pos == 0 ? flags : (flags & ~CvdtWriteFlags.CreateTruncate);
+                CovalFsError err = await ExecuteMutateWithRetryAsync(
+                    peerId,
+                    sid => CvdtProtocol.BuildWriteReq(sid, chunkFlags, sliceOffset, posixPath, data.Span.Slice(slicePos, sliceLen)),
+                    ct).ConfigureAwait(false);
+                if (err != CovalFsError.Ok) return err;
+                pos += sliceLen;
+            } while (pos < total);
+            return CovalFsError.Ok;
+        }
+
+        // Pipeline multi-chunk flushes (e.g. 512 KiB coalesced WinFspWriteBuffer flushes) across warm mTLS connections.
+        for (int batchStart = 0; batchStart < total; batchStart += maxChunk * MaxParallelWriteChunks)
+        {
+            int chunkCount = Math.Min(MaxParallelWriteChunks, (total - batchStart + maxChunk - 1) / maxChunk);
+            var tasks = new Task<CovalFsError>[chunkCount];
+            for (int i = 0; i < chunkCount; i++)
+            {
+                int slicePos = batchStart + i * maxChunk;
+                int sliceLen = Math.Min(total - slicePos, maxChunk);
+                long sliceOffset = offset + slicePos;
+                tasks[i] = ExecuteMutateWithRetryAsync(
+                    peerId,
+                    sid => CvdtProtocol.BuildWriteReq(sid, CvdtWriteFlags.None, sliceOffset, posixPath, data.Span.Slice(slicePos, sliceLen)),
+                    ct);
+            }
+            CovalFsError[] errs = await Task.WhenAll(tasks).ConfigureAwait(false);
+            foreach (CovalFsError err in errs)
+            {
+                if (err != CovalFsError.Ok) return err;
+            }
+        }
         return CovalFsError.Ok;
     }
 
@@ -401,8 +431,8 @@ public sealed class CvdtDataClientPool : IDisposable
             while (true)
             {
                 long prevEnd = Volatile.Read(ref _lastEndBlock);
-                bool isSeq = startBlock >= prevEnd && startBlock <= prevEnd + 2;
-                bool isLateOverlap = prevEnd >= 0 && startBlock < prevEnd && endBlock >= prevEnd - 2;
+                bool isSeq = startBlock >= prevEnd && startBlock <= prevEnd + 4;
+                bool isLateOverlap = prevEnd >= 0 && startBlock < prevEnd && endBlock >= prevEnd - 4;
                 if (isSeq || isLateOverlap)
                 {
                     long nextEnd = Math.Max(prevEnd, endBlock);

@@ -202,4 +202,48 @@ public sealed class Phase2SynergyTests
         Assert.Equal((byte)CvdtOp.FlushCloseReq, flushReq[0]);
         Assert.Equal(15u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(flushReq.AsSpan(1, 4)));
     }
+
+    [Fact]
+    public async Task WinFspWriteBuffer_CoalescesSequentialWritesAndFlushesAtThreshold()
+    {
+        var flushes = new List<(long Offset, int Length)>();
+        using var buf = new WinFspWriteBuffer((peer, path, off, data) =>
+        {
+            flushes.Add((off, data.Length));
+            return Task.FromResult(CovalFsError.Ok);
+        }, maxBufferBytes: 1024);
+
+        Assert.Equal(CovalFsError.Ok, await buf.WriteAsync("p1", "/a.bin", 0, new byte[400]));
+        Assert.Equal(CovalFsError.Ok, await buf.WriteAsync("p1", "/a.bin", 400, new byte[400]));
+        Assert.Empty(flushes);
+
+        // Overflowing 1024 bytes flushes the prior 800-byte run and buffers the new 400-byte run.
+        Assert.Equal(CovalFsError.Ok, await buf.WriteAsync("p1", "/a.bin", 800, new byte[400]));
+        Assert.Single(flushes);
+        Assert.Equal((0L, 800), flushes[0]);
+
+        Assert.Equal(CovalFsError.Ok, await buf.FlushAsync("p1", "/a.bin"));
+        Assert.Equal(2, flushes.Count);
+        Assert.Equal((800L, 400), flushes[1]);
+    }
+
+    [Fact]
+    public async Task WinFspWriteBuffer_FlushesPriorRunOnNonContiguousWrite()
+    {
+        var flushes = new List<(long Offset, int Length)>();
+        using var buf = new WinFspWriteBuffer((peer, path, off, data) =>
+        {
+            flushes.Add((off, data.Length));
+            return Task.FromResult(CovalFsError.Ok);
+        }, maxBufferBytes: 4096);
+
+        Assert.Equal(CovalFsError.Ok, await buf.WriteAsync("p1", "/b.bin", 0, new byte[128]));
+        Assert.Equal(CovalFsError.Ok, await buf.WriteAsync("p1", "/b.bin", 512, new byte[64]));
+        Assert.Single(flushes);
+        Assert.Equal((0L, 128), flushes[0]);
+
+        buf.Discard("p1", "/b.bin");
+        Assert.Equal(CovalFsError.Ok, await buf.FlushAsync("p1", "/b.bin"));
+        Assert.Single(flushes);
+    }
 }

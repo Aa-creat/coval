@@ -80,6 +80,11 @@
 
 ## 5. 最近会话摘要（详细归档见 [docs/PROJECT_HISTORY.md](docs/PROJECT_HISTORY.md)）
 
+- **2026-12-28（PR 2 — VFS 高吞吐写合并缓冲与流水线并发读写：`feat/vfs-high-throughput`，基于 #27）**：
+  - **512 KiB 顺序写合并缓冲**：新增零反射 [WinFspWriteBuffer.cs](apps/windows/Coval.Core/Vfs/WinFspWriteBuffer.cs) 并接入 [WinFspDeviceVolume.cs](apps/windows/Coval.Capabilities/WinFspDeviceVolume.cs)（覆盖 `OnWrite`、`OnFlush`、`OnCleanup`、`OnClose`、`OnRead`、`OnSetFileSize`、`OnRename`、`OnOverwrite`、`Dispose`），将 Explorer/WinFsp 高频小块顺序写合并为最高 `512 KiB` 连续段后批量下发。
+  - **流水线分片写与 4 MiB 预读窗口**：[CvdtDataClientPool.cs](apps/windows/Coval.Capabilities/CvdtDataClientPool.cs) 对多片合并刷新并发下发（最多 4 路 `MaxParallelWriteChunks`，保持线级 `256 KiB` `DataChunkHeader` 兼容不破坏对端），并将 [CvdtProtocol.cs](apps/windows/Coval.Core/Vfs/CvdtProtocol.cs) `LanDefault.PrefetchBlocks` 由 `10` 提升至 `16`（`4 MiB` 顺序预读窗口）、放宽 `SeqTracker` 重叠容忍度至 `4` 块。
+  - **单测补强**：在 [Phase2SynergyTests.cs](apps/windows/Coval.Core.Tests/Phase2SynergyTests.cs) 新增 `WinFspWriteBuffer` 阈值合并刷新、非连续写触发刷盘与丢弃断言（待 LocalMCP 恢复后执行 L1 `dotnet test` / `PublishTrimmed` 与三端真机吞吐验收）。
+
 - **2026-12-28（PR 1 — VFS 传输瞬断透明重试与 NT 语义加固：`fix/vfs-retry-and-semantics`）**：
   - **WinFsp 超时放宽与隐藏属性/删除语义修正**：[WinFspDeviceVolume.cs](apps/windows/Coval.Capabilities/WinFspDeviceVolume.cs) 将 `TransactTimeout` 与 `IrpTimeout` 由 `8000ms` 提升至 `25000ms`（应对局域网瞬时抖动）；`OnCreate`、`OnOverwrite`、`OnWrite`、`OnFlush`、`OnSetFileSize` 统一向 `FillFileInfo` 透传 `WinFspNative.IsHiddenDotName(...)`，确保新建及重命名（`OnRename` 更新 FCB `WinPath`）后隐藏点文件属性一致刷新；核验 `OnCanDelete` 仅做可行性校验并返回 `STATUS_SUCCESS`（不提前置位 `DeleteOnClose`）。
   - **CVDT 双端透明重连重试**：[CvdtDataClientPool.cs](apps/windows/Coval.Capabilities/CvdtDataClientPool.cs) 与 [CvdtDataClientPool.kt](apps/android/app/src/main/kotlin/dev/coval/app/vfs/CvdtDataClientPool.kt) 新增最多 3 次指数退避重试（`100ms / 300ms / 800ms`），仅在对端端点仍已注册时针对瞬态错误（`ESTALE` / `ETIMEDOUT` / `EBUSY`）重试，遇 `ESTALE` / `ETIMEDOUT` 立即驱逐损坏连接并重拨，覆盖 Windows `ReadAsync` / `WriteAsync`（按分片）/ `TruncateAsync` / `FlushCloseAsync` 与 Android `readBlocking` / `writeBlocking`（按分片）/ `flushCloseBlocking`；同时修正 `CvdtDataClientPool.kt` 类注释为实际 `16 MiB (64 * 256 KiB)`。
