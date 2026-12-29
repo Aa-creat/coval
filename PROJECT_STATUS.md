@@ -58,6 +58,8 @@
   $env:ADB_MDNS_OPENSCREEN = "1"; $adb = "D:\Android\Sdk\platform-tools\adb.exe"
   & $adb devices -l; & $adb mdns services   # 通过 mDNS 自动发现并连接无线 ADB 测试设备
   ```
+- **GitHub Actions 自动发版（`.github/workflows/release.yml`）**：
+  - 支持推送 `v*` tag 或手动 `workflow_dispatch`（传入 `tag`，如 `v0.2.0-pre.2`）；自动编通 Windows `/MT` 原生 DLL + `.NET 10 PublishTrimmed` 冒烟打包 `Coval-Windows-x64-<tag>.zip`，并通过仓库 Secrets（`ANDROID_KEYSTORE_BASE64`/`PASSWORD`/`ALIAS`/`KEY_PASSWORD`）构建并校验签名后的 `Coval-Android-<tag>.apk`，连同 `SHA256SUMS.txt` 自动发布 GitHub Release。
 
 ### 下一步待办（Phase 3 收尾与演进路线）
 1. **Windows 发送端采集/硬编终极优化**（已完成）：`Coval.ScreenEnc.dll` 已升级为 **DXGI Desktop Duplication + D3D11 VideoProcessor GPU NV12 3-buffer 零拷贝直通硬件 AV1/HEVC/H.264 MFT**（保留 GDI `BitBlt` 兜底回退）。
@@ -77,6 +79,11 @@
 ---
 
 ## 5. 最近会话摘要（详细归档见 [docs/PROJECT_HISTORY.md](docs/PROJECT_HISTORY.md)）
+
+- **2026-12-28（PR 10 投屏窗口原生系统输入法唤起与双向中文提交修复 — `fix/screencast-native-ime`）**：
+  - **Windows 查看 Android（原生 IMM32/TSF3 焦点与候选框修复）**：[WinCastImeSink.cs](apps/windows/Coval.App/WinCastImeSink.cs) 创建 `CovalImeSinkWnd` 时追加 `WS_CLIPSIBLINGS` 并显式调用 `ImmAssociateContextEx(..., 0, IACE_DEFAULT)` 关联默认输入上下文，处理 `WM_SETFOCUS`、`WM_IME_SETCONTEXT`（保留 `ISC_SHOWUIALL`）、`WM_IME_STARTCOMPOSITION`（同步 `ImmSetCompositionWindow`/`ImmSetCandidateWindow` 锚点）并放行全部修饰键/`VK_LWIN`/`VK_RWIN`/`VK_PROCESSKEY`（复用零反射 [Phase3Payloads.cs](apps/windows/Coval.Core/Protocol/Phase3Payloads.cs) `ImeKeyMap`）；新增 `ScheduleDeferredFocus()`（`DispatcherQueuePriority.Low`）配合 [WinCastInputForwarder.cs](apps/windows/Coval.App/WinCastInputForwarder.cs) 与 [WindowsScreenCastWindow.cs](apps/windows/Coval.App/WindowsScreenCastWindow.cs) 在点击/松开画面及收起左侧抽屉后夺回被 WinUI 3 `DesktopWindowXamlSource` 抢走的键盘焦点，避免重复 `SetFocus` 重置组合串。
+  - **Android 查看 Windows（原生软键盘唤起与 UTF-8 双向注入）**：[AndroidMediaSessionHub.kt](apps/android/app/src/main/kotlin/dev/coval/app/media/AndroidMediaSessionHub.kt) 新增 `buildImeCommitEnvelope` / `buildImeKeyEnvelope`；[RemoteInputOverlay.kt](apps/android/app/src/main/kotlin/dev/coval/app/ui/RemoteInputOverlay.kt) 新增 `RemoteImeInputHost` 与纯逻辑 `RemoteImeInputBridge`（零宽哨兵 `\u200B` 处理退格、拼音组合态暂存不提前提交、提交后剥离哨兵直发中文/UTF-8）；[ScreenCastWindowActivity.kt](apps/android/app/src/main/kotlin/dev/coval/app/ScreenCastWindowActivity.kt) 在开启触控反控时提供右下角浮动键盘按钮及抽屉内「键盘」切换芯片；Windows [WindowsInputInjector.cs](apps/windows/Coval.Platform.Windows/WindowsInputInjector.cs) 新增 `SendUnicodeText`（`KEYEVENTF_UNICODE`）与 `SendKeyCombo`，并经 [WinCastImeBridgeHelper.cs](apps/windows/Coval.App/WinCastImeBridgeHelper.cs) 与 [Phase2SynergyHub.cs](apps/windows/Coval.App/Phase2SynergyHub.cs) 接通入站 `ime_commit`/`ime_key`。
+  - **单测覆盖**：[Phase3AudioAndInputTests.cs](apps/windows/Coval.Core.Tests/Phase3AudioAndInputTests.cs) 新增 `ImeKeyMap` 与 `ImeCommitPayload` 源生成 JSON 中文往返单测；[GboardBridgeGuardsTest.kt](apps/android/app/src/test/kotlin/dev/coval/app/GboardBridgeGuardsTest.kt) 新增 `RemoteImeInputBridge` 组合态/退格/中文提交单测。
 
 - **2026-12-28（PR 2 — VFS 高吞吐写合并缓冲与流水线并发读写：`feat/vfs-high-throughput`，基于 #27）**：
   - **512 KiB 顺序写合并缓冲**：新增零反射 [WinFspWriteBuffer.cs](apps/windows/Coval.Core/Vfs/WinFspWriteBuffer.cs) 并接入 [WinFspDeviceVolume.cs](apps/windows/Coval.Capabilities/WinFspDeviceVolume.cs)（覆盖 `OnWrite`、`OnFlush`、`OnCleanup`、`OnClose`、`OnRead`、`OnSetFileSize`、`OnRename`、`OnOverwrite`、`Dispose`），将 Explorer/WinFsp 高频小块顺序写合并为最高 `512 KiB` 连续段后批量下发。
@@ -132,8 +139,32 @@
 - **Windows Background**: Event-driven `Phase3MediaUiHelper` deadman loop (0 idle wakeups/hr when no remote input guard is active), adaptive LAN UDP broadcast (`2.5s / 10s / 60s`), relaxed LAN heartbeat (`25s / 70s` watchdog), adaptive WAN guard (`20s / 60s`), `WindowsBleDoorbellClient` auto-pause watcher when all trusted peers are GATT-linked + `60s` periodic check, and `COVAL_DIAG_LOG=1` opt-in gating for diagnostic SSD writes.
 - **Windows Foreground**: `MainHubWindow` skips XAML visual-tree rebuilds while hidden in system tray; `WindowsScreenCastWindow` uses cancellation-driven `_frameSignal.WaitAsync(ct)` (0 static-frame polling); `WindowsScreenCastSender` uses adaptive VFR backoff (`16ms -> 33ms -> 50ms`, instant snap-back on first changed frame).
 
+## Virtual Camera Standalone & Back Camera Fix (PR 8 — `feat/vcam-standalone-and-backcam`)
+
+- **Removed Virtual Microphone**: Stripped unused virtual mic capture/toggle/ingestion from `AndroidVirtualCamStreamer.kt`, `VirtualCamRequestEffect.kt`, `ScreenCastCard.kt`, `AndroidMediaSessionHub.kt`, `VirtualCamSessionController.cs`, and `Phase3MediaUiHelper.cs` while keeping screen-cast system audio playback/loopback (`FLAG_AUDIO_PCM`) intact.
+- **Decoupled UI & Lifecycle**: Extracted Android Virtual Camera into dedicated [VirtualPeripheralCard.kt](apps/android/app/src/main/kotlin/dev/coval/app/ui/VirtualPeripheralCard.kt) and Windows Virtual Camera into dedicated [VirtualCamUiHelper.cs](apps/windows/Coval.App/VirtualCamUiHelper.cs); fixed `Phase3MediaUiHelper.HandleIncomingCvmdStreamAsync` so ending a screen-cast stream never closes an active virtual camera session and vice versa.
+- **Explicit Consent Flow & Requester-Side Lens Switching**: Updated [spec/protocol.md](spec/protocol.md) and zero-reflection `RtcSignalPayload` (`accepted`, `error`, `useFront`) on both ends; Android `vcam_start` now always shows an explicit Material 3 consent dialog (requester device name + Allow/Deny) and sends `vcam_resp`; Windows defaults to rear camera and sends `vcam_switch_facing` from `VirtualCamPreviewWindow` / `VirtualCamUiHelper` to restart Camera2 on the requested lens without a second consent prompt.
+- **Android Rear Camera Fix**: Updated [AndroidVirtualCamStreamer.kt](apps/android/app/src/main/kotlin/dev/coval/app/media/AndroidVirtualCamStreamer.kt) to select `BACKWARD_COMPATIBLE` main rear camera (`LENS_FACING_BACK`, preferring ID `"0"`), pick the closest supported `YUV_420_888` resolution from `SCALER_STREAM_CONFIGURATION_MAP` (targeting ~720p), and report `onConfigureFailed` / camera errors clearly via logging and callback.
+
+## Virtual Camera Windows Media Foundation Source (PR 9 — `feat/vcam-windows-mf-source`)
+
+- **Native COM Source (`Coval.VirtualCamSource.dll`)**: Added [VirtualCamMediaSource.h](apps/windows/Coval.VirtualCamSource/VirtualCamMediaSource.h), [VirtualCamRingHelpers.cpp](apps/windows/Coval.VirtualCamSource/VirtualCamRingHelpers.cpp), and upgraded [VirtualCamSource.cpp](apps/windows/Coval.VirtualCamSource/VirtualCamSource.cpp) with full pure C++20 `/MT` Media Foundation `IClassFactory`, `IMFMediaSourceEx`, and `IMFMediaStream` (NV12 1280×720@30fps, `IMFMediaEventQueue`, Session 0 shared-memory ring consumption with neutral black NV12 fallback), plus `DllRegisterServer` / `DllUnregisterServer` exported in [Coval.VirtualCamSource.def](apps/windows/Coval.VirtualCamSource/Coval.VirtualCamSource.def) and updated [CMakeLists.txt](apps/windows/native/CMakeLists.txt) (linked `mf` and `propsys`).
+- **OS Registration Wrapper (`VirtualCamRegistrar.cs`)**: Added zero-reflection [VirtualCamRegistrar.cs](apps/windows/Coval.Platform.Windows/VirtualCamRegistrar.cs) probing `mfsensorgroup.dll` `MFCreateVirtualCamera` and COM CLSID registration under `HKCR\CLSID\{7D814F10-5B6A-4E81-9F1E-32A90C7A2002}` with graceful fallback to local preview + shared ring mode; wired into [VirtualCamSessionController.cs](apps/windows/Coval.App/VirtualCamSessionController.cs).
+
+## VFS Disk LRU Cache (PR 3 — `feat/vfs-disk-lru-cache`)
+
+- **Persistent L2 Disk Block Cache**: Added zero-reflection [VfsDiskBlockCache.cs](apps/windows/Coval.Core/Vfs/VfsDiskBlockCache.cs) (default 512 MiB bounded LRU quota under `%LOCALAPPDATA%\Coval\vfs-cache`, atomic temp-file writes, versioned by `(peerId, posixPath, fileSize, mtimeMs, blockIndex)`) and extracted [VfsSeqTracker.cs](apps/windows/Coval.Core/Vfs/VfsSeqTracker.cs).
+- **CVDT Integration**: Wired `VfsDiskBlockCache` into [CvdtDataClientPool.cs](apps/windows/Coval.Capabilities/CvdtDataClientPool.cs) behind the 64 MiB L1 RAM cache (promoting L2 hits to L1, persisting network hits, and invalidating on write/truncate with monotonic path version checks).
+- **Unit Tests**: Added [VfsDiskCacheTests.cs](apps/windows/Coval.Core.Tests/VfsDiskCacheTests.cs) covering versioned hit/miss, `InvalidatePath`, restart recovery, and LRU quota eviction.
+
+## VFS Remote Change Notification & Cache Coherence (PR 4 — `feat/vfs-change-notify`)
+
+- **Coalesced Change Tracker**: Added zero-reflection [VfsChangeTracker.cs](apps/windows/Coval.Core/Vfs/VfsChangeTracker.cs) tracking per-peer path and parent-directory mutation epochs with 150ms burst coalescing and per-subscriber exception isolation.
+- **WinFsp & Android Cache Coherence**: Added `InvalidateDirectory` to [WinFspPathMapper.cs](apps/windows/Coval.Capabilities/WinFspPathMapper.cs), `NotifyRemoteChange` / `NotifyRemoteDirectoryChanged` (with subtree directory cache invalidation) to [WinFspDeviceVolume.cs](apps/windows/Coval.Capabilities/WinFspDeviceVolume.cs), and trailing-slash-safe `changedParent` reporting on successful mutations in [AndroidLocalVfsHandler.kt](apps/android/app/src/main/kotlin/dev/coval/app/service/AndroidLocalVfsHandler.kt).
+- **Unit Tests**: Added [VfsChangeNotifyTests.cs](apps/windows/Coval.Core.Tests/VfsChangeNotifyTests.cs) verifying epoch bumps, burst coalescing, concurrency monotonicity, and subscriber exception isolation.
+
 ## VFS Thumbnail Direct Head-Read Optimization (PR 5 — `feat/vfs-thumb-direct-read`)
 
-- **Zero-Reflection EXIF Thumbnail Extractor**: Added [VfsEmbeddedThumbnailExtractor.cs](apps/windows/Coval.Core/Vfs/VfsEmbeddedThumbnailExtractor.cs) to parse JPEG APP1/EXIF IFD1 embedded thumbnails (`0x0201`/`0x0202`, little/big endian) directly from a `<= 64 KiB` light head read.
-- **Android SAF Fast-Path**: Updated [CovalSafThumbnailHelper.kt](apps/android/app/src/main/kotlin/dev/coval/app/vfs/CovalSafThumbnailHelper.kt) to attempt a single `64 KiB` high-priority CVDT/control head read and extract embedded EXIF thumbnails before falling back to full-image download.
-- **Unit Tests**: Added [VfsThumbnailDirectReadTests.cs](apps/windows/Coval.Core.Tests/VfsThumbnailDirectReadTests.cs) verifying LE/BE EXIF extraction and non-JPEG fallback.
+- **Zero-Reflection EXIF Thumbnail Extractor**: Added [VfsEmbeddedThumbnailExtractor.cs](apps/windows/Coval.Core/Vfs/VfsEmbeddedThumbnailExtractor.cs) to parse JPEG APP1/EXIF IFD1 embedded thumbnails (`0x0201`/`0x0202`, little/big endian) directly from a `<= 64 KiB` light head read with TIFF lower-bound and trailing EOI (`0xFF 0xD9`) validation.
+- **Android SAF Fast-Path**: Updated [CovalSafThumbnailHelper.kt](apps/android/app/src/main/kotlin/dev/coval/app/vfs/CovalSafThumbnailHelper.kt) with 64-bit `Long` offset/length overflow guards, trailing EOI validation, and automatic full-image decode fallback when an embedded thumbnail is corrupted.
+- **Unit Tests**: Added [VfsThumbnailDirectReadTests.cs](apps/windows/Coval.Core.Tests/VfsThumbnailDirectReadTests.cs) and Kotlin tests verifying LE/BE EXIF extraction, overflow rejection, and truncated-thumbnail fallback.

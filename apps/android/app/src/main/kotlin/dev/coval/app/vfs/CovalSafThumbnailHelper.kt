@@ -48,10 +48,11 @@ internal object CovalSafThumbnailHelper {
             ?: AndroidSynergyHub.requestRemoteVfsStatBlocking(peerId, posixPath)?.sizeBytes
             ?: MAX_IMAGE_BYTES
         // Fast path: 64 KiB light head read to extract embedded EXIF JPEG thumbnail without full download.
-        val raw = tryReadEmbeddedExifThumbnail(peerId, posixPath, knownSize, mtime, signal)
+        // If embedded thumbnail is absent or corrupted/undecodable, fall back to full remote image read.
+        val bmp = tryReadEmbeddedExifThumbnail(peerId, posixPath, knownSize, mtime, signal)
+            ?.let { decodeSampled(it, targetW, targetH) }
             ?: readRemoteImageBytes(peerId, posixPath, knownSize, mtime, signal)
-            ?: throw FileNotFoundException("Failed to read remote image")
-        val bmp = decodeSampled(raw, targetW, targetH)
+                ?.let { decodeSampled(it, targetW, targetH) }
             ?: throw FileNotFoundException("Failed to decode thumbnail")
         try {
             val tmp = File(cacheDir, "$key.tmp")
@@ -126,21 +127,26 @@ internal object CovalSafThumbnailHelper {
                                     val ifd1 = u32(tiff + nextPos).toInt()
                                     if (ifd1 in 8..(tiffLen - 2)) {
                                         val c1 = u16(tiff + ifd1)
-                                        var tOff = 0
-                                        var tLen = 0
+                                        var tOff = 0L
+                                        var tLen = 0L
                                         for (i in 0 until c1) {
                                             val eo = tiff + ifd1 + 2 + i * 12
                                             if (eo + 12 > tiff + tiffLen) break
                                             val tag = u16(eo)
                                             val type = u16(eo + 2)
-                                            if (tag == 0x0201) tOff = if (type == 3) u16(eo + 8) else u32(eo + 8).toInt()
-                                            if (tag == 0x0202) tLen = if (type == 3) u16(eo + 8) else u32(eo + 8).toInt()
+                                            if (tag == 0x0201) tOff = if (type == 3) u16(eo + 8).toLong() else u32(eo + 8)
+                                            if (tag == 0x0202) tLen = if (type == 3) u16(eo + 8).toLong() else u32(eo + 8)
                                         }
-                                        if (tOff > 0 && tLen >= 4 && tOff + tLen <= tiffLen &&
-                                            (head[tiff + tOff].toInt() and 0xFF) == 0xFF &&
-                                            (head[tiff + tOff + 1].toInt() and 0xFF) == 0xD8
-                                        ) {
-                                            return head.copyOfRange(tiff + tOff, tiff + tOff + tLen)
+                                        if (tOff >= 8L && tLen >= 4L && tOff + tLen <= tiffLen.toLong()) {
+                                            val start = tiff + tOff.toInt()
+                                            val end = start + tLen.toInt()
+                                            if ((head[start].toInt() and 0xFF) == 0xFF &&
+                                                (head[start + 1].toInt() and 0xFF) == 0xD8 &&
+                                                (head[end - 2].toInt() and 0xFF) == 0xFF &&
+                                                (head[end - 1].toInt() and 0xFF) == 0xD9
+                                            ) {
+                                                return head.copyOfRange(start, end)
+                                            }
                                         }
                                     }
                                 }

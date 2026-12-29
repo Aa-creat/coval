@@ -8,30 +8,30 @@ import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
-import android.media.AudioFormat
-import android.media.AudioRecord
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.params.StreamConfigurationMap
 import android.media.Image
 import android.media.ImageReader
-import android.media.MediaRecorder
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
+import android.util.Log
+import android.util.Size
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 
 /**
- * Streams phone Camera2 frames as tightly-packed NV12 (`FLAG_VIRTUAL_CAM_NV12`) and optional
- * 48 kHz mono PCM16 microphone audio (`FLAG_VIRTUAL_MIC_PCM`) over the existing CVMD mTLS link
- * into Windows `VirtualCamHost` + `Coval.VirtualCamSource.dll`.
+ * Streams phone Camera2 frames as tightly-packed NV12 (`FLAG_VIRTUAL_CAM_NV12`)
+ * over the existing CVMD mTLS link into Windows `VirtualCamHost` + `Coval.VirtualCamSource.dll`.
+ * Video-only: virtual microphone capture has been removed (screen-cast audio is unaffected).
  */
 class AndroidVirtualCamStreamer(
     private val context: Context,
     private val peerId: String,
-    private val width: Int = 640,
-    private val height: Int = 480,
+    private val targetWidth: Int = 1280,
+    private val targetHeight: Int = 720,
     private val useFrontCamera: Boolean = false,
-    private val enableMic: Boolean = true,
+    private val onError: (String) -> Unit = {},
     private val onStopped: () -> Unit = {}
 ) {
     private val running = AtomicBoolean(false)
@@ -40,7 +40,6 @@ class AndroidVirtualCamStreamer(
     private var imageReader: ImageReader? = null
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
-    private var micThread: Thread? = null
     @Volatile private var lastFrameMonoMs: Long = 0L
 
     @SuppressLint("MissingPermission")
@@ -49,16 +48,21 @@ class AndroidVirtualCamStreamer(
         val cm = context.getSystemService(CameraManager::class.java)
         val camId = cm?.let { pickCameraId(it, useFrontCamera) }
         if (cm == null || camId == null) {
+            Log.e(TAG, "No compatible camera found for front=$useFrontCamera")
+            onError("camera_unavailable")
             running.set(false)
             return false
         }
+
+        val chosenSize = pickOutputSize(cm, camId, targetWidth, targetHeight)
+        Log.i(TAG, "Starting virtual cam id=$camId front=$useFrontCamera size=${chosenSize.width}x${chosenSize.height}")
 
         val thread = HandlerThread("CovalVCam").apply { start() }
         bgThread = thread
         val handler = Handler(thread.looper)
         bgHandler = handler
 
-        val reader = ImageReader.newInstance(width, height, ImageFormat.YUV_420_888, 3)
+        val reader = ImageReader.newInstance(chosenSize.width, chosenSize.height, ImageFormat.YUV_420_888, 3)
         imageReader = reader
         reader.setOnImageAvailableListener({ r ->
             val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
@@ -83,7 +87,6 @@ class AndroidVirtualCamStreamer(
         }, handler)
 
         CvmdMediaTransport.startOutbound(context, peerId, CvmdMediaTransport.OWNER_VIRTUAL_CAM)
-        if (enableMic) startMicLoop()
         openCameraWithRetry(cm, camId, reader, handler, attempt = 0)
         return true
     }
@@ -97,7 +100,7 @@ class AndroidVirtualCamStreamer(
         attempt: Int
     ) {
         if (!running.get()) return
-        android.util.Log.i("CovalVCam", "openCamera id=$camId front=$useFrontCamera attempt=$attempt")
+        Log.i(TAG, "openCamera id=$camId front=$useFrontCamera attempt=$attempt")
         runCatching {
             cm.openCamera(camId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
@@ -110,24 +113,27 @@ class AndroidVirtualCamStreamer(
                 }
 
                 override fun onDisconnected(camera: CameraDevice) {
+                    Log.w(TAG, "Camera disconnected id=$camId")
                     camera.close()
+                    onError("camera_disconnected")
                     stop()
                 }
 
                 override fun onError(camera: CameraDevice, error: Int) {
                     camera.close()
-                    android.util.Log.w("CovalVCam", "openCamera onError=$error attempt=$attempt")
+                    Log.e(TAG, "openCamera onError=$error id=$camId attempt=$attempt")
                     if (running.get() && attempt < 3 &&
                         (error == ERROR_CAMERA_IN_USE || error == ERROR_MAX_CAMERAS_IN_USE)
                     ) {
                         handler.postDelayed({ openCameraWithRetry(cm, camId, reader, handler, attempt + 1) }, 250L)
                     } else {
+                        onError("camera_open_error_$error")
                         stop()
                     }
                 }
             }, handler)
         }.onFailure { err ->
-            android.util.Log.w("CovalVCam", "openCamera throw ${err.javaClass.simpleName} attempt=$attempt")
+            Log.e(TAG, "openCamera threw ${err.javaClass.simpleName}: ${err.message} (attempt=$attempt)")
             val transient = err is CameraAccessException && (
                 err.reason == CameraAccessException.CAMERA_IN_USE ||
                     err.reason == CameraAccessException.MAX_CAMERAS_IN_USE ||
@@ -136,6 +142,7 @@ class AndroidVirtualCamStreamer(
             if (transient && running.get() && attempt < 3) {
                 handler.postDelayed({ openCameraWithRetry(cm, camId, reader, handler, attempt + 1) }, 250L)
             } else {
+                onError("camera_access_failed")
                 stop()
             }
         }
@@ -155,69 +162,35 @@ class AndroidVirtualCamStreamer(
                     runCatching {
                         val req = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                             addTarget(surface)
-                            set(android.hardware.camera2.CaptureRequest.CONTROL_MODE, android.hardware.camera2.CaptureRequest.CONTROL_MODE_AUTO)
-                            set(android.hardware.camera2.CaptureRequest.CONTROL_AE_MODE, android.hardware.camera2.CaptureRequest.CONTROL_AE_MODE_ON)
-                            set(android.hardware.camera2.CaptureRequest.CONTROL_AWB_MODE, android.hardware.camera2.CaptureRequest.CONTROL_AWB_MODE_AUTO)
-                            set(android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE, android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                            set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                            set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                            set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
+                            set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
                         }.build()
                         session.setRepeatingRequest(req, null, handler)
+                        Log.i(TAG, "Capture session active id=${camera.id} front=$useFrontCamera ${reader.width}x${reader.height}")
+                    }.onFailure { ex ->
+                        Log.e(TAG, "setRepeatingRequest failed: ${ex.javaClass.simpleName}: ${ex.message}")
+                        onError("camera_repeating_request_failed")
+                        stop()
                     }
                 }
 
                 override fun onConfigureFailed(session: CameraCaptureSession) {
+                    Log.e(TAG, "Camera capture session onConfigureFailed id=${camera.id} size=${reader.width}x${reader.height}")
+                    onError("camera_configure_failed")
                     stop()
                 }
             }, handler)
-        }.onFailure { stop() }
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun startMicLoop() {
-        val sr = 48_000
-        val frameSamples = sr / 50 // 20ms mono = 960 samples
-        val minBuf = AudioRecord.getMinBufferSize(sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        if (minBuf <= 0) return
-        val rec = runCatching {
-            AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                sr,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                maxOf(minBuf, frameSamples * 8)
-            )
-        }.getOrNull() ?: return
-        if (rec.state != AudioRecord.STATE_INITIALIZED) {
-            rec.release()
-            return
+        }.onFailure { ex ->
+            Log.e(TAG, "createCaptureSession failed: ${ex.javaClass.simpleName}: ${ex.message}")
+            onError("camera_session_failed")
+            stop()
         }
-        micThread = Thread({
-            val pcm = ShortArray(frameSamples)
-            try {
-                rec.startRecording()
-                while (running.get()) {
-                    var filled = 0
-                    while (filled < pcm.size && running.get()) {
-                        val n = rec.read(pcm, filled, pcm.size - filled)
-                        if (n <= 0) break
-                        filled += n
-                    }
-                    if (filled < pcm.size || !running.get()) continue
-                    val raw = ByteArray(pcm.size * 2)
-                    ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(pcm)
-                    val monoUs = SystemClock.elapsedRealtimeNanos() / 1000L
-                    CvmdMediaTransport.enqueueFrame(peerId, CvmdMediaTransport.FLAG_VIRTUAL_MIC_PCM, sr, 1, monoUs, raw)
-                }
-            } finally {
-                runCatching { rec.stop() }
-                runCatching { rec.release() }
-            }
-        }, "CovalVMic").apply { isDaemon = true; start() }
     }
 
     fun stop() {
         if (!running.compareAndSet(true, false)) return
-        micThread?.interrupt()
-        micThread = null
         runCatching { captureSession?.close() }
         captureSession = null
         runCatching { cameraDevice?.close() }
@@ -232,12 +205,53 @@ class AndroidVirtualCamStreamer(
     }
 
     companion object {
+        private const val TAG = "CovalVCam"
+
+        private fun isBackwardCompatible(chars: CameraCharacteristics): Boolean {
+            val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: return false
+            return caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE)
+        }
+
         private fun pickCameraId(cm: CameraManager, front: Boolean): String? {
             val wanted = if (front) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
             val ids = runCatching { cm.cameraIdList }.getOrDefault(emptyArray())
-            return ids.firstOrNull { id ->
+            val compatible = ids.filter { id ->
+                runCatching { isBackwardCompatible(cm.getCameraCharacteristics(id)) }.getOrDefault(false)
+            }
+            val candidates = if (compatible.isNotEmpty()) compatible else ids.toList()
+            val matching = candidates.filter { id ->
                 runCatching { cm.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == wanted }.getOrDefault(false)
-            } ?: ids.firstOrNull()
+            }
+            if (matching.isNotEmpty()) {
+                if (!front && matching.contains("0")) return "0"
+                return matching.first()
+            }
+            val fallback = candidates.firstOrNull()
+            if (fallback != null) {
+                Log.w(TAG, "Requested facing=${if (front) "front" else "back"} not found; falling back to camera id=$fallback")
+            }
+            return fallback
+        }
+
+        private fun pickOutputSize(cm: CameraManager, camId: String, targetW: Int, targetH: Int): Size {
+            val defaultSize = Size(640, 480)
+            val map: StreamConfigurationMap = runCatching {
+                cm.getCameraCharacteristics(camId).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            }.getOrNull() ?: return defaultSize
+            val sizes = map.getOutputSizes(ImageFormat.YUV_420_888)
+                ?.filter { it.width >= 320 && it.height >= 240 && it.width <= 1920 && it.height <= 1080 && (it.width and 1) == 0 && (it.height and 1) == 0 }
+                .orEmpty()
+            if (sizes.isEmpty()) {
+                Log.w(TAG, "No filtered YUV_420_888 sizes for id=$camId; using fallback 640x480")
+                return defaultSize
+            }
+            val targetPixels = targetW.toLong() * targetH.toLong()
+            val targetAspect = targetW.toDouble() / targetH.toDouble()
+            return sizes.minByOrNull { s ->
+                val aspectPenalty = abs(s.width.toDouble() / s.height.toDouble() - targetAspect) * 500_000.0
+                val pixelDiff = abs(s.width.toLong() * s.height.toLong() - targetPixels).toDouble()
+                pixelDiff + aspectPenalty
+            } ?: defaultSize
         }
 
         private fun yuv420ToNv12(image: Image): ByteArray {

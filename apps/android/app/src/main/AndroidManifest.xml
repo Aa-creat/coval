@@ -93,6 +93,17 @@
             </intent-filter>
         </provider>
 
+        <!-- FileProvider for writing received remote clipboard images to Android system clipboard -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.clipfileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/coval_clip_file_paths" />
+        </provider>
+
         <!-- Internal remote wake doorbell receiver (E2EE + anti-replay verified) -->
         <receiver
             android:name=".network.CovalWakeDoorbellReceiver"

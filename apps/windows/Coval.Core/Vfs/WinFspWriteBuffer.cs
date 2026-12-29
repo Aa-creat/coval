@@ -1,9 +1,13 @@
+using System.Collections.Concurrent;
+
 namespace Coval.Core.Vfs;
 
 /// <summary>
 /// Per-(peerId, posixPath) write coalescing buffer for WinFsp virtual drives.
 /// Merges sequential small writes into contiguous blocks up to <see cref="MaxBufferBytes"/>
 /// (default 512 KiB) before flushing downstream, cutting per-write RPC/RTT overhead dramatically.
+/// Serializes all operations per PathKey so in-flight flushes never race with subsequent writes,
+/// reads, truncates, renames, or deletes, and preserves old-run integrity if a flush fails.
 /// Thread-safe and zero-reflection (PublishTrimmed compatible).
 /// </summary>
 public sealed class WinFspWriteBuffer : IDisposable
@@ -12,8 +16,7 @@ public sealed class WinFspWriteBuffer : IDisposable
 
     private readonly Func<string, string, long, ReadOnlyMemory<byte>, Task<CovalFsError>> _flushWriter;
     private readonly int _maxBufferBytes;
-    private readonly Dictionary<PathKey, PendingRun> _pending = new();
-    private readonly object _gate = new();
+    private readonly ConcurrentDictionary<PathKey, PathSlot> _slots = new();
 
     public WinFspWriteBuffer(
         Func<string, string, long, ReadOnlyMemory<byte>, Task<CovalFsError>> flushWriter,
@@ -33,51 +36,45 @@ public sealed class WinFspWriteBuffer : IDisposable
         if (data.Length == 0) return CovalFsError.Ok;
 
         var key = new PathKey(peerId, posixPath);
-        byte[]? toFlush = null;
-        long flushOffset = 0;
-        bool shouldBypass = false;
-
-        lock (_gate)
+        PathSlot slot = _slots.GetOrAdd(key, static _ => new PathSlot());
+        await slot.Gate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            if (_pending.TryGetValue(key, out PendingRun? run))
+            if (slot.Run is { } existing)
             {
-                bool contiguous = offset == run.StartOffset + run.Length;
-                if (contiguous && run.Length + data.Length <= _maxBufferBytes)
+                bool contiguous = offset == existing.StartOffset + existing.Length;
+                if (contiguous && existing.Length + data.Length <= _maxBufferBytes)
                 {
-                    run.Append(data.Span);
+                    existing.Append(data.Span);
                     return CovalFsError.Ok;
                 }
 
-                // Non-contiguous write or incoming write exceeds coalescing capacity: flush prior run first.
-                toFlush = run.Detach();
-                flushOffset = run.StartOffset;
-                _pending.Remove(key);
+                // Flush prior run BEFORE accepting new data so a failed flush never tears state
+                // or leaves a gap between lost old bytes and newly buffered bytes.
+                byte[] toFlush = existing.Snapshot();
+                long flushOffset = existing.StartOffset;
+                CovalFsError flushErr = await _flushWriter(peerId, posixPath, flushOffset, toFlush).ConfigureAwait(false);
+                if (flushErr != CovalFsError.Ok)
+                {
+                    return flushErr;
+                }
+                slot.Run = null;
             }
 
             if (data.Length >= _maxBufferBytes)
             {
-                shouldBypass = true;
+                return await _flushWriter(peerId, posixPath, offset, data).ConfigureAwait(false);
             }
-            else
-            {
-                var created = new PendingRun(offset, Math.Min(_maxBufferBytes, Math.Max(64 * 1024, data.Length * 2)));
-                created.Append(data.Span);
-                _pending[key] = created;
-            }
-        }
 
-        if (toFlush is not null)
+            var created = new PendingRun(offset, Math.Min(_maxBufferBytes, Math.Max(64 * 1024, data.Length * 2)));
+            created.Append(data.Span);
+            slot.Run = created;
+            return CovalFsError.Ok;
+        }
+        finally
         {
-            CovalFsError err = await _flushWriter(peerId, posixPath, flushOffset, toFlush).ConfigureAwait(false);
-            if (err != CovalFsError.Ok) return err;
+            slot.Gate.Release();
         }
-
-        if (shouldBypass)
-        {
-            return await _flushWriter(peerId, posixPath, offset, data).ConfigureAwait(false);
-        }
-
-        return CovalFsError.Ok;
     }
 
     public CovalFsError WriteBlocking(string peerId, string posixPath, long offset, ReadOnlyMemory<byte> data) =>
@@ -86,21 +83,30 @@ public sealed class WinFspWriteBuffer : IDisposable
     public async Task<CovalFsError> FlushAsync(string peerId, string posixPath)
     {
         var key = new PathKey(peerId, posixPath);
-        byte[]? toFlush = null;
-        long flushOffset = 0;
+        if (!_slots.TryGetValue(key, out PathSlot? slot)) return CovalFsError.Ok;
 
-        lock (_gate)
+        await slot.Gate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            if (_pending.TryGetValue(key, out PendingRun? run))
+            if (slot.Run is null || slot.Run.Length == 0)
             {
-                toFlush = run.Detach();
-                flushOffset = run.StartOffset;
-                _pending.Remove(key);
+                slot.Run = null;
+                return CovalFsError.Ok;
             }
-        }
 
-        if (toFlush is null || toFlush.Length == 0) return CovalFsError.Ok;
-        return await _flushWriter(peerId, posixPath, flushOffset, toFlush).ConfigureAwait(false);
+            byte[] toFlush = slot.Run.Snapshot();
+            long flushOffset = slot.Run.StartOffset;
+            CovalFsError err = await _flushWriter(peerId, posixPath, flushOffset, toFlush).ConfigureAwait(false);
+            if (err == CovalFsError.Ok)
+            {
+                slot.Run = null;
+            }
+            return err;
+        }
+        finally
+        {
+            slot.Gate.Release();
+        }
     }
 
     public CovalFsError FlushBlocking(string peerId, string posixPath) =>
@@ -108,28 +114,25 @@ public sealed class WinFspWriteBuffer : IDisposable
 
     public async Task FlushAllAsync()
     {
-        List<(PathKey Key, long Offset, byte[] Data)> snapshot;
-        lock (_gate)
+        foreach (PathKey key in _slots.Keys.ToArray())
         {
-            if (_pending.Count == 0) return;
-            snapshot = new List<(PathKey, long, byte[])>(_pending.Count);
-            foreach (var kv in _pending)
-            {
-                byte[] data = kv.Value.Detach();
-                if (data.Length > 0) snapshot.Add((kv.Key, kv.Value.StartOffset, data));
-            }
-            _pending.Clear();
-        }
-
-        foreach (var item in snapshot)
-        {
-            _ = await _flushWriter(item.Key.PeerId, item.Key.PosixPath, item.Offset, item.Data).ConfigureAwait(false);
+            _ = await FlushAsync(key.PeerId, key.PosixPath).ConfigureAwait(false);
         }
     }
 
     public void Discard(string peerId, string posixPath)
     {
-        lock (_gate) { _pending.Remove(new PathKey(peerId, posixPath)); }
+        var key = new PathKey(peerId, posixPath);
+        if (!_slots.TryGetValue(key, out PathSlot? slot)) return;
+        slot.Gate.Wait();
+        try
+        {
+            slot.Run = null;
+        }
+        finally
+        {
+            slot.Gate.Release();
+        }
     }
 
     public void Dispose()
@@ -138,6 +141,12 @@ public sealed class WinFspWriteBuffer : IDisposable
     }
 
     private readonly record struct PathKey(string PeerId, string PosixPath);
+
+    private sealed class PathSlot
+    {
+        public SemaphoreSlim Gate { get; } = new(1, 1);
+        public PendingRun? Run;
+    }
 
     private sealed class PendingRun
     {
@@ -164,11 +173,10 @@ public sealed class WinFspWriteBuffer : IDisposable
             Length = needed;
         }
 
-        public byte[] Detach()
+        public byte[] Snapshot()
         {
             byte[] result = new byte[Length];
             Buffer.BlockCopy(_buffer, 0, result, 0, Length);
-            Length = 0;
             return result;
         }
     }

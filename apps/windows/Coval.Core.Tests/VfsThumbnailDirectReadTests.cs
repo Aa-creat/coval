@@ -30,6 +30,19 @@ public sealed class VfsThumbnailDirectReadTests
         Assert.False(VfsEmbeddedThumbnailExtractor.TryExtractEmbeddedJpegThumbnail(jpeg, out _));
     }
 
+    [Fact]
+    public void RejectsMalformedTiffLowerBoundAndOverflowOffsets()
+    {
+        byte[] fakeThumb = [0xFF, 0xD8, 0xFF, 0xDB, 0x00, 0x04, 0x11, 0x22, 0xFF, 0xD9];
+        byte[] badIfd0 = BuildSyntheticExifJpeg(fakeThumb, le: true);
+        BinaryPrimitives.WriteUInt32LittleEndian(badIfd0.AsSpan(16, 4), 4u);
+        Assert.False(VfsEmbeddedThumbnailExtractor.TryExtractEmbeddedJpegThumbnail(badIfd0, out _));
+
+        byte[] overflowLen = BuildSyntheticExifJpeg(fakeThumb, le: true);
+        BinaryPrimitives.WriteUInt32LittleEndian(overflowLen.AsSpan(48, 4), 0x7FFFFFFFu);
+        Assert.False(VfsEmbeddedThumbnailExtractor.TryExtractEmbeddedJpegThumbnail(overflowLen, out _));
+    }
+
     private static byte[] BuildSyntheticExifJpeg(byte[] thumb, bool le)
     {
         // TIFF layout: 8-byte header + IFD0 (2 + 0 + 4 = 6 bytes @ offset 8) + IFD1 (2 + 2*12 + 4 = 30 bytes @ offset 14) + thumb @ offset 44

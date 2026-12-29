@@ -201,11 +201,13 @@ class AndroidPeerServer(
                             // Higher deviceId keeps its outbound connection; close duplicate inbound.
                             return@use
                         } else {
-                            // Lower deviceId yields its outbound connection and keeps inbound.
+                            // Register inbound before closing outbound so outbound finally never wipes CVDT.
+                            activeInboundClients.put(peerId, conn)?.let { old -> runCatching { old.close() } }
                             UsbHandshakeRunner.closeOutboundSilently(peerId)
                         }
+                    } else {
+                        activeInboundClients.put(peerId, conn)?.let { old -> runCatching { old.close() } }
                     }
-                    activeInboundClients.put(peerId, conn)?.let { old -> runCatching { old.close() } }
                     LivePeerRegistry.markConnected(peerId, "已连接「$peerName」", linkKind = "Wi-Fi")
                 }
 
@@ -317,10 +319,10 @@ class AndroidPeerServer(
                 }
                 } finally {
                     hbStop?.set(true)
-                    activeInboundClients.remove(peerId, conn)
+                    val removedInbound = activeInboundClients.remove(peerId, conn)
                     AndroidSynergyHub.unregisterSender(peerId, synergySender)
-                    if (!UsbHandshakeRunner.hasActiveClient(peerId)) {
-                        CvdtDataClientPool.unregisterEndpoint(peerId)
+                    if (removedInbound && !UsbHandshakeRunner.hasActiveClient(peerId)) {
+                        CvdtDataClientPool.unregisterEndpoint(peerId, cvdtCreds)
                     }
                 }
             }
