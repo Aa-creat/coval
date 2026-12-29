@@ -13,6 +13,8 @@ export interface DOStateLike {
     setAlarm(scheduledTime: number): Promise<void>;
     deleteAlarm(): Promise<void>;
   };
+  acceptWebSocket?(ws: WebSocket): void;
+  getWebSockets?(): WebSocket[];
 }
 
 export class SignalBoxDO {
@@ -28,7 +30,7 @@ export class SignalBoxDO {
     if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
-      this.state.acceptWebSocket(server);
+      this.state.acceptWebSocket?.(server);
       return new Response(null, { status: 101, webSocket: client });
     }
 
@@ -95,7 +97,7 @@ export class SignalBoxDO {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    const peers = this.state.getWebSockets();
+    const peers = this.state.getWebSockets?.() ?? [];
     for (const peer of peers) {
       if (peer !== ws) {
         try {

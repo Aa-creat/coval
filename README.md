@@ -11,11 +11,11 @@ Coval 是一套面向个人多设备的原生跨平台协同套件，融合 **Ti
 - **契约先行（Single Source of Truth）**：所有跨端帧格式、配对密码学、会话状态机、媒体分片与 Schema 统一定义于 [spec/](spec/)，双端共享同一组黄金测试向量 [spec/test-vectors/golden-vectors.json](spec/test-vectors/golden-vectors.json)。
 - **Windows 11 桌面端（`apps/windows/`）**：
   - `C# .NET 10 LTS`（`PublishTrimmed` 自包含 + 编译期零反射红线）+ `WinUI 3`（Unpackaged 部署）；
-  - 单一应用级原生云盘 `cldapi.dll` SyncRoot（`%USERPROFILE%\Coval\`，4 KB `FileIdentity` 无损 POSIX 路径映射）；
-  - 两个 `/MT` 静态 CRT、零 CLR 纯 C++ 隔离 COM 组件：`Coval.ShellExt.dll`（SyncRoot 专属 `IInitializeWithItem` 缩略图扩展）与 `Coval.VirtualCamSource.dll`（Session 0 FrameServer 安全共享内存环虚拟摄像头）。
+  - WinFsp 单轨用户态虚拟盘（单设备独立可选盘符 `M:`–`Z:`，进程内零反射 `[LibraryImport]` 挂载，双向 LRU 路径映射杜绝乱码）；
+  - 三个 `/MT` 静态 CRT、零 CLR 纯 C++ 隔离原生组件：`Coval.ShellExt.dll`（缩略图扩展）、`Coval.VirtualCamSource.dll`（Session 0 FrameServer 安全共享内存环虚拟摄像头）与 `Coval.ScreenEnc.dll`（DXGI Desktop Duplication + GPU NV12 硬件编码器）。
 - **Android 端（`apps/android/`）**：
   - 纯 `Kotlin + Jetpack Compose`（单主进程双前台服务 `LinkForegroundService` + 动态掩码 `MediaCastForegroundService`，按需 `:ime` 跨屏输入法进程）；
-  - 薄 NDK 媒体与跨网传输核 `libcoval_rtc.so`（零上游源码 Fork 静态集成 `libdatachannel + MbedTLS 3.x + libopus`，链接期 `-Wl,--wrap=bind` 线程无关多网卡 `android_setsocknetwork` 绑定）；
+  - 薄 NDK 媒体与跨网传输核 `libcoval_rtc.so`（零上游源码 Fork 静态集成 `libdatachannel + MbedTLS 4.3.0 + libopus`，链接期 `-Wl,--wrap=bind` 线程无关多网卡 `android_setsocknetwork` 绑定）；
   - Tier 2 单包三路激活（内置 `libadb.so` 无线调试 / PC USB / Shizuku）拉起 UID 2000 `CovalAgentMain` + `CleanupWatchdogMain`，走 SELinux 100% 合规的 `Binder + socketpair FD` 通道。
 - **零写盘边缘辅助层（`infra/coval-edge/`）**：
   - Cloudflare Workers + 两类纯内存 RAM-only Durable Object（`WakeGateDO` 15 分钟原子冷却 FCM 唤醒 + `SignalBoxDO` 30 秒自毁端到端加密 ICE 信箱与 `/v1/relay/{roomId}` WSS 443 Hibernation 加密中继 + `/v1/turn-credentials`）；双端 `WanAutoDialCoordinator` 支持 P2P WebRTC（`WanBackoffScheduler` 32 KiB 退让）优先、对称 NAT/无原生库自动无缝降级 WSS 443、同 Wi-Fi 恢复自动回切 LAN；离线自动退化为局域网 + BLE/Wi-Fi Direct 门铃。

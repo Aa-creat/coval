@@ -19,8 +19,8 @@ jobs:
       - name: Verify 450-line source limit
         shell: pwsh
         run: |
-          $over = Get-ChildItem apps -Recurse -Include *.cs,*.kt,*.cpp,*.h |
-            Where-Object { $_.FullName -notmatch '\\(obj|bin|build|\.gradle|\.cxx|build-native)\\' } |
+          $over = @(Get-ChildItem apps,infra/coval-edge/src -Recurse -Include *.cs,*.kt,*.cpp,*.h,*.ts) |
+            Where-Object { $_.FullName -notmatch '\\(obj|bin|build|\.gradle|\.cxx|build-native|node_modules)\\' } |
             ForEach-Object { $n = (Get-Content $_.FullName).Count; if ($n -gt 450) { "$($_.FullName): $n" } }
           if ($over) { Write-Error ("Files exceeding 450 lines:`n" + ($over -join "`n")); exit 1 }
 
@@ -28,6 +28,12 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+
+      - name: Build pure C++ /MT COM DLLs
+        shell: pwsh
+        run: |
+          cmake -S apps/windows/native -B apps/windows/build-native -A x64
+          cmake --build apps/windows/build-native --config Release
 
       - name: Run Windows unit tests
         shell: pwsh
@@ -37,13 +43,28 @@ jobs:
         shell: pwsh
         run: |
           dotnet publish apps/windows/Coval.App/Coval.App.csproj -c Release -r win-x64 -p:Platform=x64 -p:TrimmerSingleWarn=false
-          & apps/windows/Coval.App/bin/x64/Release/net10.0-windows10.0.22621.0/win-x64/publish/Coval.App.exe --ci-smoke-test
+          $pubDir = "apps/windows/Coval.App/bin/x64/Release/net10.0-windows10.0.22621.0/win-x64/publish"
+          if (-not (Test-Path "$pubDir/Coval.ScreenEnc.dll")) { Write-Error "Missing Coval.ScreenEnc.dll in publish output"; exit 1 }
+          & "$pubDir/Coval.App.exe" --ci-smoke-test
 
-      - name: Build pure C++ /MT COM DLLs
-        shell: pwsh
+  edge-worker-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: infra/coval-edge/package-lock.json
+
+      - name: Typecheck and test coval-edge
+        working-directory: infra/coval-edge
         run: |
-          cmake -S apps/windows/native -B apps/windows/build-native -A x64
-          cmake --build apps/windows/build-native --config Release
+          npm ci
+          npm run typecheck
+          npm test
 
   android-build-and-test:
     runs-on: ubuntu-latest

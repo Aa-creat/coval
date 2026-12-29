@@ -285,3 +285,104 @@ test("Worker /v1/relay validates roomId and requires WebSocket upgrade", async (
   assert.equal(wsRes.status, 200);
   assert.equal(relayRouted, true);
 });
+
+test("Worker /v1/ticket/issue and /v1/wake verify ticket sealing, callerProof, expiry, and clock skew", async () => {
+  let wakeForwarded = 0;
+  const trackingDo = {
+    idFromName: () => ({}) as DurableObjectId,
+    get: () =>
+      ({
+        fetch: async () => {
+          wakeForwarded++;
+          return new Response(JSON.stringify({ ok: true }), { status: 202 });
+        },
+      }) as unknown as DurableObjectStub,
+  } as unknown as DurableObjectNamespace;
+  const env = { K_GW_HEX, EDGE_ISSUE_TOKEN: ISSUE_TOKEN, WAKE_GATE_DO: trackingDo, SIGNAL_BOX_DO: trackingDo };
+
+  const issueRes = await worker.fetch(
+    new Request("https://edge.coval.dev/v1/ticket/issue", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${ISSUE_TOKEN}` },
+      body: JSON.stringify({ fcmToken: "fcm-live-tok", targetDeviceId: TARGET_ID, callerAuthPubHash: CALLER_HASH, ttlSec: 3600 }),
+    }),
+    env,
+  );
+  assert.equal(issueRes.status, 200);
+  const { wakeTicket } = (await issueRes.json()) as { wakeTicket: string };
+  const opened = await openWakeTicket(K_GW_HEX, wakeTicket);
+  assert.equal(opened?.fcmToken, "fcm-live-tok");
+
+  const nowMs = Date.now();
+  const nonceHex = "abcdef0123456789abcdef0123456789";
+  const doorbell = "AQIDBA==";
+  const validProof = await computeCallerProofHex(CALLER_HASH, TARGET_ID, nowMs, nonceHex);
+
+  // Valid wake -> 202 forwarded to DO
+  const okWake = await worker.fetch(
+    new Request("https://edge.coval.dev/v1/wake", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${ISSUE_TOKEN}` },
+      body: JSON.stringify({ targetDeviceId: TARGET_ID, wakeTicket, timestampMs: nowMs, nonceHex, callerProofHex: validProof, e2eeDoorbellB64: doorbell }),
+    }),
+    env,
+  );
+  assert.equal(okWake.status, 202);
+  assert.equal(wakeForwarded, 1);
+
+  // Tampered callerProof -> 403
+  const badProof = await worker.fetch(
+    new Request("https://edge.coval.dev/v1/wake", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${ISSUE_TOKEN}` },
+      body: JSON.stringify({ targetDeviceId: TARGET_ID, wakeTicket, timestampMs: nowMs, nonceHex, callerProofHex: "0".repeat(64), e2eeDoorbellB64: doorbell }),
+    }),
+    env,
+  );
+  assert.equal(badProof.status, 403);
+
+  // Clock skew > 60s -> 401
+  const skewedMs = nowMs - 120_000;
+  const skewProof = await computeCallerProofHex(CALLER_HASH, TARGET_ID, skewedMs, nonceHex);
+  const skewWake = await worker.fetch(
+    new Request("https://edge.coval.dev/v1/wake", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${ISSUE_TOKEN}` },
+      body: JSON.stringify({ targetDeviceId: TARGET_ID, wakeTicket, timestampMs: skewedMs, nonceHex, callerProofHex: skewProof, e2eeDoorbellB64: doorbell }),
+    }),
+    env,
+  );
+  assert.equal(skewWake.status, 401);
+
+  // Expired ticket -> 401
+  const expiredTicket = await sealWakeTicket(K_GW_HEX, { fcmToken: "t", targetDeviceId: TARGET_ID, callerAuthPubHash: CALLER_HASH, expMs: nowMs - 1000 });
+  const expWake = await worker.fetch(
+    new Request("https://edge.coval.dev/v1/wake", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${ISSUE_TOKEN}` },
+      body: JSON.stringify({ targetDeviceId: TARGET_ID, wakeTicket: expiredTicket, timestampMs: nowMs, nonceHex, callerProofHex: validProof, e2eeDoorbellB64: doorbell }),
+    }),
+    env,
+  );
+  assert.equal(expWake.status, 401);
+  assert.equal(wakeForwarded, 1);
+});
+
+test("SignalBoxDO relays binary WebSocket messages to peer sockets and tolerates closed peers", async () => {
+  const sentA: unknown[] = [];
+  const sentB: unknown[] = [];
+  const wsA = { send: (m: unknown) => sentA.push(m), close: () => {} } as unknown as WebSocket;
+  const wsB = { send: (m: unknown) => sentB.push(m), close: () => {} } as unknown as WebSocket;
+  const wsBroken = { send: () => { throw new Error("closed"); }, close: () => {} } as unknown as WebSocket;
+  const box = new SignalBoxDO({
+    storage: { setAlarm: async () => {}, deleteAlarm: async () => {} },
+    acceptWebSocket: () => {},
+    getWebSockets: () => [wsA, wsB, wsBroken],
+  } as unknown as ConstructorParameters<typeof SignalBoxDO>[0]);
+
+  const payload = new Uint8Array([1, 2, 3, 4]).buffer;
+  await box.webSocketMessage(wsA, payload);
+  assert.equal(sentA.length, 0);
+  assert.equal(sentB.length, 1);
+  assert.equal(sentB[0], payload);
+});

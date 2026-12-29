@@ -36,7 +36,7 @@
 1. **单主进程双前台服务（API 34–36 合规）**：
    - 日常仅驻留 **1 个主进程**（严禁拆分 `:webusb` 等无谓常驻子进程），内设常驻 `LinkForegroundService`（`connectedDevice`，由 `CHANGE_NETWORK_STATE` 兜底）与按需 `MediaCastForegroundService`（**运行时仅传入当前已获用户授权且激活的精确类型位掩码**）；仅 `:ime` 输入法进程按需独立。
 2. **零 Fork `libcoval_rtc.so` 与线程无关绑网**：
-   - CMake 静态集成上游原版 `libdatachannel + MbedTLS 3.x + libopus`（零 Fork 上游源码），启用链接期 **`-Wl,--wrap=bind`** 按 `sockaddr` 查进程内 `ip -> net_handle_t` 表调 `android_setsocknetwork`，并统一通过真实 C API **`rtcSetSctpSettings`** 配置 `RTCC` 与低延迟 RTO（`80/40/1000ms`、`delayedSack=5ms`）。
+   - CMake 静态集成上游原版 `libdatachannel + MbedTLS 4.3.0 + libopus`（零 Fork 上游源码），启用链接期 **`-Wl,--wrap=bind`** 按 `sockaddr` 查进程内 `ip -> net_handle_t` 表调 `android_setsocknetwork`，并统一通过真实 C API **`rtcSetSctpSettings`** 配置 `RTCC` 与低延迟 RTO（`80/40/1000ms`、`delayedSack=5ms`）。
 3. **安全与 SELinux 边界**：
    - `UsbBootstrapProvider.call()` 首行强制校验 `Binder.getCallingUid() in {SHELL_UID(2000), ROOT_UID(0), myUid()}`，非法调用直接抛 `SecurityException`；
    - Tier 2 UID 2000 `CovalAgentMain` 与主进程严禁跨 SELinux 域直连 `LocalSocket`，控制面走 **Binder**，高吞吐编码裸流走 **主进程 `ParcelFileDescriptor.createSocketPair()`（降级 `createPipe()`）经 Binder 传递 FD**。

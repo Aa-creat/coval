@@ -55,7 +55,7 @@ mTLS 握手建立后，拨号方（Initiator）与监听方（Responder）首帧
 
 ### 3.1 控制帧（Control Frame）
 - **LAN / USB 承载**：1 条专用 `TCP_NODELAY = true` 的 TLS 1.3 长连接，采用 **4 字节大端无符号长度前缀 + UTF-8 JSON（`ControlEnvelope`）**：
-  `[0..4: payloadLen (uint32 BE, max 65536 + headerAllowance)][4..4+payloadLen: UTF-8 JSON]`
+  `[0..4: payloadLen (uint32 BE, max 8 MiB)][4..4+payloadLen: UTF-8 JSON]`
 - **WAN 承载**：`PeerConnection` 内名为 `ctrl` 的可靠有序 SCTP DataChannel（每条 SCTP 消息直接对应 1 个 UTF-8 JSON `ControlEnvelope`）。
 - **承载范围**：`hello`/`hello_ack`、配对帧、`ping`/`pong`、能力清单、通知事件、WebRTC 信令、VFS 元数据（`vfs_list`/`vfs_stat`/`vfs_mkdir`/`vfs_rename`/`vfs_delete`）及 `<= 64 KiB` 的纯文本剪贴板。
 
@@ -67,7 +67,7 @@ mTLS 握手建立后，拨号方（Initiator）与监听方（Responder）首帧
 | `0..4` | `streamId` | `uint32 BE` | 逻辑数据流 ID（奇数为 Initiator 发起，偶数为 Responder 发起，防冲突） |
 | `4..12` | `offset` | `uint64 BE` | 该分片在逻辑流/文件中的起始字节偏移量（天然支持跨链路块级断点续传） |
 | `12..14` | `priority` | `uint16 BE` | `0 = HIGH`（相册缩略图、前景水合、截图剪贴板），`100 = NORMAL`，`200 = BULK`（后台大文件） |
-| `14..16` | `flags` | `uint16 BE` | 位掩码：`0x0001 = FIN`（流结束），`0x0002 = RST_CANCEL`（流取消），`0x0004 = RESUME` |
+| `14..16` | `flags` | `uint16 BE` | 位掩码：`0x0001 = FIN`（流结束），`0x0002 = RST_CANCEL`（流取消），`0x0004 = ERR`（错误码载荷），`0x0008 = RESUME`（断点续传），`0x0010 = EOF`（文件尾） |
 | `16..20` | `payloadLen` | `uint32 BE` | 紧随其后的负载字节数，硬上限 **`262144`（`256 KiB`）** |
 
 - **抢占与退让规则**：
@@ -94,6 +94,13 @@ mTLS 握手建立后，拨号方（Initiator）与监听方（Responder）首帧
   - **边界与并发安全**：所有请求 `1 <= PathLen <= 4096`、`WRITE_REQ` `offset >= 0 && 0 <= DataLen <= 262144`、`READ_REQ` `1 <= Length <= 16 MiB`；服务端主读循环采用非阻塞并发准入（满载回 `EBUSY` 绝不阻塞 `CANCEL_REQ`）并对只读 FD 池采用引用计数防淘汰竞态。
   - **标准 `CovalFsError`（`uint32 BE`）**：`0=OK, 1=ENOENT, 2=EACCES, 3=EIO, 4=ESTALE, 5=ENOSPC, 6=EBUSY, 7=EEXIST, 8=EISDIR, 9=ENOTDIR, 10=ENOTEMPTY, 11=EINVAL, 12=ETIMEDOUT`。
   - **帧边界与句柄安全铁律**：客户端收到已取消或未知 `streamId` 的残留块必须完整读完并静默丢弃 `payloadLen`；服务端会话断开时必须立即关闭并释放所有已打开的可写 FD。
+
+### 3.4 同端口 `"CVMD"` 纯二进制实时媒体子协议
+LAN/USB 投屏、系统伴音与虚拟摄像头复用 `47820` mTLS 端口，通过首 4 字节魔数 `"CVMD"`（`0x43564D44`）与控制流/CVDT 数据流区分：
+- **握手（4 字节）**：发送端在 mTLS 握手后首帧发送 ASCII `"CVMD"`；服务端校验对端 `TrustStore` 与吊销状态后进入媒体帧循环。
+- **帧格式（22 字节固定大端头 + 原始媒体载荷，`payloadLen <= 4 MiB`）**：
+  `[Flags(1B)][Width(2B BE)][Height(2B BE)][PtsUs(8B BE)][PayloadLen(4B BE)][Reserved(5B)] + Payload`
+- **标志位掩码（`Flags`）**：`0x01 = KEYFRAME`、`0x02 = CODEC_CONFIG`、`0x04 = CODEC_HEVC`、`0x20 = CODEC_AV1`、`0x40 = VIRTUAL_CAM_NV12`、`0x80 = AUDIO_PCM16`（48 kHz 立体声 PCM16 系统伴音，视频解码器自动跳过）。
 
 ---
 

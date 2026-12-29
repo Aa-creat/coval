@@ -26,7 +26,7 @@ internal sealed record RemoteNotificationItem(
 /// Offloads large clipboard images (> 256 KiB, up to 20 MiB) to local cache files
 /// served over the binary CVDT channel instead of Base64 JSON control frames.
 /// </summary>
-internal static class ClipboardBlobHelper
+internal static partial class ClipboardBlobHelper
 {
     public const int InlineImageThresholdBytes = 256 * 1024;
     public const int MaxOffloadImageBytes = 20 * 1024 * 1024;
@@ -270,26 +270,30 @@ internal static class ClipboardBlobHelper
     private static readonly uint CfPng = RegisterClipboardFormat("PNG");
     private static nint _clipOwnerHwnd;
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern nint CreateWindowExW(uint exStyle, string className, string windowName, uint style, int x, int y, int w, int h, nint parent, nint menu, nint instance, nint param);
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool OpenClipboard(nint hWndNewOwner);
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool CloseClipboard();
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool EmptyClipboard();
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern nint SetClipboardData(uint uFormat, nint hMem);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern uint RegisterClipboardFormat(string lpszFormat);
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern nint GlobalAlloc(uint uFlags, nuint dwBytes);
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern nint GlobalLock(nint hMem);
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool GlobalUnlock(nint hMem);
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern nint GlobalFree(nint hMem);
+    [LibraryImport("user32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    private static partial nint CreateWindowExW(uint exStyle, string className, string windowName, uint style, int x, int y, int w, int h, nint parent, nint menu, nint instance, nint param);
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool OpenClipboard(nint hWndNewOwner);
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool CloseClipboard();
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool EmptyClipboard();
+    [LibraryImport("user32.dll", SetLastError = true)]
+    private static partial nint SetClipboardData(uint uFormat, nint hMem);
+    [LibraryImport("user32.dll", EntryPoint = "RegisterClipboardFormatW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    private static partial uint RegisterClipboardFormat(string lpszFormat);
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    private static partial nint GlobalAlloc(uint uFlags, nuint dwBytes);
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    private static partial nint GlobalLock(nint hMem);
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GlobalUnlock(nint hMem);
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    private static partial nint GlobalFree(nint hMem);
 
     private static bool TrySetClipboardBytes(uint format, byte[] data)
     {

@@ -18,7 +18,7 @@
 | `delayedSackTimeMs` | `5` | 将默认 20–200ms 延迟确认压缩至 5ms，加速 `SRTT` 测量与快重传 |
 
 ### 1.2 Android `-Wl,--wrap=bind` 线程无关零 Fork 绑网
-- `libcoval_rtc.so` 由 CMake 静态链接上游原版 `libdatachannel + MbedTLS 3.x + libopus` 编译，链接参数强制包含 `-Wl,--wrap=bind`。
+- `libcoval_rtc.so` 由 CMake 静态链接上游原版 `libdatachannel + MbedTLS 4.3.0 + libopus` 编译，链接参数强制包含 `-Wl,--wrap=bind`。
 - Kotlin 层维护活跃局域网 `ipString -> network.networkHandle` 映射表并通过 JNI 同步至 C++ `RwLock` 字典；当 `libjuice` 任意内部工作线程调用 `bind(fd, addr, len)` 且 `addr` 命中登记的局域网 IP 时，`__wrap_bind` 先调用 `<android/multinetwork.h>` `android_setsocknetwork(netHandle, fd)` 注入内核 `fwmark`，再调用 `__real_bind(fd, addr, len)`。
 - 局域网/无外网热点媒体实例配置 `rtcConfiguration.bindAddress = localSessionIp`；跨公网实例配置 `bindAddress = NULL` 走系统默认有网路由（5G / 外网 Wi-Fi）。
 
