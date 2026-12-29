@@ -84,6 +84,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
 
     public void RegisterCvdtSession(string peerId, LanTlsSessionTransport transport, string localBootId, string remoteBootId, int remotePort)
     {
+        _activeTransports[peerId] = transport;
         string salt = string.CompareOrdinal(localBootId, remoteBootId) <= 0 ? $"{localBootId}:{remoteBootId}" : $"{remoteBootId}:{localBootId}";
         CvdtSessionCredentials creds = CvdtProtocol.DeriveSessionCredentials(_identity.SpkiFingerprintBytes, transport.RemoteSpkiFingerprint, salt);
         _cvdtRegistry.Register(peerId, transport.RemoteHostAddress, remotePort, creds);
@@ -234,7 +235,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
             {
                 byte[]? imgBytes = await ClipboardBlobHelper.ReadRemoteBlobAsync(this, peerId, msg.BlobPath, msg.BlobSize).ConfigureAwait(false);
                 if (imgBytes is not { Length: > 0 }) { SendClipAck(peerId, msg, false); return; }
-                bool isNew = RecordClipAndCheckNew(Convert.ToHexStringLower(SHA256.HashData(imgBytes)), srcName, "[图片]", imgBytes);
+                bool isNew = RecordClipAndCheckNew(ClipboardBlobHelper.ComputeImageContentHash(imgBytes), srcName, "[图片]", imgBytes);
                 _dispatcher?.TryEnqueue(async () => { bool ok = true; try { if (isNew && !msg.HistorySync) { _suppressLocalClipEchoUntilMonoMs = Environment.TickCount64 + 1500; await ClipboardBlobHelper.SetWindowsClipboardImageAsync(imgBytes); } StateChanged?.Invoke(); } catch (Exception ex) { ok = false; Debug.WriteLine($"[SynergyHub] SetClipboardImage failed: {ex.Message}"); } SendClipAck(peerId, msg, ok); });
             });
             return;
@@ -245,7 +246,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
             {
                 byte[] imgBytes = Convert.FromBase64String(msg.ImageB64);
                 if (imgBytes.Length == 0 || imgBytes.Length > ClipboardBlobHelper.MaxOffloadImageBytes) { SendClipAck(peerId, msg, false); return; }
-                bool isNew = RecordClipAndCheckNew(Convert.ToHexStringLower(SHA256.HashData(imgBytes)), srcName, "[图片]", imgBytes);
+                bool isNew = RecordClipAndCheckNew(ClipboardBlobHelper.ComputeImageContentHash(imgBytes), srcName, "[图片]", imgBytes);
                 _dispatcher?.TryEnqueue(async () => { bool ok = true; try { if (isNew && !msg.HistorySync) { _suppressLocalClipEchoUntilMonoMs = Environment.TickCount64 + 1500; await ClipboardBlobHelper.SetWindowsClipboardImageAsync(imgBytes); } StateChanged?.Invoke(); } catch (Exception ex) { ok = false; Debug.WriteLine($"[SynergyHub] SetClipboardImage failed: {ex.Message}"); } SendClipAck(peerId, msg, ok); });
             }
             catch (Exception ex) { Debug.WriteLine($"[SynergyHub] DecodeClipboardImage failed: {ex.Message}"); SendClipAck(peerId, msg, false); }
@@ -263,7 +264,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
     }
 
     private async void OnLocalClipboardChanged(object? sender, object e) { if (Environment.TickCount64 < _suppressLocalClipEchoUntilMonoMs) return; try { await CaptureLocalClipboardAsync(null, true); } catch (Exception ex) { Debug.WriteLine($"[SynergyHub] OnLocalClipboardChanged failed: {ex.Message}"); } }
-    private async void OnLocalClipboardHistoryChanged(object? sender, ClipboardHistoryChangedEventArgs e) { try { await LoadWindowsClipboardHistoryAsync(); } catch (Exception ex) { Debug.WriteLine($"[SynergyHub] OnLocalClipboardHistoryChanged failed: {ex.Message}"); } }
+    private async void OnLocalClipboardHistoryChanged(object? sender, ClipboardHistoryChangedEventArgs e) { if (Environment.TickCount64 < _suppressLocalClipEchoUntilMonoMs) return; try { await LoadWindowsClipboardHistoryAsync(); } catch (Exception ex) { Debug.WriteLine($"[SynergyHub] OnLocalClipboardHistoryChanged failed: {ex.Message}"); } }
     private async Task LoadWindowsClipboardHistoryAsync()
     {
         try
@@ -287,13 +288,15 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
             (byte[]? bytes, string mime) = await ClipboardBlobHelper.ReadClipboardBitmapAsync(view);
             if (bytes is { Length: > 0 })
             {
-                string hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
+                string hash = ClipboardBlobHelper.ComputeImageContentHash(bytes);
                 bool isNew = RecordClipAndCheckNew(hash, srcName, "[图片]", bytes);
+                bool needSend = (targetTransport is { IsConnected: true }) || (broadcastAll && isNew);
+                if (!needSend) return;
                 ClipboardPushPayload imgPayload = bytes.Length > ClipboardBlobHelper.InlineImageThresholdBytes
                     ? new ClipboardPushPayload("", hash, srcName, false, null, mime, false, ClipboardBlobHelper.WriteLocalBlobPosixPath(bytes, hash, mime), bytes.Length, ClipSeq: WinCastImeBridgeHelper.NextClipSeq())
                     : new ClipboardPushPayload("", hash, srcName, false, Convert.ToBase64String(bytes), mime, ClipSeq: WinCastImeBridgeHelper.NextClipSeq());
                 if (targetTransport is not null && targetTransport.IsConnected) await SendClipPayloadAsync(targetTransport, imgPayload).ConfigureAwait(false);
-                else if (broadcastAll && isNew) await BroadcastClipPayloadAsync(imgPayload).ConfigureAwait(false);
+                else await BroadcastClipPayloadAsync(imgPayload).ConfigureAwait(false);
                 return;
             }
         }
@@ -411,9 +414,9 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
     public Task<VfsStatResultPayload?> RequestRemoteVfsStatAsync(string peerId, string posixPath) =>
         SendVfsRpcAsync(peerId, "vstq", "vfs_stat", JsonSerializer.SerializeToElement(new VfsStatRequestPayload(ClipboardGuard.NormalizeSafePosixPath(posixPath)), Phase2JsonContext.Default.VfsStatRequestPayload), _pendingVfsStat);
 
-    public async Task<VfsReadResultPayload?> RequestRemoteVfsReadAsync(string peerId, string posixPath, long offset, int length)
+    public async Task<VfsReadResultPayload?> RequestRemoteVfsReadAsync(string peerId, string posixPath, long offset, int length, bool skipCvdt = false)
     {
-        if (_cvdtRegistry.TryGet(peerId, out _)) { CvdtReadResult bin = await _cvdtPool.ReadAsync(peerId, posixPath, offset, length, 0, 0).ConfigureAwait(false); if (bin.Ok) return new VfsReadResultPayload(posixPath, offset, true, bin.Eof, 0, Convert.ToBase64String(bin.Data), null); }
+        if (!skipCvdt && _cvdtRegistry.TryGet(peerId, out _)) { CvdtReadResult bin = await _cvdtPool.ReadAsync(peerId, posixPath, offset, length, 0, 0).ConfigureAwait(false); if (bin.Ok) return new VfsReadResultPayload(posixPath, offset, true, bin.Eof, 0, Convert.ToBase64String(bin.Data), null); }
         return await SendVfsRpcAsync(peerId, "vfrq", "vfs_read", JsonSerializer.SerializeToElement(new VfsReadRequestPayload(ClipboardGuard.NormalizeSafePosixPath(posixPath), offset, length), Phase2JsonContext.Default.VfsReadRequestPayload), _pendingVfsRead).ConfigureAwait(false);
     }
 

@@ -79,7 +79,26 @@ class AppComplianceGuardsTest {
 
         CvdtDataClientPool.registerEndpoint(peerId, "192.168.1.50", 47820, creds)
         assertNotNull(CvdtDataServer.getSession(peerId))
-        CvdtDataClientPool.unregisterEndpoint(peerId)
+        val newerCreds = CvdtProtocol.deriveSessionCredentials(fpA, fpB, "bootA:bootC")
+        CvdtDataClientPool.registerEndpoint(peerId, "192.168.1.50", 47820, newerCreds)
+        // Stale connection finally must not wipe the newer session's credentials.
+        CvdtDataClientPool.unregisterEndpoint(peerId, creds)
+        assertNotNull(CvdtDataServer.getSession(peerId))
+        CvdtDataClientPool.unregisterEndpoint(peerId, newerCreds)
         assertNull(CvdtDataServer.getSession(peerId))
+    }
+
+    @Test
+    fun cvdtRetryBackoffAndTransientClassificationMatchContract() {
+        org.junit.Assert.assertArrayEquals(
+            longArrayOf(100L, 300L, 800L),
+            CvdtDataClientPool.TRANSIENT_RETRY_BACKOFF_MS
+        )
+        org.junit.Assert.assertTrue(CvdtDataClientPool.isTransientError(dev.coval.core.transport.CovalFsError.ESTALE))
+        org.junit.Assert.assertTrue(CvdtDataClientPool.isTransientError(dev.coval.core.transport.CovalFsError.ETIMEDOUT))
+        org.junit.Assert.assertTrue(CvdtDataClientPool.isTransientError(dev.coval.core.transport.CovalFsError.EBUSY))
+        assertFalse(CvdtDataClientPool.isTransientError(dev.coval.core.transport.CovalFsError.ENOENT))
+        assertFalse(CvdtDataClientPool.isTransientError(dev.coval.core.transport.CovalFsError.EACCES))
+        assertFalse(CvdtDataClientPool.isTransientError(dev.coval.core.transport.CovalFsError.EIO))
     }
 }
