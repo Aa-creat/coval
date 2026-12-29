@@ -10,49 +10,34 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
     private const long DirCacheTtlMs = 30_000;
     private const long SpaceCacheTtlMs = 30_000;
     private const uint DefaultIrpTimeoutMs = 25_000;
-    private readonly string _peerId;
-    private readonly string _label;
+    private readonly string _peerId, _label;
     private readonly IRemoteFsClient _fs;
     private readonly WinFspPathMapper _mapper = new();
     private readonly ConcurrentDictionary<string, CachedDir> _dirCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly WinFspHandleTable _handles = new();
     private readonly WinFspWriteBuffer _writeBuf;
-    private ulong _cachedTotalBytes;
-    private ulong _cachedFreeBytes;
+    private ulong _cachedTotalBytes, _cachedFreeBytes;
     private long _spaceFetchedAtMonoMs;
     private int _spaceRefreshInFlight;
-    private IntPtr _fsPtr;
-    private IntPtr _ifacePtr;
-
+    private IntPtr _fsPtr, _ifacePtr;
     private readonly Delegate[] _pinnedCallbacks;
 
     public string DriveLetter { get; }
 
     public WinFspDeviceVolume(string peerId, string label, string driveLetter, IRemoteFsClient fs)
     {
-        _peerId = peerId;
-        _label = string.IsNullOrWhiteSpace(label) ? "Coval" : label;
-        DriveLetter = driveLetter;
-        _fs = fs;
+        _peerId = peerId; _label = string.IsNullOrWhiteSpace(label) ? "Coval" : label; DriveLetter = driveLetter; _fs = fs;
         _writeBuf = new WinFspWriteBuffer((p, path, off, buf) => _fs.WriteAsync(p, path, off, buf));
         _pinnedCallbacks =
         [
-            new WinFspNative.GetVolumeInfoDelegate(OnGetVolumeInfo),
-            new WinFspNative.GetSecurityByNameDelegate(OnGetSecurityByName),
-            new WinFspNative.CreateDelegate(OnCreate),
-            new WinFspNative.OpenDelegate(OnOpen),
-            new WinFspNative.OverwriteDelegate(OnOverwrite),
-            new WinFspNative.CleanupDelegate(OnCleanup),
-            new WinFspNative.CloseDelegate(OnClose),
-            new WinFspNative.ReadDelegate(OnRead),
-            new WinFspNative.WriteDelegate(OnWrite),
-            new WinFspNative.FlushDelegate(OnFlush),
-            new WinFspNative.GetFileInfoDelegate(OnGetFileInfo),
-            new WinFspNative.SetFileSizeDelegate(OnSetFileSize),
-            new WinFspNative.CanDeleteDelegate(OnCanDelete),
-            new WinFspNative.SetDeleteDelegate(OnSetDelete),
-            new WinFspNative.RenameDelegate(OnRename),
-            new WinFspNative.GetSecurityDelegate(OnGetSecurity),
+            new WinFspNative.GetVolumeInfoDelegate(OnGetVolumeInfo), new WinFspNative.GetSecurityByNameDelegate(OnGetSecurityByName),
+            new WinFspNative.CreateDelegate(OnCreate), new WinFspNative.OpenDelegate(OnOpen),
+            new WinFspNative.OverwriteDelegate(OnOverwrite), new WinFspNative.CleanupDelegate(OnCleanup),
+            new WinFspNative.CloseDelegate(OnClose), new WinFspNative.ReadDelegate(OnRead),
+            new WinFspNative.WriteDelegate(OnWrite), new WinFspNative.FlushDelegate(OnFlush),
+            new WinFspNative.GetFileInfoDelegate(OnGetFileInfo), new WinFspNative.SetFileSizeDelegate(OnSetFileSize),
+            new WinFspNative.CanDeleteDelegate(OnCanDelete), new WinFspNative.SetDeleteDelegate(OnSetDelete),
+            new WinFspNative.RenameDelegate(OnRename), new WinFspNative.GetSecurityDelegate(OnGetSecurity),
             new WinFspNative.ReadDirectoryDelegate(OnReadDirectory)
         ];
     }
@@ -228,9 +213,7 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
     private void ExecuteDeletePath(string winPath, string posixPath)
     {
         _writeBuf.Discard(_peerId, posixPath); _ = _fs.MutateAsync(_peerId, new VfsMutateRequestPayload("delete", posixPath)).GetAwaiter().GetResult();
-        _mapper.OnDelete(winPath);
-        _fs.InvalidatePathCache(_peerId, posixPath);
-        InvalidateDirCache(WinFspPathMapper.GetParentWinPath(winPath));
+        _mapper.OnDelete(winPath); _fs.InvalidatePathCache(_peerId, posixPath); InvalidateDirCache(WinFspPathMapper.GetParentWinPath(winPath));
     }
 
     private uint OnRead(IntPtr fs, IntPtr fileContext, IntPtr buffer, ulong offset, uint length, uint* bytesTransferred)
@@ -239,7 +222,7 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
         {
             *bytesTransferred = 0;
             if (!_handles.TryGetSnapshot(fileContext, out WinFspPathSnapshot snap) || snap.IsDirectory) return WinFspNative.STATUS_INVALID_PARAMETER;
-            _ = _writeBuf.FlushBlocking(_peerId, snap.PosixPath); if ((long)offset >= snap.SizeBytes) return WinFspNative.STATUS_END_OF_FILE;
+            CovalFsError wErr = _writeBuf.FlushBlocking(_peerId, snap.PosixPath); if (wErr != CovalFsError.Ok) return WinFspNative.MapFsErrorToNtStatus(wErr); if ((long)offset >= snap.SizeBytes) return WinFspNative.STATUS_END_OF_FILE;
             int target = (int)Math.Min(length, (ulong)Math.Max(0, snap.SizeBytes - (long)offset));
             int copied = 0;
             while (copied < target)
@@ -305,7 +288,7 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
             if (!_handles.TryGetSnapshot(fileContext, out WinFspPathSnapshot snap) || snap.IsDirectory) return WinFspNative.STATUS_INVALID_PARAMETER;
             if (setAllocSize == 0)
             {
-                _ = _writeBuf.FlushBlocking(_peerId, snap.PosixPath); CovalFsError err = _fs.TruncateAsync(_peerId, snap.PosixPath, (long)newSize).GetAwaiter().GetResult();
+                CovalFsError wErr = _writeBuf.FlushBlocking(_peerId, snap.PosixPath); if (wErr != CovalFsError.Ok) return WinFspNative.MapFsErrorToNtStatus(wErr); CovalFsError err = _fs.TruncateAsync(_peerId, snap.PosixPath, (long)newSize).GetAwaiter().GetResult();
                 if (err != CovalFsError.Ok) return WinFspNative.MapFsErrorToNtStatus(err);
                 _handles.TryRecordTruncate(fileContext, (long)newSize, snap.ModifiedMs, out snap);
             }
@@ -334,7 +317,7 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
             if (!_handles.TryGetSnapshot(fileContext, out WinFspPathSnapshot snap)) return WinFspNative.STATUS_INVALID_PARAMETER;
             string newWin = WinFspPathMapper.NormalizeWinPath(new(newNamePtr));
             string newPosix = _mapper.ResolveWinToPosix(newWin);
-            _ = _writeBuf.FlushBlocking(_peerId, snap.PosixPath); bool ok = _fs.MutateAsync(_peerId, new VfsMutateRequestPayload("rename", snap.PosixPath, newPosix)).GetAwaiter().GetResult();
+            CovalFsError wErr = _writeBuf.FlushBlocking(_peerId, snap.PosixPath); if (wErr != CovalFsError.Ok) return WinFspNative.MapFsErrorToNtStatus(wErr); bool ok = _fs.MutateAsync(_peerId, new VfsMutateRequestPayload("rename", snap.PosixPath, newPosix)).GetAwaiter().GetResult();
             if (!ok) return WinFspNative.STATUS_IO_DEVICE_ERROR;
             _mapper.OnRename(snap.WinPath, newWin, newPosix);
             _fs.InvalidatePathCache(_peerId, snap.PosixPath);
@@ -426,16 +409,32 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
         return mapped;
     }
 
-    public void NotifyRemoteChange(string posixPath)
+    public void NotifyRemoteChange(string changedPosixPath)
     {
-        string normPosix = VfsChangeTracker.NormalizePosix(posixPath);
+        string normPosix = VfsChangeTracker.NormalizePosix(changedPosixPath);
         string winPath = WinFspPathMapper.NormalizeWinPath(normPosix.Replace('/', '\\'));
         string parentWin = WinFspPathMapper.GetParentWinPath(winPath);
-        InvalidateDirCache(parentWin); InvalidateDirCache(winPath);
+        InvalidateDirCache(parentWin); InvalidateDirCacheTree(winPath);
         _mapper.InvalidateDirectory(parentWin); _writeBuf.Discard(_peerId, normPosix);
     }
 
+    public void NotifyRemoteDirectoryChanged(string changedDirPosixPath)
+    {
+        string winDir = WinFspPathMapper.NormalizeWinPath(VfsChangeTracker.NormalizePosix(changedDirPosixPath).Replace('/', '\\'));
+        InvalidateDirCacheTree(winDir); _mapper.InvalidateDirectory(winDir);
+    }
+
     private void InvalidateDirCache(string winPath) => _dirCache.TryRemove(WinFspPathMapper.NormalizeWinPath(winPath), out _);
+
+    private void InvalidateDirCacheTree(string winDir)
+    {
+        string norm = WinFspPathMapper.NormalizeWinPath(winDir);
+        if (norm == "\\") { _dirCache.Clear(); return; }
+        _dirCache.TryRemove(norm, out _);
+        string prefix = norm + "\\";
+        foreach (string k in _dirCache.Keys)
+            if (k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) _dirCache.TryRemove(k, out _);
+    }
 
     public void Dispose()
     {

@@ -13,8 +13,41 @@ android {
         applicationId = "dev.coval.app"
         minSdk = 31
         targetSdk = 37
-        versionCode = 50000
-        versionName = "5.0.0-alpha.0"
+        versionCode = System.getenv("COVAL_VERSION_CODE")?.toIntOrNull() ?: 50000
+        versionName = System.getenv("COVAL_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "5.0.0-alpha.0"
+    }
+
+    val releaseKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH").orEmpty()
+    val releaseKeystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD").orEmpty()
+    val releaseKeyAlias = System.getenv("ANDROID_KEY_ALIAS").orEmpty()
+    val releaseKeyPassword = System.getenv("ANDROID_KEY_PASSWORD").orEmpty()
+    val hasReleaseSigning = releaseKeystorePath.isNotBlank() &&
+        file(releaseKeystorePath).exists() &&
+        releaseKeystorePassword.isNotBlank() &&
+        releaseKeyAlias.isNotBlank() &&
+        releaseKeyPassword.isNotBlank()
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseKeystorePath)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
+    buildTypes {
+        getByName("release") {
+            isMinifyEnabled = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
     }
 
     buildFeatures {

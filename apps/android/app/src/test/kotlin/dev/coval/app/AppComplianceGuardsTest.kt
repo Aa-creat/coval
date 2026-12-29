@@ -79,7 +79,12 @@ class AppComplianceGuardsTest {
 
         CvdtDataClientPool.registerEndpoint(peerId, "192.168.1.50", 47820, creds)
         assertNotNull(CvdtDataServer.getSession(peerId))
-        CvdtDataClientPool.unregisterEndpoint(peerId)
+        val newerCreds = CvdtProtocol.deriveSessionCredentials(fpA, fpB, "bootA:bootC")
+        CvdtDataClientPool.registerEndpoint(peerId, "192.168.1.50", 47820, newerCreds)
+        // Stale connection finally must not wipe the newer session's credentials.
+        CvdtDataClientPool.unregisterEndpoint(peerId, creds)
+        assertNotNull(CvdtDataServer.getSession(peerId))
+        CvdtDataClientPool.unregisterEndpoint(peerId, newerCreds)
         assertNull(CvdtDataServer.getSession(peerId))
     }
 

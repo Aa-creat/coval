@@ -30,8 +30,8 @@ public sealed class VfsChangeTracker : IDisposable
         string parent = GetParentPosix(norm);
         long epoch = Interlocked.Increment(ref _globalEpoch);
 
-        _epochs.AddOrUpdate(MakeKey(peerId, norm), epoch, static (_, prev) => Math.Max(prev, epoch));
-        _epochs.AddOrUpdate(MakeKey(peerId, parent), epoch, static (_, prev) => Math.Max(prev, epoch));
+        _epochs.AddOrUpdate(MakeKey(peerId, norm), static (_, ep) => ep, static (_, prev, ep) => Math.Max(prev, ep), epoch);
+        _epochs.AddOrUpdate(MakeKey(peerId, parent), static (_, ep) => ep, static (_, prev, ep) => Math.Max(prev, ep), epoch);
 
         lock (_batchLock)
         {
@@ -87,15 +87,20 @@ public sealed class VfsChangeTracker : IDisposable
             }
             _pendingParents.Clear();
         }
+        Delegate[]? handlers = BatchInvalidated?.GetInvocationList();
+        if (handlers is null) return;
         foreach (var (peerId, parents) in batches)
         {
-            try
+            foreach (Delegate handler in handlers)
             {
-                BatchInvalidated?.Invoke(peerId, parents);
-            }
-            catch
-            {
-                // Isolate subscriber exceptions so timer threads never crash the host process.
+                try
+                {
+                    ((Action<string, IReadOnlyList<string>>)handler).Invoke(peerId, parents);
+                }
+                catch
+                {
+                    // Isolate per-subscriber exceptions so one faulty listener cannot short-circuit others.
+                }
             }
         }
     }

@@ -8,6 +8,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -15,13 +19,99 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import dev.coval.app.media.AndroidMediaSessionHub
 import dev.coval.app.service.AndroidSynergyHub
 import kotlinx.coroutines.delay
+
+internal object RemoteImeInputBridge {
+    const val SENTINEL = "\u200B"
+
+    sealed interface Action {
+        data object HoldComposing : Action
+        data object Backspace : Action
+        data class Commit(val text: String) : Action
+        data object NoOp : Action
+    }
+
+    fun evaluateChange(text: String, isComposing: Boolean): Action {
+        if (isComposing) return Action.HoldComposing
+        if (text.isEmpty()) return Action.Backspace
+        val stripped = text.replace(SENTINEL, "")
+        return if (stripped.isNotEmpty()) Action.Commit(stripped) else Action.NoOp
+    }
+}
+
+@Composable
+fun RemoteImeInputHost(
+    peerId: String,
+    active: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val focusRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    var buffer by remember {
+        mutableStateOf(TextFieldValue(RemoteImeInputBridge.SENTINEL, TextRange(1)))
+    }
+
+    LaunchedEffect(active) {
+        if (active) {
+            buffer = TextFieldValue(RemoteImeInputBridge.SENTINEL, TextRange(1))
+            delay(40L)
+            runCatching { focusRequester.requestFocus() }
+            keyboard?.show()
+        } else {
+            keyboard?.hide()
+        }
+    }
+
+    if (!active) return
+
+    BasicTextField(
+        value = buffer,
+        onValueChange = { next ->
+            when (val action = RemoteImeInputBridge.evaluateChange(next.text, next.composition != null)) {
+                RemoteImeInputBridge.Action.HoldComposing -> buffer = next
+                RemoteImeInputBridge.Action.Backspace -> {
+                    AndroidSynergyHub.sendRawControl(peerId, AndroidMediaSessionHub.buildImeKeyEnvelope("backspace"))
+                    buffer = TextFieldValue(RemoteImeInputBridge.SENTINEL, TextRange(1))
+                }
+                is RemoteImeInputBridge.Action.Commit -> {
+                    AndroidSynergyHub.sendRawControl(peerId, AndroidMediaSessionHub.buildImeCommitEnvelope(action.text))
+                    buffer = TextFieldValue(RemoteImeInputBridge.SENTINEL, TextRange(1))
+                }
+                RemoteImeInputBridge.Action.NoOp -> {
+                    buffer = TextFieldValue(RemoteImeInputBridge.SENTINEL, TextRange(1))
+                }
+            }
+        },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+        keyboardActions = KeyboardActions(
+            onSend = {
+                AndroidSynergyHub.sendRawControl(peerId, AndroidMediaSessionHub.buildImeKeyEnvelope("enter"))
+                buffer = TextFieldValue(RemoteImeInputBridge.SENTINEL, TextRange(1))
+            }
+        ),
+        singleLine = true,
+        modifier = modifier
+            .size(1.dp)
+            .alpha(0f)
+            .focusRequester(focusRequester)
+    )
+}
 
 /**
  * Full-window pointer overlay that maps Android touch gestures to Windows SendInput events
@@ -172,7 +262,9 @@ fun RemoteControlQuickActions(
     remoteControlEnabled: Boolean,
     onToggleRemoteControl: (Boolean) -> Unit,
     audioMuted: Boolean,
-    onToggleAudioMuted: (Boolean) -> Unit
+    onToggleAudioMuted: (Boolean) -> Unit,
+    keyboardActive: Boolean = false,
+    onToggleKeyboard: (Boolean) -> Unit = {}
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("声音与反控", style = MaterialTheme.typography.labelLarge)
@@ -189,6 +281,11 @@ fun RemoteControlQuickActions(
                 selected = remoteControlEnabled,
                 onClick = { onToggleRemoteControl(!remoteControlEnabled) },
                 label = { Text(if (remoteControlEnabled) "触控反控：开" else "触控反控：关") }
+            )
+            FilterChip(
+                selected = keyboardActive,
+                onClick = { onToggleKeyboard(!keyboardActive) },
+                label = { Text(if (keyboardActive) "键盘：开" else "键盘") }
             )
             FilterChip(
                 selected = false,

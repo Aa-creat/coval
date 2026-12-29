@@ -38,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -71,6 +72,7 @@ import dev.coval.app.media.CvmdMediaTransport
 import dev.coval.app.service.AndroidSynergyHub
 import dev.coval.app.ui.AndroidVideoDecoderView
 import dev.coval.app.ui.RemoteControlQuickActions
+import dev.coval.app.ui.RemoteImeInputHost
 import dev.coval.app.ui.RemoteInputOverlay
 import dev.coval.app.ui.theme.CovalTheme
 import dev.coval.app.ui.theme.CovalThemeStore
@@ -152,6 +154,7 @@ private fun CastWindowContent(
     var bitrateInitialized by remember { mutableStateOf(false) }
     var audioMuted by remember { mutableStateOf(false) }
     var remoteControlEnabled by remember { mutableStateOf(false) }
+    var keyboardActive by remember { mutableStateOf(false) }
 
     val audioPlayer = remember(peerId) { AndroidAudioPlayer(peerId) }
     DisposableEffect(audioPlayer) {
@@ -204,6 +207,33 @@ private fun CastWindowContent(
             videoHeight = streamH,
             modifier = Modifier.fillMaxSize()
         )
+
+        RemoteImeInputHost(
+            peerId = peerId,
+            active = keyboardActive && !showSettings,
+            modifier = Modifier.align(Alignment.BottomCenter)
+        )
+
+        if (remoteControlEnabled && !showSettings) {
+            Surface(
+                onClick = { keyboardActive = !keyboardActive },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(16.dp),
+                shape = RoundedCornerShape(16.dp),
+                color = if (keyboardActive) MaterialTheme.colorScheme.primaryContainer
+                else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
+                tonalElevation = 6.dp
+            ) {
+                Box(modifier = Modifier.padding(12.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Keyboard,
+                        contentDescription = if (keyboardActive) "收起系统键盘" else "调出系统键盘",
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+        }
 
         // Left-edge '>' floating handle when settings overlay is collapsed
         if (!showSettings) {
@@ -294,7 +324,12 @@ private fun CastWindowContent(
                         remoteControlEnabled = remoteControlEnabled,
                         onToggleRemoteControl = { remoteControlEnabled = it },
                         audioMuted = audioMuted,
-                        onToggleAudioMuted = { audioMuted = it }
+                        onToggleAudioMuted = { audioMuted = it },
+                        keyboardActive = keyboardActive,
+                        onToggleKeyboard = {
+                            keyboardActive = it
+                            if (it) showSettings = false
+                        }
                     )
 
                     Text("分辨率", style = MaterialTheme.typography.labelLarge)

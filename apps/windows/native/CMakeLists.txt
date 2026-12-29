@@ -14,10 +14,12 @@ add_library(Coval.ShellExt SHARED
 target_link_libraries(Coval.ShellExt PRIVATE ole32 propsys shlwapi cldapi)
 
 add_library(Coval.VirtualCamSource SHARED
+    ../Coval.VirtualCamSource/VirtualCamMediaSource.h
+    ../Coval.VirtualCamSource/VirtualCamRingHelpers.cpp
     ../Coval.VirtualCamSource/VirtualCamSource.cpp
     ../Coval.VirtualCamSource/Coval.VirtualCamSource.def
 )
-target_link_libraries(Coval.VirtualCamSource PRIVATE ole32 advapi32 cfgmgr32 mfplat mfuuid)
+target_link_libraries(Coval.VirtualCamSource PRIVATE ole32 advapi32 cfgmgr32 mf mfplat mfuuid propsys)
 
 add_library(Coval.ScreenEnc SHARED
     ../Coval.ScreenEnc/DxgiCapture.h
