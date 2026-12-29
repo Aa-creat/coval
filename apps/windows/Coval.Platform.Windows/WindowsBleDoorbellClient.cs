@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices.WindowsRuntime;
+using Coval.Core.Security;
 using Coval.Core.Session;
 using Windows.Devices.Bluetooth;
 using Windows.Devices.Bluetooth.Advertisement;
@@ -43,6 +44,8 @@ public sealed class WindowsBleDoorbellClient : IDisposable
     private readonly Func<IReadOnlyCollection<string>> _getTrustedDeviceIds;
     private readonly Func<bool>? _isDeepStandby;
     private readonly Func<bool>? _isLocalStandbyEnabled;
+    private readonly string? _localDeviceId;
+    private readonly Func<string, byte[]>? _derivePairKey;
     private readonly ConcurrentDictionary<string, ActiveBleLink> _links = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _connecting = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, long> _retryAfterMs = new(StringComparer.Ordinal);
@@ -67,9 +70,9 @@ public sealed class WindowsBleDoorbellClient : IDisposable
 
     public int ActiveLinkCount => _links.Count;
 
-    public WindowsBleDoorbellClient(Func<IReadOnlyCollection<string>> getTrustedDeviceIds, Func<bool>? isDeepStandby = null, Func<bool>? isLocalStandbyEnabled = null)
+    public WindowsBleDoorbellClient(Func<IReadOnlyCollection<string>> getTrustedDeviceIds, Func<bool>? isDeepStandby = null, Func<bool>? isLocalStandbyEnabled = null, string? localDeviceId = null, Func<string, byte[]>? derivePairKey = null)
     {
-        _getTrustedDeviceIds = getTrustedDeviceIds; _isDeepStandby = isDeepStandby; _isLocalStandbyEnabled = isLocalStandbyEnabled;
+        _getTrustedDeviceIds = getTrustedDeviceIds; _isDeepStandby = isDeepStandby; _isLocalStandbyEnabled = isLocalStandbyEnabled; _localDeviceId = localDeviceId; _derivePairKey = derivePairKey;
     }
     public void RefreshPowerState() => UpdateWatcherPowerState();
 
@@ -81,31 +84,35 @@ public sealed class WindowsBleDoorbellClient : IDisposable
         _ = Task.Run(PeriodicDiscoveryLoopAsync);
     }
 
-    /// <summary>
-    /// Writes a lightweight wake pulse to all connected BLE doorbell links (or a specific peer prefix)
-    /// to hardware-wake sleeping/frozen Android peers over Bluetooth.
-    /// </summary>
+    private string? ResolveTargetPeerId(ActiveBleLink link, string? explicitPeerId)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitPeerId)) return explicitPeerId;
+        IReadOnlyCollection<string> trusted = _getTrustedDeviceIds();
+        if (link.MatchedPeerPrefix is not null)
+            return trusted.FirstOrDefault(id => id.StartsWith(link.MatchedPeerPrefix, StringComparison.OrdinalIgnoreCase));
+        return trusted.Count == 1 ? trusted.First() : null;
+    }
+
+    private byte[]? BuildSignedFrame(byte[] magic4, string? peerId, out byte[]? pairKey)
+    {
+        pairKey = null;
+        if (string.IsNullOrWhiteSpace(_localDeviceId) || _derivePairKey is null || string.IsNullOrWhiteSpace(peerId)) return null;
+        pairKey = _derivePairKey(peerId);
+        return BleDoorbellWireCodec.BuildSignedWakeFrame(magic4, _localDeviceId, pairKey, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+    }
+
     public async Task SendWakePulseAsync(string? targetDeviceId = null)
     {
         if (_disposed) return;
         string? targetPrefix = targetDeviceId is { Length: >= 16 } ? targetDeviceId[..16] : null;
-        byte[] payload = BitConverter.GetBytes(Environment.TickCount64);
-        IBuffer buf = payload.AsBuffer();
-
         foreach (ActiveBleLink link in _links.Values)
         {
             if (link.WakeChar is null) continue;
-            if (targetPrefix is not null &&
-                link.MatchedPeerPrefix is not null &&
-                !string.Equals(link.MatchedPeerPrefix, targetPrefix, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-            try
-            {
-                await link.WakeChar.WriteValueAsync(buf, GattWriteOption.WriteWithoutResponse);
-            }
-            catch { }
+            if (targetPrefix is not null && link.MatchedPeerPrefix is not null &&
+                !string.Equals(link.MatchedPeerPrefix, targetPrefix, StringComparison.OrdinalIgnoreCase)) continue;
+            byte[]? payload = BuildSignedFrame(BleDoorbellWireCodec.WakeMagic, ResolveTargetPeerId(link, targetDeviceId), out _);
+            if (payload is null) continue;
+            try { await link.WakeChar.WriteValueAsync(payload.AsBuffer(), GattWriteOption.WriteWithoutResponse); } catch { }
         }
     }
 
@@ -113,7 +120,8 @@ public sealed class WindowsBleDoorbellClient : IDisposable
     {
         if (_disposed) return null;
         string? targetPrefix = targetDeviceId is { Length: >= 16 } ? targetDeviceId[..16] : null;
-        byte[] req = [(byte)'P', (byte)'2', (byte)'P', (byte)'!', 0x05, 0x00, 0x00, 0x01];
+        byte[]? req = BuildSignedFrame(BleDoorbellWireCodec.P2pReqMagic, targetDeviceId, out byte[]? pairKey);
+        if (req is null || pairKey is null) return null;
         foreach (ActiveBleLink link in _links.Values)
         {
             if (link.WakeChar is null || link.P2pCredChar is null) continue;
@@ -121,16 +129,17 @@ public sealed class WindowsBleDoorbellClient : IDisposable
                 !string.Equals(link.MatchedPeerPrefix, targetPrefix, StringComparison.OrdinalIgnoreCase)) continue;
             try
             {
-                LogDiag($"RequestDirectLinkCredentialsAsync writing P2P! to {link.Device.Name} key={link.Key}");
+                LogDiag($"RequestDirectLinkCredentialsAsync writing signed P2P! to {link.Device.Name} key={link.Key}");
                 await link.WakeChar.WriteValueAsync(req.AsBuffer(), GattWriteOption.WriteWithoutResponse);
                 for (int i = 0; i < 6 && !ct.IsCancellationRequested; i++)
                 {
                     await Task.Delay(1_000, ct).ConfigureAwait(false);
                     GattReadResult res = await link.P2pCredChar.ReadValueAsync(BluetoothCacheMode.Uncached);
                     LogDiag($"P2P cred read attempt {i + 1}: status={res.Status} len={res.Value?.Length ?? 0}");
-                    if (res.Status == GattCommunicationStatus.Success && res.Value is { Length: > 0 })
+                    if (res.Status == GattCommunicationStatus.Success && res.Value is { Length: > 0 } &&
+                        BleDoorbellWireCodec.TryDecryptP2pCredentials(pairKey, res.Value.ToArray(), out byte[] plain))
                     {
-                        WifiDirectPeerCredentials? creds = WindowsWifiDirectConnector.TryParseBlePayload(res.Value.ToArray());
+                        WifiDirectPeerCredentials? creds = WindowsWifiDirectConnector.TryParseBlePayload(plain);
                         if (creds is not null) { LogDiag($"P2P cred parsed: ssid={creds.Ssid} ip={creds.HostIp}:{creds.Port}"); return creds; }
                     }
                 }
@@ -386,24 +395,11 @@ public sealed class WindowsBleDoorbellClient : IDisposable
         }
     }
 
-    private bool IsAddressAlreadyLinked(ulong bluetoothAddress)
-    {
-        if (bluetoothAddress == 0) return false;
-        foreach (ActiveBleLink existing in _links.Values)
-        {
-            if (existing.Device.BluetoothAddress == bluetoothAddress) return true;
-        }
-        return false;
-    }
+    private bool IsAddressAlreadyLinked(ulong bluetoothAddress) =>
+        bluetoothAddress != 0 && _links.Values.Any(existing => existing.Device.BluetoothAddress == bluetoothAddress);
 
-    private bool IsTrustedPrefix(string hexPrefix16)
-    {
-        foreach (string id in _getTrustedDeviceIds())
-        {
-            if (id.StartsWith(hexPrefix16, StringComparison.OrdinalIgnoreCase)) return true;
-        }
-        return false;
-    }
+    private bool IsTrustedPrefix(string hexPrefix16) =>
+        _getTrustedDeviceIds().Any(id => id.StartsWith(hexPrefix16, StringComparison.OrdinalIgnoreCase));
 
     private static string? TryExtractPeerPrefix(BluetoothLEAdvertisement adv)
     {
@@ -435,12 +431,7 @@ public sealed class WindowsBleDoorbellClient : IDisposable
         }
         catch { }
         foreach (string key in _links.Keys.ToList())
-        {
-            if (_links.TryRemove(key, out ActiveBleLink? link))
-            {
-                link.Dispose();
-            }
-        }
+            if (_links.TryRemove(key, out ActiveBleLink? link)) link.Dispose();
         _cts.Dispose();
     }
 }

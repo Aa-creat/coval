@@ -46,9 +46,9 @@ class AndroidPeerServer(
         fun confirmInboundPairing(peerDeviceId: String, sasCode: String) {
             val entry = pendingInboundSas[peerDeviceId] ?: return
             if (entry.sasCode != sasCode) return
-            if (!pendingInboundSas.remove(peerDeviceId, entry)) return
             synchronized(entry) {
                 if (entry.closed.get()) return
+                if (!pendingInboundSas.remove(peerDeviceId, entry)) return
                 activeInboundClients[peerDeviceId] = entry.client
             }
             Thread({
@@ -90,14 +90,14 @@ class AndroidPeerServer(
 
         /** Drops every inbound LAN link silently (used when this device's Wi-Fi changed). */
         fun closeAllInbound() {
-            val all = activeInboundClients.values.toList()
-            activeInboundClients.clear()
             val pending = pendingInboundSas.values.toList()
             pendingInboundSas.clear()
             pending.forEach { entry ->
                 synchronized(entry) { entry.closed.set(true) }
                 runCatching { entry.client.close() }
             }
+            val all = activeInboundClients.values.toList()
+            activeInboundClients.clear()
             all.forEach { runCatching { it.close() } }
         }
 

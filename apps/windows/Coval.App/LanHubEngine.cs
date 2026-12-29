@@ -49,7 +49,7 @@ internal sealed class LanHubEngine : IDisposable
     {
         _identity = identity; _trustStore = trustStore; _synergyHub = synergyHub; _sessionMgr = sessionMgr;
         _knownEndpoints = UiLayoutHelpers.LoadPeerEndpoints();
-        _bleClient = new WindowsBleDoorbellClient(() => _trustStore.ListTrusted().Select(p => p.DeviceId).ToList(), () => IsDeepStandby, () => EdgeSettingsStore.Load().LocalStandbyListenerEnabled);
+        _bleClient = new WindowsBleDoorbellClient(() => _trustStore.ListTrusted().Select(p => p.DeviceId).ToList(), () => IsDeepStandby, () => EdgeSettingsStore.Load().LocalStandbyListenerEnabled, _identity.DeviceId, peerId => WanAutoDialCoordinator.DerivePairKey32(_identity.DeviceId, peerId, _trustStore));
         (_localLanIp, _subnetBroadcastIp) = AppLocalState.ResolvePhysicalLanIpv4();
         NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
     }
