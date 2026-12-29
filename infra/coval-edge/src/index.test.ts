@@ -418,4 +418,13 @@ test("SignalBoxDO enforces 4-socket room limit, 4 MiB UTF-8 frame cap, and close
   await fullBox.webSocketClose(wsA);
   assert.equal(closedEvents.length, 2);
   assert.equal(closedEvents[1].code, 1000);
+
+  const unavailableBox = new SignalBoxDO({
+    storage: { setAlarm: async () => {}, deleteAlarm: async () => {} },
+  } as unknown as ConstructorParameters<typeof SignalBoxDO>[0]);
+  const unavailableRes = await unavailableBox.fetch(
+    new Request("https://edge.coval.dev/v1/relay/room", { headers: { Upgrade: "websocket" } }),
+  );
+  assert.equal(unavailableRes.status, 500);
+  assert.deepEqual(await unavailableRes.json(), { error: "websocket_unavailable" });
 });

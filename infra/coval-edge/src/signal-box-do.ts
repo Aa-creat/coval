@@ -4,6 +4,7 @@ const MAX_SIGNAL_BLOB_BYTES = 16 * 1024;
 const MAX_RELAY_SOCKETS = 4;
 const MAX_RELAY_MSG_BYTES = 4 * 1024 * 1024;
 const SIGNAL_TTL_MS = 30_000;
+const TEXT_ENCODER = new TextEncoder();
 
 interface SignalSlot {
   offerBlob?: string;
@@ -57,7 +58,7 @@ export class SignalBoxDO {
       ) {
         return secureJson({ error: "invalid_signal_payload" }, 400);
       }
-      if (new TextEncoder().encode(body.blob).length > MAX_SIGNAL_BLOB_BYTES) {
+      if (body.blob.length > MAX_SIGNAL_BLOB_BYTES || TEXT_ENCODER.encode(body.blob).byteLength > MAX_SIGNAL_BLOB_BYTES) {
         return secureJson({ error: "signal_blob_too_large" }, 413);
       }
 
@@ -105,7 +106,11 @@ export class SignalBoxDO {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    const size = typeof message === "string" ? new TextEncoder().encode(message).byteLength : message.byteLength;
+    if (typeof message === "string" && message.length > MAX_RELAY_MSG_BYTES) {
+      try { ws.close(1009, "message_too_big"); } catch { }
+      return;
+    }
+    const size = typeof message === "string" ? TEXT_ENCODER.encode(message).byteLength : message.byteLength;
     if (size > MAX_RELAY_MSG_BYTES) {
       try { ws.close(1009, "message_too_big"); } catch { }
       return;
