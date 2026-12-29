@@ -185,6 +185,8 @@ test("SignalBoxDO deletes alarm when last signal is consumed", async () => {
         deleteAlarmCalled = true;
       },
     },
+    acceptWebSocket: () => {},
+    getWebSockets: () => [],
   });
 
   await box.fetch(
@@ -385,4 +387,44 @@ test("SignalBoxDO relays binary WebSocket messages to peer sockets and tolerates
   assert.equal(sentA.length, 0);
   assert.equal(sentB.length, 1);
   assert.equal(sentB[0], payload);
+});
+
+test("SignalBoxDO enforces 4-socket room limit, 4 MiB UTF-8 frame cap, and close cleanup", async () => {
+  const closedEvents: Array<{ code: number; reason: string }> = [];
+  const sent: unknown[] = [];
+  const wsA = {
+    send: (m: unknown) => sent.push(m),
+    close: (code: number, reason: string) => closedEvents.push({ code, reason }),
+  } as unknown as WebSocket;
+  const wsB = { send: (m: unknown) => sent.push(m), close: () => {} } as unknown as WebSocket;
+
+  const fullBox = new SignalBoxDO({
+    storage: { setAlarm: async () => {}, deleteAlarm: async () => {} },
+    acceptWebSocket: () => {},
+    getWebSockets: () => [wsA, wsB, wsB, wsB],
+  });
+  const fullRes = await fullBox.fetch(
+    new Request("https://edge.coval.dev/v1/relay/room", { headers: { Upgrade: "websocket" } }),
+  );
+  assert.equal(fullRes.status, 429);
+
+  // Multi-byte UTF-8 string whose .length < 4 MiB (~2M chars) but UTF-8 byteLength > 4 MiB (6 MiB)
+  const oversizedUtf8 = "中".repeat(2 * 1024 * 1024);
+  await fullBox.webSocketMessage(wsA, oversizedUtf8);
+  assert.equal(sent.length, 0);
+  assert.equal(closedEvents.length, 1);
+  assert.equal(closedEvents[0].code, 1009);
+
+  await fullBox.webSocketClose(wsA);
+  assert.equal(closedEvents.length, 2);
+  assert.equal(closedEvents[1].code, 1000);
+
+  const unavailableBox = new SignalBoxDO({
+    storage: { setAlarm: async () => {}, deleteAlarm: async () => {} },
+  } as unknown as ConstructorParameters<typeof SignalBoxDO>[0]);
+  const unavailableRes = await unavailableBox.fetch(
+    new Request("https://edge.coval.dev/v1/relay/room", { headers: { Upgrade: "websocket" } }),
+  );
+  assert.equal(unavailableRes.status, 500);
+  assert.deepEqual(await unavailableRes.json(), { error: "websocket_unavailable" });
 });
