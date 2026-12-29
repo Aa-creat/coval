@@ -63,9 +63,9 @@
 
 ### 下一步待办（Phase 3 收尾与演进路线）
 1. **Windows 发送端采集/硬编终极优化**（已完成）：`Coval.ScreenEnc.dll` 已升级为 **DXGI Desktop Duplication + D3D11 VideoProcessor GPU NV12 3-buffer 零拷贝直通硬件 AV1/HEVC/H.264 MFT**（保留 GDI `BitBlt` 兜底回退）。
-2. **无共享局域网自动直连双轨**（解决“蓝牙能看到但不在同一局域网”）：
-   - **近场无网直连**：通过 BLE GATT 交换凭证后自动拉起 **Wi-Fi Direct（`WifiP2pManager`）/ 临时热点**建立高速直连；
-   - **跨网 P2P / 中继**：在 Windows 接入真实 `datachannel.dll`（核对 `RtcSctpSettings` ABI），打通 `WanWebRtcSession` + 自托管 `SignalBoxDO`（ICE/STUN/TURN）跨网互联与 32 KiB 退让。
+2. **无共享局域网自动直连双轨**（已完成本地代码闭环，待 5G 跨网实机验收）：
+   - **近场无网直连**：通过 BLE GATT 交换凭证（`0xC0FB` / `0xC0FC`）后拉起 **Wi-Fi Direct（`WifiP2pManager`）/ 临时热点**建立高速直连；
+   - **跨网 P2P / 中继**：Windows 新增 [WanWebRtcSession.cs](apps/windows/Coval.App/WanWebRtcSession.cs)（`RtcPeerSession` + `SignalBoxDO` E2EE 信令 + `/v1/turn-credentials` ICE/STUN/TURN + `WanBackoffScheduler` 32 KiB 退让）与 Android 新增 [WanWebRtcSession.kt](apps/android/app/src/main/kotlin/dev/coval/app/network/WanWebRtcSession.kt) 均已接入双端 `WanAutoDialCoordinator`，在 `datachannel.dll` / `libcoval_rtc.so` 不可用或对称 NAT ICE 失败时无缝降级至 WSS 443 `/v1/relay/{roomId}`，并在同一 Wi-Fi 恢复时自动回切 LAN。
 3. **投屏声音同步 & 跨屏键鼠反控**（已落地待实机验收）：
    - 同端口 `"CVMD"` 扩展 `FlagAudioPcm (0x80)` 音频帧复用（48 kHz 立体声 PCM16，视频解码器自动跳过不影响画质）；
    - Windows 新增零反射 WASAPI 系统声音环回采集 [WindowsAudioLoopbackCapture.cs](apps/windows/Coval.Platform.Windows/WindowsAudioLoopbackCapture.cs) 与带 `AudioDriftResampler`（`±0.3%` 晶振漂移微重采样）的 `waveOut` 播放引擎 [WindowsAudioPlaybackEngine.cs](apps/windows/Coval.Platform.Windows/WindowsAudioPlaybackEngine.cs)，接入 `WindowsScreenCastSender` 与 `Phase3MediaUiHelper`（含静音开关）；
@@ -79,6 +79,11 @@
 ---
 
 ## 5. 最近会话摘要（详细归档见 [docs/PROJECT_HISTORY.md](docs/PROJECT_HISTORY.md)）
+
+- **2026-12-28（PR 7：跨网 WAN / WebRTC P2P + WSS 443 回退闭环 — `feat/wan-webrtc-complete`）**：
+  - **Windows P2P WebRTC + `SignalBoxDO` + 32 KiB 退让**：[RtcPeerSession.cs](apps/windows/Coval.Transport.WebRtc/RtcPeerSession.cs) 新增 `RtcPeerState` 常量、`GetControlBufferedBytes()` 与 `TrySendControlWithBackoff` / `TrySendVideoWithBackoff`；新增零反射 [WanWebRtcSession.cs](apps/windows/Coval.App/WanWebRtcSession.cs)（`WanSignalJsonContext`、mTLS `EdgeDoorbellClient.FetchTurnIceUrlsAsync`、`EdgeSignalBoxClient` 60s 时间桶+上一桶容错、`WanBackoffScheduler` 32 KiB 退让）；[WanAutoDialCoordinator.cs](apps/windows/Coval.App/WanAutoDialCoordinator.cs) 优先尝试 P2P WebRTC，若 `datachannel.dll` 缺失或 ICE 失败（对称 NAT）自动无缝回退 WSS 443 `/v1/relay/{roomId}`，LAN 恢复时统一关闭 P2P 与 WSS 会话。
+  - **Android P2P WebRTC + 32 KiB 退让与回退**：新增 [WanWebRtcSession.kt](apps/android/app/src/main/kotlin/dev/coval/app/network/WanWebRtcSession.kt) 并在 [WanAutoDialCoordinator.kt](apps/android/app/src/main/kotlin/dev/coval/app/network/WanAutoDialCoordinator.kt) 接入 `SignalBoxDO` offer/answer/ICE、`WanBackoffScheduler` 32 KiB 退让、`closeRelay()` 双轨回收与 WSS 443 自动回退；`WifiDirectLinkManager.kt` + `BleDoorbellController.kt` 保持 BLE GATT `P2P!` / `0xC0FC` 近场直连握手闭环。
+  - **测试覆盖**：新增 Windows [Phase3WanTransportTests.cs](apps/windows/Coval.Core.Tests/Phase3WanTransportTests.cs)，扩展 Android [Phase3WanTransportTest.kt](apps/android/core-transport/src/test/kotlin/dev/coval/core/transport/Phase3WanTransportTest.kt) 与 Edge Worker [index.test.ts](infra/coval-edge/src/index.test.ts)（覆盖 `/v1/turn-credentials` 与 `/v1/relay/{roomId}`）。
 
 - **2026-12-28（PR 10 投屏窗口原生系统输入法唤起与双向中文提交修复 — `fix/screencast-native-ime`）**：
   - **Windows 查看 Android（原生 IMM32/TSF3 焦点与候选框修复）**：[WinCastImeSink.cs](apps/windows/Coval.App/WinCastImeSink.cs) 创建 `CovalImeSinkWnd` 时追加 `WS_CLIPSIBLINGS` 并显式调用 `ImmAssociateContextEx(..., 0, IACE_DEFAULT)` 关联默认输入上下文，处理 `WM_SETFOCUS`、`WM_IME_SETCONTEXT`（保留 `ISC_SHOWUIALL`）、`WM_IME_STARTCOMPOSITION`（同步 `ImmSetCompositionWindow`/`ImmSetCandidateWindow` 锚点）并放行全部修饰键/`VK_LWIN`/`VK_RWIN`/`VK_PROCESSKEY`（复用零反射 [Phase3Payloads.cs](apps/windows/Coval.Core/Protocol/Phase3Payloads.cs) `ImeKeyMap`）；新增 `ScheduleDeferredFocus()`（`DispatcherQueuePriority.Low`）配合 [WinCastInputForwarder.cs](apps/windows/Coval.App/WinCastInputForwarder.cs) 与 [WindowsScreenCastWindow.cs](apps/windows/Coval.App/WindowsScreenCastWindow.cs) 在点击/松开画面及收起左侧抽屉后夺回被 WinUI 3 `DesktopWindowXamlSource` 抢走的键盘焦点，避免重复 `SetFocus` 重置组合串。
@@ -94,7 +99,6 @@
   - **WinFsp 超时放宽与隐藏属性/删除语义修正**：[WinFspDeviceVolume.cs](apps/windows/Coval.Capabilities/WinFspDeviceVolume.cs) 将 `TransactTimeout` 与 `IrpTimeout` 由 `8000ms` 提升至 `25000ms`（应对局域网瞬时抖动）；`OnCreate`、`OnOverwrite`、`OnWrite`、`OnFlush`、`OnSetFileSize` 统一向 `FillFileInfo` 透传 `WinFspNative.IsHiddenDotName(...)`，确保新建及重命名（`OnRename` 更新 FCB `WinPath`）后隐藏点文件属性一致刷新；核验 `OnCanDelete` 仅做可行性校验并返回 `STATUS_SUCCESS`（不提前置位 `DeleteOnClose`）。
   - **CVDT 双端透明重连重试**：[CvdtDataClientPool.cs](apps/windows/Coval.Capabilities/CvdtDataClientPool.cs) 与 [CvdtDataClientPool.kt](apps/android/app/src/main/kotlin/dev/coval/app/vfs/CvdtDataClientPool.kt) 新增最多 3 次指数退避重试（`100ms / 300ms / 800ms`），仅在对端端点仍已注册时针对瞬态错误（`ESTALE` / `ETIMEDOUT` / `EBUSY`）重试，遇 `ESTALE` / `ETIMEDOUT` 立即驱逐损坏连接并重拨，覆盖 Windows `ReadAsync` / `WriteAsync`（按分片）/ `TruncateAsync` / `FlushCloseAsync` 与 Android `readBlocking` / `writeBlocking`（按分片）/ `flushCloseBlocking`；同时修正 `CvdtDataClientPool.kt` 类注释为实际 `16 MiB (64 * 256 KiB)`。
   - **单测补强**：在 [Phase2SynergyTests.cs](apps/windows/Coval.Core.Tests/Phase2SynergyTests.cs) 与 [AppComplianceGuardsTest.kt](apps/android/app/src/test/kotlin/dev/coval/app/AppComplianceGuardsTest.kt) 补充严格 NT 删除/重命名语义、CVDT 写/截断/刷新帧头与重试退避分类断言。
-
 - **2026-12-27（Phase 3 全量 PR 按架构层级合入、双端验收部署与文档脱敏）**：
   - **按层级顺序合入全部 7 个 Open PR 至 `main`**：安全底座 PR #13（TrustStore 门禁与吊销 fail-closed）→ WinFsp 底座 PR #14（原生回调保护与 FCB 句柄隔离）→ 连接层 PR #6（跨网 WSS 中继与 BLE 门铃稳定性）→ 媒体核心层 PR #8（并发/JNI 锁/分片重组加固）→ Windows 硬编采集层 PR #7（DXGI Desktop Duplication + GPU NV12 零拷贝）→ 投屏音频与反控层 PR #9 → 手机虚拟摄像头与麦克风 PR #10，全部冲突均逐一干净合并；
   - **补齐权限管理、反控、虚拟摄像头预览与横竖屏稳定修复（真机 ADB E2E 全通）**：

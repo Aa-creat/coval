@@ -45,4 +45,35 @@ class Phase3WanTransportTest {
         }.isFailure
         assertTrue(failed)
     }
+
+    @Test
+    fun relayRoomIdIsDeterministicAndBackoffResets() {
+        val pairKey = ByteArray(32) { (it + 3).toByte() }
+        val roomA = EdgeRelayWebSocketClient.deriveRoomId(pairKey)
+        val roomB = EdgeRelayWebSocketClient.deriveRoomId(pairKey)
+        assertEquals(64, roomA.length)
+        assertEquals(roomA, roomB)
+
+        val sched = WanBackoffScheduler()
+        sched.setMediaActive(true)
+        sched.updateRtt(srtt = 80.0, minRtt = 30.0)
+        assertTrue(sched.shouldPauseBulkData(0L))
+        sched.resetRtt()
+        assertEquals(0.0, sched.currentSrttMs, 0.0001)
+        assertEquals(0.0, sched.currentMinRttMs, 0.0001)
+        assertEquals(0, sched.computeNextChunkSize(0, 0L))
+    }
+
+    @Test
+    fun edgeSignalBoxRejectsInvalidRoleAndOversizedBlob() {
+        val pairKey = ByteArray(32) { 7 }
+        val rvId = EdgeSignalBoxClient.deriveRendezvousId(pairKey, 100L)
+        assertTrue(runCatching {
+            EdgeSignalBoxClient.encryptSignalBlobB64(pairKey, "{}", rvId, "invalid")
+        }.isFailure)
+        val hugePayload = "{\"sdp\":\"" + "A".repeat(EdgeSignalBoxClient.MAX_SIGNAL_BLOB_BYTES) + "\"}"
+        assertTrue(runCatching {
+            EdgeSignalBoxClient.encryptSignalBlobB64(pairKey, hugePayload, rvId, "offer")
+        }.isFailure)
+    }
 }

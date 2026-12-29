@@ -200,3 +200,88 @@ test("SignalBoxDO deletes alarm when last signal is consumed", async () => {
   const g2 = await box.fetch(new Request("https://edge.coval.dev/v1/signal/x?role=offer"));
   assert.equal(g2.status, 404);
 });
+
+test("Worker /v1/turn-credentials returns 503 when unconfigured and formats STUN/TURN URLs", async () => {
+  const noopDo = {
+    idFromName: () => ({}) as DurableObjectId,
+    get: () => ({ fetch: async () => new Response("ok") }) as unknown as DurableObjectStub,
+  } as unknown as DurableObjectNamespace;
+
+  const unconfigured = await worker.fetch(
+    new Request("https://edge.coval.dev/v1/turn-credentials", {
+      headers: { Authorization: `Bearer ${ISSUE_TOKEN}` },
+    }),
+    { K_GW_HEX, EDGE_ISSUE_TOKEN: ISSUE_TOKEN, WAKE_GATE_DO: noopDo, SIGNAL_BOX_DO: noopDo },
+  );
+  assert.equal(unconfigured.status, 503);
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(
+      JSON.stringify({
+        iceServers: [
+          { urls: "stun:stun.cloudflare.com:3478" },
+          { urls: ["turn:turn.cloudflare.com:3478?transport=udp"], username: "u1", credential: "c1" },
+        ],
+      }),
+      { status: 200 },
+    );
+  try {
+    const res = await worker.fetch(
+      new Request("https://edge.coval.dev/v1/turn-credentials", {
+        headers: { Authorization: `Bearer ${ISSUE_TOKEN}` },
+      }),
+      {
+        K_GW_HEX,
+        EDGE_ISSUE_TOKEN: ISSUE_TOKEN,
+        CF_TURN_KEY_ID: "key-1",
+        CF_TURN_API_TOKEN: "tok-1",
+        WAKE_GATE_DO: noopDo,
+        SIGNAL_BOX_DO: noopDo,
+      },
+    );
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as { iceUrls: string[]; ttlSec: number };
+    assert.equal(body.ttlSec, 3600);
+    assert.deepEqual(body.iceUrls, [
+      "stun:stun.cloudflare.com:3478",
+      "turn:u1:c1@turn.cloudflare.com:3478?transport=udp",
+    ]);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("Worker /v1/relay validates roomId and requires WebSocket upgrade", async () => {
+  let relayRouted = false;
+  const trackingDo = {
+    idFromName: (name: string) => {
+      relayRouted = name.startsWith("relay:");
+      return {} as DurableObjectId;
+    },
+    get: () => ({ fetch: async () => new Response("upgraded", { status: 200 }) }) as unknown as DurableObjectStub,
+  } as unknown as DurableObjectNamespace;
+
+  const env = { K_GW_HEX, EDGE_ISSUE_TOKEN: ISSUE_TOKEN, WAKE_GATE_DO: trackingDo, SIGNAL_BOX_DO: trackingDo };
+  const badRoom = await worker.fetch(
+    new Request("https://edge.coval.dev/v1/relay/short", { headers: { Authorization: `Bearer ${ISSUE_TOKEN}` } }),
+    env,
+  );
+  assert.equal(badRoom.status, 400);
+
+  const nonWs = await worker.fetch(
+    new Request(`https://edge.coval.dev/v1/relay/${TARGET_ID}`, { headers: { Authorization: `Bearer ${ISSUE_TOKEN}` } }),
+    env,
+  );
+  assert.equal(nonWs.status, 426);
+  assert.equal(relayRouted, false);
+
+  const wsRes = await worker.fetch(
+    new Request(`https://edge.coval.dev/v1/relay/${TARGET_ID}`, {
+      headers: { Authorization: `Bearer ${ISSUE_TOKEN}`, Upgrade: "websocket" },
+    }),
+    env,
+  );
+  assert.equal(wsRes.status, 200);
+  assert.equal(relayRouted, true);
+});
