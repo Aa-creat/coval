@@ -126,12 +126,12 @@ class AndroidRtcPeerSession(
 
     override fun onIncomingDataChannel(pcId: Int, dcId: Int, label: String) {
         if (closed.get()) return
-        CovalRtcNative.registerDataChannelCallback(dcId, this)
         when {
             label == "media-ctrl" -> ctrlDcId = dcId
             label.startsWith("video-") -> videoDcId = dcId
             label == "audio-main" -> audioDcId = dcId
         }
+        CovalRtcNative.registerDataChannelCallback(dcId, this)
     }
 
     override fun onOpen(dcId: Int) {

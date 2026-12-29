@@ -54,6 +54,10 @@ struct CbSnapshot {
     jmethodID mid = nullptr;
 };
 
+struct OpusEncoderHandle { OpusEncoder* enc; int channels; };
+
+inline void ClearJniException(JNIEnv* env) { if (env->ExceptionCheck()) env->ExceptionClear(); }
+
 CbSnapshot SnapshotCb(JNIEnv* env, jmethodID& midSlot) {
     std::lock_guard<std::mutex> lk(g_cbMutex);
     if (!g_cbTarget || !midSlot) return {};
@@ -61,88 +65,85 @@ CbSnapshot SnapshotCb(JNIEnv* env, jmethodID& midSlot) {
 }
 
 void OnLocalDescCb(int pc, const char* sdp, const char* type, void* /*ptr*/) {
-    ScopedJniEnv j;
-    if (!j.env) return;
-    auto cb = SnapshotCb(j.env, g_midOnLocalDesc);
-    if (!cb.target) return;
+    ScopedJniEnv j; if (!j.env) return;
+    auto cb = SnapshotCb(j.env, g_midOnLocalDesc); if (!cb.target) return;
     jstring jsdp = j.env->NewStringUTF(sdp ? sdp : "");
     jstring jtype = j.env->NewStringUTF(type ? type : "");
     j.env->CallVoidMethod(cb.target, cb.mid, pc, jsdp, jtype);
-    j.env->DeleteLocalRef(jsdp);
-    j.env->DeleteLocalRef(jtype);
-    j.env->DeleteLocalRef(cb.target);
+    ClearJniException(j.env);
+    j.env->DeleteLocalRef(jsdp); j.env->DeleteLocalRef(jtype); j.env->DeleteLocalRef(cb.target);
 }
 
 void OnLocalCandCb(int pc, const char* cand, const char* mid, void* /*ptr*/) {
-    ScopedJniEnv j;
-    if (!j.env) return;
-    auto cb = SnapshotCb(j.env, g_midOnLocalCand);
-    if (!cb.target) return;
+    ScopedJniEnv j; if (!j.env) return;
+    auto cb = SnapshotCb(j.env, g_midOnLocalCand); if (!cb.target) return;
     jstring jcand = j.env->NewStringUTF(cand ? cand : "");
     jstring jmid = j.env->NewStringUTF(mid ? mid : "");
     j.env->CallVoidMethod(cb.target, cb.mid, pc, jcand, jmid);
-    j.env->DeleteLocalRef(jcand);
-    j.env->DeleteLocalRef(jmid);
-    j.env->DeleteLocalRef(cb.target);
+    ClearJniException(j.env);
+    j.env->DeleteLocalRef(jcand); j.env->DeleteLocalRef(jmid); j.env->DeleteLocalRef(cb.target);
 }
 
 void OnStateChangeCb(int pc, rtcState state, void* /*ptr*/) {
-    ScopedJniEnv j;
-    if (!j.env) return;
-    auto cb = SnapshotCb(j.env, g_midOnState);
-    if (!cb.target) return;
+    ScopedJniEnv j; if (!j.env) return;
+    auto cb = SnapshotCb(j.env, g_midOnState); if (!cb.target) return;
     j.env->CallVoidMethod(cb.target, cb.mid, pc, static_cast<jint>(state));
+    ClearJniException(j.env);
     j.env->DeleteLocalRef(cb.target);
 }
 
 void OnDcOpenCb(int dc, void* /*ptr*/) {
-    ScopedJniEnv j;
-    if (!j.env) return;
-    auto cb = SnapshotCb(j.env, g_midOnDcOpen);
-    if (!cb.target) return;
+    ScopedJniEnv j; if (!j.env) return;
+    auto cb = SnapshotCb(j.env, g_midOnDcOpen); if (!cb.target) return;
     j.env->CallVoidMethod(cb.target, cb.mid, dc);
+    ClearJniException(j.env);
     j.env->DeleteLocalRef(cb.target);
 }
 
 void OnDcClosedCb(int dc, void* /*ptr*/) {
-    ScopedJniEnv j;
-    if (!j.env) return;
-    auto cb = SnapshotCb(j.env, g_midOnDcClosed);
-    if (!cb.target) return;
+    ScopedJniEnv j; if (!j.env) return;
+    auto cb = SnapshotCb(j.env, g_midOnDcClosed); if (!cb.target) return;
     j.env->CallVoidMethod(cb.target, cb.mid, dc);
+    ClearJniException(j.env);
     j.env->DeleteLocalRef(cb.target);
 }
 
 void OnDcMsgCb(int dc, const char* message, int size, void* /*ptr*/) {
     if (!message || size == 0) return;
-    ScopedJniEnv j;
-    if (!j.env) return;
-    auto cb = SnapshotCb(j.env, g_midOnDcMsg);
-    if (!cb.target) return;
+    ScopedJniEnv j; if (!j.env) return;
+    auto cb = SnapshotCb(j.env, g_midOnDcMsg); if (!cb.target) return;
     int len = size < 0 ? static_cast<int>(std::char_traits<char>::length(message)) : size;
     jbyteArray arr = j.env->NewByteArray(len);
     if (arr) {
         j.env->SetByteArrayRegion(arr, 0, len, reinterpret_cast<const jbyte*>(message));
         j.env->CallVoidMethod(cb.target, cb.mid, dc, arr, static_cast<jboolean>(size >= 0));
+        ClearJniException(j.env);
         j.env->DeleteLocalRef(arr);
+    } else {
+        ClearJniException(j.env);
     }
     j.env->DeleteLocalRef(cb.target);
 }
 
 void OnDataChannelCb(int pc, int dc, void* /*ptr*/) {
+    char labelBuf[128] = {};
+    rtcGetDataChannelLabel(dc, labelBuf, sizeof(labelBuf));
+    {
+        ScopedJniEnv j;
+        if (j.env) {
+            auto cb = SnapshotCb(j.env, g_midOnDc);
+            if (cb.target) {
+                jstring jlbl = j.env->NewStringUTF(labelBuf);
+                j.env->CallVoidMethod(cb.target, cb.mid, pc, dc, jlbl);
+                ClearJniException(j.env);
+                j.env->DeleteLocalRef(jlbl); j.env->DeleteLocalRef(cb.target);
+            }
+        }
+    }
     rtcSetOpenCallback(dc, OnDcOpenCb);
     rtcSetClosedCallback(dc, OnDcClosedCb);
     rtcSetMessageCallback(dc, OnDcMsgCb);
-    char labelBuf[128] = {};
-    rtcGetDataChannelLabel(dc, labelBuf, sizeof(labelBuf));
-    ScopedJniEnv j;
-    if (!j.env) return;
-    auto cb = SnapshotCb(j.env, g_midOnDc);
-    if (!cb.target) return;
-    jstring jlbl = j.env->NewStringUTF(labelBuf);
-    j.env->CallVoidMethod(cb.target, cb.mid, pc, dc, jlbl);
-    j.env->DeleteLocalRef(jlbl);
-    j.env->DeleteLocalRef(cb.target);
+    if (rtcIsOpen(dc)) OnDcOpenCb(dc, nullptr);
 }
 
 std::string ExtractIpLiteral(const struct sockaddr* addr) {
@@ -393,32 +394,25 @@ Java_dev_coval_core_media_CovalRtcNative_nativeClosePeerConnection(
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_dev_coval_core_media_CovalRtcNative_nativeOpusCreateEncoder(
-    JNIEnv* /*env*/,
-    jobject /*thiz*/,
-    jint sampleRate,
-    jint channels,
-    jint bitrateBps) {
+    JNIEnv* /*env*/, jobject /*thiz*/, jint sampleRate, jint channels, jint bitrateBps) {
+    if (channels < 1 || channels > 2) return 0;
     int err = OPUS_OK;
     OpusEncoder* enc = opus_encoder_create(sampleRate, channels, OPUS_APPLICATION_RESTRICTED_LOWDELAY, &err);
     if (!enc || err != OPUS_OK) return 0;
     opus_encoder_ctl(enc, OPUS_SET_BITRATE(bitrateBps));
     opus_encoder_ctl(enc, OPUS_SET_INBAND_FEC(1));
     opus_encoder_ctl(enc, OPUS_SET_PACKET_LOSS_PERC(5));
-    return reinterpret_cast<jlong>(enc);
+    return reinterpret_cast<jlong>(new OpusEncoderHandle{ enc, static_cast<int>(channels) });
 }
 
 extern "C" JNIEXPORT jint JNICALL
 Java_dev_coval_core_media_CovalRtcNative_nativeOpusEncodePcm16(
-    JNIEnv* env,
-    jobject /*thiz*/,
-    jlong encoderHandle,
-    jshortArray pcm,
-    jint frameSamplesPerChannel,
-    jbyteArray outPacket) {
+    JNIEnv* env, jobject /*thiz*/, jlong encoderHandle, jshortArray pcm, jint frameSamplesPerChannel, jbyteArray outPacket) {
     if (encoderHandle == 0 || !pcm || !outPacket || frameSamplesPerChannel <= 0) return -1;
+    auto* h = reinterpret_cast<OpusEncoderHandle*>(encoderHandle);
     jsize outLen = env->GetArrayLength(outPacket);
-    if (outLen <= 0 || env->GetArrayLength(pcm) < frameSamplesPerChannel) return -1;
-    auto* enc = reinterpret_cast<OpusEncoder*>(encoderHandle);
+    int64_t requiredSamples = static_cast<int64_t>(frameSamplesPerChannel) * h->channels;
+    if (outLen <= 0 || requiredSamples > static_cast<int64_t>(env->GetArrayLength(pcm))) return -1;
     jshort* pcmPtr = env->GetShortArrayElements(pcm, nullptr);
     jbyte* outPtr = env->GetByteArrayElements(outPacket, nullptr);
     if (!pcmPtr || !outPtr) {
@@ -426,12 +420,7 @@ Java_dev_coval_core_media_CovalRtcNative_nativeOpusEncodePcm16(
         if (outPtr) env->ReleaseByteArrayElements(outPacket, outPtr, JNI_ABORT);
         return -1;
     }
-    int encoded = opus_encode(
-        enc,
-        reinterpret_cast<const opus_int16*>(pcmPtr),
-        frameSamplesPerChannel,
-        reinterpret_cast<unsigned char*>(outPtr),
-        outLen);
+    int encoded = opus_encode(h->enc, reinterpret_cast<const opus_int16*>(pcmPtr), frameSamplesPerChannel, reinterpret_cast<unsigned char*>(outPtr), outLen);
     env->ReleaseShortArrayElements(pcm, pcmPtr, JNI_ABORT);
     env->ReleaseByteArrayElements(outPacket, outPtr, 0);
     return encoded;
@@ -439,10 +428,10 @@ Java_dev_coval_core_media_CovalRtcNative_nativeOpusEncodePcm16(
 
 extern "C" JNIEXPORT void JNICALL
 Java_dev_coval_core_media_CovalRtcNative_nativeOpusDestroyEncoder(
-    JNIEnv* /*env*/,
-    jobject /*thiz*/,
-    jlong encoderHandle) {
+    JNIEnv* /*env*/, jobject /*thiz*/, jlong encoderHandle) {
     if (encoderHandle != 0) {
-        opus_encoder_destroy(reinterpret_cast<OpusEncoder*>(encoderHandle));
+        auto* h = reinterpret_cast<OpusEncoderHandle*>(encoderHandle);
+        if (h->enc) opus_encoder_destroy(h->enc);
+        delete h;
     }
 }
