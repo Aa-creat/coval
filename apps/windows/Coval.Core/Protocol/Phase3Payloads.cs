@@ -74,3 +74,44 @@ public sealed record ClipboardAckPayload(
 [JsonSerializable(typeof(ImeResetPayload))]
 [JsonSerializable(typeof(ClipboardAckPayload))]
 public sealed partial class Phase3JsonContext : JsonSerializerContext;
+
+public static class ImeKeyMap
+{
+    public const int VkShift = 0x10, VkControl = 0x11, VkMenu = 0x12;
+    public const int VkLWin = 0x5B, VkRWin = 0x5C, VkProcessKey = 0xE5;
+    public const int VkLShift = 0xA0, VkRShift = 0xA1, VkLControl = 0xA2, VkRControl = 0xA3, VkLMenu = 0xA4, VkRMenu = 0xA5;
+
+    public static bool IsImePassThroughVk(int vk) =>
+        vk is VkShift or VkLShift or VkRShift or VkControl or VkLControl or VkRControl
+            or VkMenu or VkLMenu or VkRMenu or VkLWin or VkRWin or VkProcessKey;
+
+    public static bool TryMapLogicalKeyToVk(string? key, out int vk, out bool impliedCtrl)
+    {
+        impliedCtrl = false;
+        vk = 0;
+        if (string.IsNullOrWhiteSpace(key)) return false;
+        switch (key.Trim().ToLowerInvariant())
+        {
+            case "backspace": vk = 0x08; return true;
+            case "tab": vk = 0x09; return true;
+            case "enter": case "return": vk = 0x0D; return true;
+            case "esc": case "escape": vk = 0x1B; return true;
+            case "page_up": case "pageup": vk = 0x21; return true;
+            case "page_down": case "pagedown": vk = 0x22; return true;
+            case "end": vk = 0x23; return true;
+            case "home": vk = 0x24; return true;
+            case "left": case "arrowleft": vk = 0x25; return true;
+            case "up": case "arrowup": vk = 0x26; return true;
+            case "right": case "arrowright": vk = 0x27; return true;
+            case "down": case "arrowdown": vk = 0x28; return true;
+            case "delete": case "del": vk = 0x2E; return true;
+            case "select_all": case "selectall": vk = 'A'; impliedCtrl = true; return true;
+            case "copy": vk = 'C'; impliedCtrl = true; return true;
+            case "cut": vk = 'X'; impliedCtrl = true; return true;
+            case "paste": vk = 'V'; impliedCtrl = true; return true;
+            case "undo": vk = 'Z'; impliedCtrl = true; return true;
+            case "redo": vk = 'Y'; impliedCtrl = true; return true;
+            default: return false;
+        }
+    }
+}

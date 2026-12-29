@@ -175,6 +175,8 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
             case "rtc_signal": MediaHub.HandleIncomingSignal(peerId, env.Payload); break;
             case "input_event": MediaHub.HandleIncomingInput(peerId, env.Payload, MonotonicClock.NowMs()); break;
             case "ime_state": WinCastImeBridgeHelper.HandleIncomingImeState(peerId, env.Payload); break;
+            case "ime_commit": WinCastImeBridgeHelper.HandleIncomingImeCommit(env.Payload); break;
+            case "ime_key": WinCastImeBridgeHelper.HandleIncomingImeKey(env.Payload); break;
             case "clipboard_ack": WinCastImeBridgeHelper.HandleIncomingClipboardAck(peerId, env.Payload); break;
             case "vfs_list": await HandleIncomingVfsListAsync(sendReply, env, ct).ConfigureAwait(false); break;
             case "vfs_list_result":

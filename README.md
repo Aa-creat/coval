@@ -2,7 +2,7 @@
 
 Coval 是一套面向个人多设备的原生跨平台协同套件，融合 **Tier 1（无特权常驻互联底座）** 与 **Tier 2（按需 UID 2000 特权深度控制）**，原生支持 **N-to-N 多设备协同拓扑**（Windows 11 ↔ Android、Android ↔ Android、Windows ↔ Windows 及 3+ 设备同时在线）。
 
-> **当前阶段**：`Phase 0 — 契约冻结与双端骨架`（架构冻结基线：[docs/architecture.md](docs/architecture.md)，阶段门禁与连续性追踪：[PROJECT_STATUS.md](PROJECT_STATUS.md)）。
+> **当前阶段**：`Phase 3 — 同栈音视频与跨网（收尾中）`（含 PR 10 投屏窗口原生系统输入法双向中文输入修复；架构冻结基线：[docs/architecture.md](docs/architecture.md)，阶段门禁与连续性追踪：[PROJECT_STATUS.md](PROJECT_STATUS.md)）。
 
 ---
 
