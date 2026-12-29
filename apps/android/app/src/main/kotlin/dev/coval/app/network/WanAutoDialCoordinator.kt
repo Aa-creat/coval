@@ -139,6 +139,7 @@ object WanAutoDialCoordinator {
             val localId = runCatching { AndroidIdentityStore.loadOrCreate().deviceId }.getOrNull() ?: return@execute
             val pairKey = derivePairKey32(localId, peerId)
             val pfx = clientPfx(appCtx)
+            val sessionRef = java.util.concurrent.atomic.AtomicReference<WanWebRtcSession>()
             val p2p = WanWebRtcSession.tryAcceptIncomingOffer(
                 peerId = peerId,
                 peerName = peerName,
@@ -148,7 +149,7 @@ object WanAutoDialCoordinator {
                 clientPfxFile = pfx,
                 backoff = backoffScheduler,
                 onClosed = { pid ->
-                    activeP2pSessions.remove(pid)
+                    sessionRef.get()?.let { closing -> activeP2pSessions.remove(pid, closing) }
                     if (!isWanConnected(pid) && !UsbHandshakeRunner.hasActiveClient(pid) && !AndroidPeerServer.hasActiveInbound(pid)) {
                         LivePeerRegistry.markDisconnected(pid)
                     }
@@ -156,6 +157,7 @@ object WanAutoDialCoordinator {
                 }
             )
             if (p2p != null) {
+                sessionRef.set(p2p)
                 activeP2pSessions.put(peerId, p2p)?.close()
                 notifyStateChanged()
             } else {

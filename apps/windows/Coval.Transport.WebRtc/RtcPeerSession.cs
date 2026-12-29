@@ -136,8 +136,8 @@ public sealed class RtcPeerSession : IDisposable
     {
         if (scheduler.ShouldPauseBulkData(GetVideoBufferedBytes())) return false;
         int allowed = scheduler.ComputeNextChunkSize(packet.Length, GetVideoBufferedBytes());
-        if (allowed <= 0) return false;
-        return TrySendVideoFragment(packet.Length <= allowed ? packet : packet[..allowed]);
+        if (allowed <= 0 || allowed < packet.Length) return false;
+        return TrySendVideoFragment(packet);
     }
 
     public void Dispose()
