@@ -209,9 +209,12 @@ internal sealed unsafe partial class WinCastImeSink : IDisposable
             ActiveSinks.TryRemove(hwnd, out _);
             if (_dispatcher is not null && !_dispatcher.HasThreadAccess)
             {
-                if (!_dispatcher.TryEnqueue(() => DestroyWindow(hwnd))) DestroyWindow(hwnd);
+                if (!_dispatcher.TryEnqueue(() => DestroyWindow(hwnd))) PostMessageW(hwnd, 0x0010, 0, 0);
             }
-            else DestroyWindow(hwnd);
+            else if (!DestroyWindow(hwnd))
+            {
+                PostMessageW(hwnd, 0x0010, 0, 0);
+            }
         }
     }
 
@@ -433,4 +436,8 @@ internal sealed unsafe partial class WinCastImeSink : IDisposable
             ImmReleaseContext(hwnd, hImc);
         }
     }
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool PostMessageW(nint hWnd, uint msg, nuint wParam, nint lParam);
 }
