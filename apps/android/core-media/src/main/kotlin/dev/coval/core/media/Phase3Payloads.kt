@@ -12,7 +12,10 @@ data class RtcSignalPayload(
     val windowId: String? = null,
     val streamEpoch: Int? = null,
     val srttMs: Double? = null,
-    val bitrateBps: Int? = null
+    val bitrateBps: Int? = null,
+    val accepted: Boolean? = null,
+    val error: String? = null,
+    val useFront: Boolean? = null
 )
 
 @Serializable

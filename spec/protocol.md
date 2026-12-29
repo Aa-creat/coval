@@ -111,3 +111,16 @@ Windows 11 `cldapi.dll` 单一应用级 SyncRoot（`%USERPROFILE%\Coval\`）下�
 | `8+D..8+D+P` | `posixPath` | `UTF-8 bytes` | 100% 原始 Android POSIX 路径（必以 `/` 开头，原样保留 `: * ? " < > \|` 与大小写） |
 
 - **本地可读展示名清洗（`SanitizeNtfsDisplayName`）**：仅用于生成 Windows 本地占位符展示文件名（回写/水合/缩略图一律读 `FileIdentity`），将 `< > : " / \ | ? *` 及 ASCII `0x00..0x1F` 控制字符替换为 `_`，并将末尾空格或句点 `.` 替换为 `_`（严禁映射到 `U+F000` 私有区导致资源管理器显示乱码方框）。
+
+---
+
+## 5. 虚拟摄像头独立控制信令（`rtc_signal` 子类型）
+
+虚拟摄像头与屏幕共享完全解耦，通过 `ControlEnvelope { type: "rtc_signal", payload: RtcSignalPayload }` 携带以下独立控制信令，且**不包含虚拟麦克风音频通道**（仅影响虚拟摄像头，不影响投屏系统伴音 `FLAG_AUDIO_PCM`）：
+
+| `kind` | 方向 | 关键字段 | 语义与约束 |
+| :--- | :--- | :--- | :--- |
+| `vcam_start` | 请求端 → 提供端 | `sessionId`, `windowId` (`"back"` \| `"front"`), `useFront` (`bool?`) | 请求对端开启虚拟摄像头。**提供端严禁静默自动拉起摄像头**，必须弹出显式授权确认对话框展示请求方设备名并提供「允许 / 拒绝」操作。 |
+| `vcam_resp` | 提供端 → 请求端 | `sessionId`, `accepted` (`bool`), `error` (`string?`) | 提供端对 `vcam_start` 的显式应答：`accepted=true` 表示用户已允许并具备权限开始推流；`accepted=false` 表示拒绝或权限不足（如 `user_denied`、`camera_permission_denied`、`camera_unavailable`）。 |
+| `vcam_switch_facing` | 请求端 → 提供端 | `sessionId`, `useFront` (`bool`), `windowId` (`"front"` \| `"back"`) | 仅在活跃虚拟摄像头会话期间由请求端发起前/后置镜头切换；提供端无须再次弹出授权框，直接清理并重启目标镜头的 Camera2 采集会话。 |
+| `vcam_stop` | 任一端 → 对端 | `sessionId` | 停止虚拟摄像头推流与预览，绝不影响同设备正在进行的屏幕共享会话。 |

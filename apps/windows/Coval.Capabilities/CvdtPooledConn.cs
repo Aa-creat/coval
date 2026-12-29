@@ -14,8 +14,10 @@ internal sealed class CvdtPooledConn : IDisposable
     private readonly ConcurrentDictionary<uint, PendingStream> _pending = new();
     private readonly CancellationTokenSource _cts = new();
     private volatile bool _alive = true;
+    private volatile bool _retiring;
+    private int _disposed;
 
-    public bool IsAlive => _alive && _transport.IsConnected;
+    public bool IsAlive => _alive && !_retiring && _transport.IsConnected;
     public int InflightCount => _pending.Count;
     public long LastUsedMonoMs = Environment.TickCount64;
 
@@ -44,12 +46,19 @@ internal sealed class CvdtPooledConn : IDisposable
             timeoutCts.CancelAfter(8_000);
             await using var reg = timeoutCts.Token.Register(() =>
             {
-                if (pending.Tcs.TrySetResult(new CvdtReadResult(false, CovalFsError.Etimedout, [], true)))
+                CovalFsError err = ct.IsCancellationRequested
+                    ? CovalFsError.Eio
+                    : (_cts.IsCancellationRequested ? CovalFsError.Estale : CovalFsError.Etimedout);
+                if (pending.Tcs.TrySetResult(new CvdtReadResult(false, err, [], true)) && !_cts.IsCancellationRequested)
                 {
                     _ = SendCancelAsync(streamId);
                 }
             });
             return await pending.Tcs.Task.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return new CvdtReadResult(false, CovalFsError.Eio, [], true);
         }
         catch
         {
@@ -60,6 +69,7 @@ internal sealed class CvdtPooledConn : IDisposable
         {
             _pending.TryRemove(streamId, out _);
             LastUsedMonoMs = Environment.TickCount64;
+            if (_retiring && _pending.IsEmpty) Dispose();
         }
     }
 
@@ -148,8 +158,15 @@ internal sealed class CvdtPooledConn : IDisposable
         }
     }
 
+    public void Retire()
+    {
+        _retiring = true;
+        if (_pending.IsEmpty) Dispose();
+    }
+
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _alive = false;
         _cts.Cancel();
         _ = _transport.DisposeAsync();

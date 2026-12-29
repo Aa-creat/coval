@@ -53,4 +53,20 @@ public sealed class VfsQosAndBatchTests
         Assert.Equal(VfsQosLane.Interactive, VfsQosGate.ClassifyPriority(60));
         Assert.Equal(VfsQosLane.Bulk, VfsQosGate.ClassifyPriority(100));
     }
+
+    [Fact]
+    public async Task QosGate_BulkCancelledWhileWaitingTotalSlots_ReleasesBulkSlot()
+    {
+        using var gate = new VfsQosGate(maxTotal: 2, reservedInteractive: 1);
+        using var i1 = await gate.AcquireAsync(VfsQosLane.Interactive);
+        using var i2 = await gate.AcquireAsync(VfsQosLane.Interactive);
+
+        using var cts = new CancellationTokenSource(80);
+        await Assert.ThrowsAsync<OperationCanceledException>(async () =>
+            await gate.AcquireAsync(VfsQosLane.Bulk, cts.Token));
+
+        i2.Dispose();
+        using var b1 = await gate.AcquireAsync(VfsQosLane.Bulk);
+        Assert.NotNull(b1);
+    }
 }

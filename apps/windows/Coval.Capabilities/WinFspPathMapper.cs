@@ -102,6 +102,25 @@ public sealed class WinFspPathMapper
         lock (_lock) { RemoveByWinLocked(norm); }
     }
 
+    public int InvalidateDirectory(string parentWinPath)
+    {
+        string normParent = NormalizeWinPath(parentWinPath);
+        string prefix = normParent == "\\" ? "\\" : normParent + "\\";
+        int removed = 0;
+        lock (_lock)
+        {
+            var victims = _winToPosix.Keys
+                .Where(k => k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            foreach (string k in victims)
+            {
+                RemoveByWinLocked(k);
+                removed++;
+            }
+        }
+        return removed;
+    }
+
     public void OnRename(string oldWinPath, string newWinPath, string newPosixPath)
     {
         string normOld = NormalizeWinPath(oldWinPath);
