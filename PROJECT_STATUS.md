@@ -80,6 +80,11 @@
 
 ## 5. 最近会话摘要（详细归档见 [docs/PROJECT_HISTORY.md](docs/PROJECT_HISTORY.md)）
 
+- **2026-12-28（PR 1 — VFS 传输瞬断透明重试与 NT 语义加固：`fix/vfs-retry-and-semantics`）**：
+  - **WinFsp 超时放宽与隐藏属性/删除语义修正**：[WinFspDeviceVolume.cs](apps/windows/Coval.Capabilities/WinFspDeviceVolume.cs) 将 `TransactTimeout` 与 `IrpTimeout` 由 `8000ms` 提升至 `25000ms`（应对局域网瞬时抖动）；`OnCreate`、`OnOverwrite`、`OnWrite`、`OnFlush`、`OnSetFileSize` 统一向 `FillFileInfo` 透传 `WinFspNative.IsHiddenDotName(...)`，确保新建及重命名（`OnRename` 更新 FCB `WinPath`）后隐藏点文件属性一致刷新；核验 `OnCanDelete` 仅做可行性校验并返回 `STATUS_SUCCESS`（不提前置位 `DeleteOnClose`）。
+  - **CVDT 双端透明重连重试**：[CvdtDataClientPool.cs](apps/windows/Coval.Capabilities/CvdtDataClientPool.cs) 与 [CvdtDataClientPool.kt](apps/android/app/src/main/kotlin/dev/coval/app/vfs/CvdtDataClientPool.kt) 新增最多 3 次指数退避重试（`100ms / 300ms / 800ms`），仅在对端端点仍已注册时针对瞬态错误（`ESTALE` / `ETIMEDOUT` / `EBUSY`）重试，遇 `ESTALE` / `ETIMEDOUT` 立即驱逐损坏连接并重拨，覆盖 Windows `ReadAsync` / `WriteAsync`（按分片）/ `TruncateAsync` / `FlushCloseAsync` 与 Android `readBlocking` / `writeBlocking`（按分片）/ `flushCloseBlocking`；同时修正 `CvdtDataClientPool.kt` 类注释为实际 `16 MiB (64 * 256 KiB)`。
+  - **单测补强**：在 [Phase2SynergyTests.cs](apps/windows/Coval.Core.Tests/Phase2SynergyTests.cs) 与 [AppComplianceGuardsTest.kt](apps/android/app/src/test/kotlin/dev/coval/app/AppComplianceGuardsTest.kt) 补充严格 NT 删除/重命名语义、CVDT 写/截断/刷新帧头与重试退避分类断言。
+
 - **2026-12-27（Phase 3 全量 PR 按架构层级合入、双端验收部署与文档脱敏）**：
   - **按层级顺序合入全部 7 个 Open PR 至 `main`**：安全底座 PR #13（TrustStore 门禁与吊销 fail-closed）→ WinFsp 底座 PR #14（原生回调保护与 FCB 句柄隔离）→ 连接层 PR #6（跨网 WSS 中继与 BLE 门铃稳定性）→ 媒体核心层 PR #8（并发/JNI 锁/分片重组加固）→ Windows 硬编采集层 PR #7（DXGI Desktop Duplication + GPU NV12 零拷贝）→ 投屏音频与反控层 PR #9 → 手机虚拟摄像头与麦克风 PR #10，全部冲突均逐一干净合并；
   - **补齐权限管理、反控、虚拟摄像头预览与横竖屏稳定修复（真机 ADB E2E 全通）**：

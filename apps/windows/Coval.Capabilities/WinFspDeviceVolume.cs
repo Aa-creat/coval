@@ -9,7 +9,7 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
 {
     private const long DirCacheTtlMs = 30_000;
     private const long SpaceCacheTtlMs = 30_000;
-    private const uint DefaultIrpTimeoutMs = 8_000;
+    private const uint DefaultIrpTimeoutMs = 25_000;
     private readonly string _peerId;
     private readonly string _label;
     private readonly IRemoteFsClient _fs;
@@ -62,7 +62,7 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
             SectorSize = 4096, SectorsPerAllocationUnit = 1, MaxComponentLength = 255,
             VolumeCreationTime = (ulong)DateTime.UtcNow.ToFileTimeUtc(),
             VolumeSerialNumber = (uint)_peerId.GetHashCode(StringComparison.Ordinal),
-            TransactTimeout = 0, IrpTimeout = DefaultIrpTimeoutMs, FileInfoTimeout = 10_000,
+            TransactTimeout = DefaultIrpTimeoutMs, IrpTimeout = DefaultIrpTimeoutMs, FileInfoTimeout = 10_000,
             VolumeInfoTimeout = 30_000, DirInfoTimeout = 10_000, SecurityTimeout = 60_000,
             Flags = 0x00000006
         };
@@ -179,7 +179,7 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
             InvalidateDirCache(WinFspPathMapper.GetParentWinPath(normWin));
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             *fileContext = _handles.Open(normWin, posixPath, isDir, 0, nowMs, markWritten: !isDir);
-            WinFspNative.FillFileInfo(fileInfo, isDir, 0, nowMs);
+            WinFspNative.FillFileInfo(fileInfo, isDir, 0, nowMs, WinFspNative.IsHiddenDotName(normWin));
             return WinFspNative.STATUS_SUCCESS;
         }
         catch (Exception ex) { WinFspDriveHost.Log($"OnCreate EX drive={DriveLetter}: {ex.Message}"); return WinFspNative.STATUS_IO_DEVICE_ERROR; }
@@ -194,7 +194,7 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
             if (err != CovalFsError.Ok) return WinFspNative.MapFsErrorToNtStatus(err);
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             _handles.TryRecordTruncate(fileContext, 0, nowMs, out _);
-            WinFspNative.FillFileInfo(fileInfo, false, 0, nowMs);
+            WinFspNative.FillFileInfo(fileInfo, false, 0, nowMs, WinFspNative.IsHiddenDotName(snap.WinPath));
             return WinFspNative.STATUS_SUCCESS;
         }
         catch (Exception ex) { WinFspDriveHost.Log($"OnOverwrite EX drive={DriveLetter}: {ex.Message}"); return WinFspNative.STATUS_IO_DEVICE_ERROR; }
@@ -269,7 +269,7 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
             if (err != CovalFsError.Ok) return WinFspNative.MapFsErrorToNtStatus(err);
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             if (_handles.TryRecordWrite(fileContext, targetOffset + length, nowMs, out WinFspPathSnapshot updated))
-                WinFspNative.FillFileInfo(fileInfo, false, updated.SizeBytes, updated.ModifiedMs);
+                WinFspNative.FillFileInfo(fileInfo, false, updated.SizeBytes, updated.ModifiedMs, WinFspNative.IsHiddenDotName(updated.WinPath));
             *bytesTransferred = length;
             return WinFspNative.STATUS_SUCCESS;
         }
@@ -283,7 +283,7 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
             if (fileContext != IntPtr.Zero && _handles.TryConsumeFlush(fileContext, out WinFspPathSnapshot snap))
             {
                 _ = _fs.FlushCloseAsync(_peerId, snap.PosixPath).GetAwaiter().GetResult();
-                WinFspNative.FillFileInfo(fileInfo, snap.IsDirectory, snap.SizeBytes, snap.ModifiedMs);
+                WinFspNative.FillFileInfo(fileInfo, snap.IsDirectory, snap.SizeBytes, snap.ModifiedMs, WinFspNative.IsHiddenDotName(snap.WinPath));
             }
             return WinFspNative.STATUS_SUCCESS;
         }
@@ -307,7 +307,7 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
                 if (err != CovalFsError.Ok) return WinFspNative.MapFsErrorToNtStatus(err);
                 _handles.TryRecordTruncate(fileContext, (long)newSize, snap.ModifiedMs, out snap);
             }
-            WinFspNative.FillFileInfo(fileInfo, false, snap.SizeBytes, snap.ModifiedMs);
+            WinFspNative.FillFileInfo(fileInfo, false, snap.SizeBytes, snap.ModifiedMs, WinFspNative.IsHiddenDotName(snap.WinPath));
             return WinFspNative.STATUS_SUCCESS;
         }
         catch (Exception ex) { WinFspDriveHost.Log($"OnSetFileSize EX drive={DriveLetter}: {ex.Message}"); return WinFspNative.STATUS_IO_DEVICE_ERROR; }

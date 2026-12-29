@@ -19,6 +19,8 @@ public sealed class CvdtDataClientPool : IDisposable
     private const long MaxCacheBytes = 64L * 1024 * 1024;
     private static readonly int MaxCacheBlocks = (int)(MaxCacheBytes / DataTransportProfile.LanDefault.MaxChunkSize);
     private const long ConnIdleTimeoutMs = 60_000;
+    public static readonly int[] TransientRetryBackoffMs = [100, 300, 800];
+    public static bool IsTransientError(CovalFsError err) => err is CovalFsError.Estale or CovalFsError.Etimedout or CovalFsError.Ebusy;
     private readonly DeviceIdentity _identity;
     private readonly TrustStore _trustStore;
     private readonly CvdtSessionRegistry _registry;
@@ -126,41 +128,52 @@ public sealed class CvdtDataClientPool : IDisposable
     public async Task<CovalFsError> WriteAsync(string peerId, string posixPath, long offset, ReadOnlyMemory<byte> data, CvdtWriteFlags flags = CvdtWriteFlags.None, CancellationToken ct = default)
     {
         InvalidatePath(peerId, posixPath);
-        CvdtPooledConn? conn = await AcquireConnAsync(peerId, ct).ConfigureAwait(false);
-        if (conn is null) return CovalFsError.Estale;
-
-        int pos = 0;
-        int total = data.Length;
+        int pos = 0, total = data.Length;
         do
         {
-            int sliceLen = Math.Min(total - pos, (int)DataChunkHeader.MaxChunkPayloadBytes);
-            uint sid = NextStreamId();
+            int slicePos = pos, sliceLen = Math.Min(total - pos, (int)DataChunkHeader.MaxChunkPayloadBytes);
+            long sliceOffset = offset + pos;
             CvdtWriteFlags chunkFlags = pos == 0 ? flags : (flags & ~CvdtWriteFlags.CreateTruncate);
-            byte[] req = CvdtProtocol.BuildWriteReq(sid, chunkFlags, offset + pos, posixPath, data.Span.Slice(pos, sliceLen));
-            CvdtReadResult ack = await conn.ExecuteStreamAsync(sid, req, ct).ConfigureAwait(false);
-            if (!ack.Ok) return ack.Error;
+            CovalFsError err = await ExecuteMutateWithRetryAsync(
+                peerId,
+                sid => CvdtProtocol.BuildWriteReq(sid, chunkFlags, sliceOffset, posixPath, data.Span.Slice(slicePos, sliceLen)),
+                ct).ConfigureAwait(false);
+            if (err != CovalFsError.Ok) return err;
             pos += sliceLen;
         } while (pos < total);
         return CovalFsError.Ok;
     }
 
-    public async Task<CovalFsError> TruncateAsync(string peerId, string posixPath, long newSize, CancellationToken ct = default)
+    public Task<CovalFsError> TruncateAsync(string peerId, string posixPath, long newSize, CancellationToken ct = default)
     {
         InvalidatePath(peerId, posixPath);
-        CvdtPooledConn? conn = await AcquireConnAsync(peerId, ct).ConfigureAwait(false);
-        if (conn is null) return CovalFsError.Estale;
-        uint sid = NextStreamId();
-        CvdtReadResult ack = await conn.ExecuteStreamAsync(sid, CvdtProtocol.BuildTruncateReq(sid, newSize, posixPath), ct).ConfigureAwait(false);
-        return ack.Ok ? CovalFsError.Ok : ack.Error;
+        return ExecuteMutateWithRetryAsync(peerId, sid => CvdtProtocol.BuildTruncateReq(sid, newSize, posixPath), ct);
     }
 
-    public async Task<CovalFsError> FlushCloseAsync(string peerId, string posixPath, CancellationToken ct = default)
+    public Task<CovalFsError> FlushCloseAsync(string peerId, string posixPath, CancellationToken ct = default) =>
+        ExecuteMutateWithRetryAsync(peerId, sid => CvdtProtocol.BuildFlushCloseReq(sid, posixPath), ct);
+
+    private async Task<CovalFsError> ExecuteMutateWithRetryAsync(string peerId, Func<uint, byte[]> buildFrame, CancellationToken ct)
     {
-        CvdtPooledConn? conn = await AcquireConnAsync(peerId, ct).ConfigureAwait(false);
-        if (conn is null) return CovalFsError.Estale;
-        uint sid = NextStreamId();
-        CvdtReadResult ack = await conn.ExecuteStreamAsync(sid, CvdtProtocol.BuildFlushCloseReq(sid, posixPath), ct).ConfigureAwait(false);
-        return ack.Ok ? CovalFsError.Ok : ack.Error;
+        CovalFsError lastErr = CovalFsError.Estale;
+        for (int attempt = 0; attempt <= TransientRetryBackoffMs.Length; attempt++)
+        {
+            if (!HasEndpoint(peerId)) return CovalFsError.Estale;
+            CvdtPooledConn? conn = await AcquireConnAsync(peerId, ct).ConfigureAwait(false);
+            if (conn is not null)
+            {
+                uint sid = NextStreamId();
+                CvdtReadResult ack = await conn.ExecuteStreamAsync(sid, buildFrame(sid), ct).ConfigureAwait(false);
+                if (ack.Ok) return CovalFsError.Ok;
+                lastErr = ack.Error;
+                if (!IsTransientError(lastErr)) return lastErr;
+                if (lastErr is CovalFsError.Estale or CovalFsError.Etimedout) EvictConn(peerId, conn, forceClose: lastErr == CovalFsError.Estale);
+            }
+            else lastErr = CovalFsError.Estale;
+            if (attempt < TransientRetryBackoffMs.Length && HasEndpoint(peerId))
+                await Task.Delay(TransientRetryBackoffMs[attempt], ct).ConfigureAwait(false);
+        }
+        return lastErr;
     }
 
     public void CancelActiveReads(string peerId, string posixPath)
@@ -236,31 +249,45 @@ public sealed class CvdtDataClientPool : IDisposable
         bool trackPrefetch = priority >= 100;
         if (trackPrefetch && _activePrefetchStreams.Count > 2048) _activePrefetchStreams.Clear();
         var streamMap = trackPrefetch ? _activePrefetchStreams.GetOrAdd($"{peerId}:{posixPath}", _ => new ConcurrentDictionary<uint, CvdtPooledConn>()) : null;
-        int maxAttempts = trackPrefetch ? 2 : 4;
+        int maxAttempts = trackPrefetch ? 2 : TransientRetryBackoffMs.Length + 1;
+        CovalFsError lastErr = CovalFsError.Estale;
         for (int attempt = 0; attempt < maxAttempts; attempt++)
         {
+            if (!HasEndpoint(peerId)) return new CvdtReadResult(false, CovalFsError.Estale, [], true);
             CvdtPooledConn? conn = await AcquireConnAsync(peerId, ct).ConfigureAwait(false);
-            if (conn is null) return new CvdtReadResult(false, CovalFsError.Estale, [], true);
-            uint sid = NextStreamId();
-            if (streamMap is not null) streamMap[sid] = conn;
-            try
+            if (conn is not null)
             {
-                byte[] req = CvdtProtocol.BuildReadReq(sid, priority, offset, length, posixPath);
-                CvdtReadResult res = await conn.ExecuteStreamAsync(sid, req, ct).ConfigureAwait(false);
-                if (res.Ok) return res;
-                if (res.Error == CovalFsError.Ebusy && !trackPrefetch && attempt + 1 < maxAttempts)
+                uint sid = NextStreamId();
+                if (streamMap is not null) streamMap[sid] = conn;
+                try
                 {
-                    await Task.Delay(40 * (attempt + 1), ct).ConfigureAwait(false);
-                    continue;
+                    CvdtReadResult res = await conn.ExecuteStreamAsync(sid, CvdtProtocol.BuildReadReq(sid, priority, offset, length, posixPath), ct).ConfigureAwait(false);
+                    if (res.Ok) return res;
+                    lastErr = res.Error;
+                    if (!IsTransientError(lastErr)) return res;
+                    if (lastErr is CovalFsError.Estale or CovalFsError.Etimedout) EvictConn(peerId, conn, forceClose: lastErr == CovalFsError.Estale);
                 }
-                if (res.Error != CovalFsError.Estale) return res;
+                finally { streamMap?.TryRemove(sid, out _); }
             }
-            finally
-            {
-                streamMap?.TryRemove(sid, out _);
-            }
+            else lastErr = CovalFsError.Estale;
+            if (attempt + 1 < maxAttempts && HasEndpoint(peerId))
+                await Task.Delay(TransientRetryBackoffMs[Math.Min(attempt, TransientRetryBackoffMs.Length - 1)], ct).ConfigureAwait(false);
         }
-        return new CvdtReadResult(false, CovalFsError.Eio, [], true);
+        return new CvdtReadResult(false, lastErr, [], true);
+    }
+
+    private bool HasEndpoint(string peerId) =>
+        _registry.TryGet(peerId, out ActivePeerDataEndpoint? ep) && ep is not null && !string.IsNullOrWhiteSpace(ep.RemoteHost);
+
+    private void EvictConn(string peerId, CvdtPooledConn conn, bool forceClose)
+    {
+        if (_peerConns.TryGetValue(peerId, out var list))
+        {
+            object locker = _peerConnLocks.GetOrAdd(peerId, _ => new object());
+            lock (locker) { list.Remove(conn); }
+        }
+        if (forceClose) conn.Dispose();
+        else conn.Retire();
     }
 
     private async Task<CvdtPooledConn?> AcquireConnAsync(string peerId, CancellationToken ct)
