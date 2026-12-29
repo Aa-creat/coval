@@ -15,6 +15,8 @@ internal static class VirtualCamSessionController
     private static VirtualCamHost? _host;
     private static VirtualCamPreviewWindow? _preview;
     private static string? _activePeerId;
+    private static string? _activeSessionId;
+    private static long _sessionSeq;
     private static long _publishedFrames;
     private static int _lastWidth;
     private static int _lastHeight;
@@ -47,6 +49,7 @@ internal static class VirtualCamSessionController
         {
             VirtualCamPreviewWindow? oldPreview;
             bool front;
+            string sessionId = $"vcam-{Environment.TickCount64:x}-{Interlocked.Increment(ref _sessionSeq)}";
             lock (Sync)
             {
                 if (useFrontOverride.HasValue) _useFront = useFrontOverride.Value;
@@ -57,6 +60,7 @@ internal static class VirtualCamSessionController
                 _host = new VirtualCamHost();
                 _host.CreateReadyPipe();
                 _activePeerId = peerId;
+                _activeSessionId = sessionId;
                 _publishedFrames = 0;
                 _lastWidth = 0;
                 _lastHeight = 0;
@@ -67,12 +71,12 @@ internal static class VirtualCamSessionController
                 }
             }
             oldPreview?.Close();
-            Phase3MediaUiHelper.LogDiag($"VCam StartFromPeer peer={peerName} front={front} ({peerId[..Math.Min(8, peerId.Length)]})");
+            Phase3MediaUiHelper.LogDiag($"VCam StartFromPeer peer={peerName} front={front} sid={sessionId} ({peerId[..Math.Min(8, peerId.Length)]})");
             hub.TriggerUiRefresh();
             await hub.SendMediaSignalAsync(
                 peerId,
                 new RtcSignalPayload(
-                    $"vcam-{Environment.TickCount64:x}",
+                    sessionId,
                     "vcam_start",
                     WindowId: front ? "front" : "back",
                     UseFront: front)).ConfigureAwait(false);
@@ -117,19 +121,22 @@ internal static class VirtualCamSessionController
         }
     }
 
-    public static void HandleRemoteResponse(string peerId, bool? accepted, string? error, Phase2SynergyHub hub)
+    public static void HandleRemoteResponse(string peerId, string? sessionId, bool? accepted, string? error, Phase2SynergyHub hub)
     {
         if (accepted == true)
         {
+            bool matched;
             lock (Sync)
             {
-                if (_activePeerId == peerId)
+                matched = _activePeerId == peerId &&
+                    (string.IsNullOrEmpty(_activeSessionId) || string.Equals(_activeSessionId, sessionId, StringComparison.Ordinal));
+                if (matched)
                 {
                     _statusText = "对端已允许，正在等待摄像头画面…";
                 }
             }
-            Phase3MediaUiHelper.LogDiag($"VCam resp accepted by {peerId[..Math.Min(8, peerId.Length)]}");
-            hub.TriggerUiRefresh();
+            Phase3MediaUiHelper.LogDiag($"VCam resp accepted by {peerId[..Math.Min(8, peerId.Length)]} sid={sessionId} matched={matched}");
+            if (matched) hub.TriggerUiRefresh();
             return;
         }
 
@@ -137,9 +144,12 @@ internal static class VirtualCamSessionController
         bool changed = false;
         lock (Sync)
         {
-            if (_activePeerId == peerId)
+            bool matched = _activePeerId == peerId &&
+                (string.IsNullOrEmpty(_activeSessionId) || string.Equals(_activeSessionId, sessionId, StringComparison.Ordinal));
+            if (matched)
             {
                 _activePeerId = null;
+                _activeSessionId = null;
                 oldPreview = _preview;
                 _preview = null;
                 _host?.Dispose();
@@ -187,6 +197,7 @@ internal static class VirtualCamSessionController
                 if (expectedPreview is not null && !ReferenceEquals(_preview, expectedPreview)) return;
                 peerId = _activePeerId;
                 _activePeerId = null;
+                _activeSessionId = null;
                 oldPreview = _preview;
                 _preview = null;
                 _host?.Dispose();
@@ -223,6 +234,7 @@ internal static class VirtualCamSessionController
                 _host = new VirtualCamHost();
                 _host.CreateReadyPipe();
                 _activePeerId = peerId;
+                _activeSessionId = null;
                 shouldRefresh = true;
             }
             if (_preview is null && hub.UiDispatcher is { } dq)
@@ -262,6 +274,7 @@ internal static class VirtualCamSessionController
             if (_activePeerId == peerId)
             {
                 _activePeerId = null;
+                _activeSessionId = null;
                 oldPreview = _preview;
                 _preview = null;
                 _host?.Dispose();

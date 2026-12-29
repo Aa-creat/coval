@@ -74,15 +74,16 @@ class MediaCastForegroundService : Service() {
     }
 
     private var castEngine: AndroidScreenCastEngine? = null
-    private var virtualCamStreamer: dev.coval.app.media.AndroidVirtualCamStreamer? = null
+    @Volatile private var virtualCamStreamer: dev.coval.app.media.AndroidVirtualCamStreamer? = null
     private var vcamPeerId: String? = null
+    private var vcamSessionId: String? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_SWITCH_VCAM_FACING) {
             val peerId = vcamPeerId
             if (virtualCamStreamer != null && !peerId.isNullOrBlank()) {
                 val useFront = intent.getBooleanExtra(EXTRA_USE_FRONT_CAMERA, false)
-                launchVirtualCam(peerId, useFront)
+                launchVirtualCam(peerId, vcamSessionId.orEmpty(), useFront)
             }
             return START_NOT_STICKY
         }
@@ -92,6 +93,7 @@ class MediaCastForegroundService : Service() {
                 virtualCamStreamer?.stop()
                 virtualCamStreamer = null
                 vcamPeerId = null
+                vcamSessionId = null
                 AndroidMediaSessionHub.setVirtualCamActive(false)
             }
             if (target == STOP_TARGET_CAST || target == STOP_TARGET_ALL) {
@@ -162,13 +164,16 @@ class MediaCastForegroundService : Service() {
             if (castEngine == null) stopSelf()
             return
         }
+        val sessionId = intent?.getStringExtra(EXTRA_SESSION_ID).orEmpty()
         val useFront = intent?.getBooleanExtra(EXTRA_USE_FRONT_CAMERA, false) ?: false
-        launchVirtualCam(peerId, useFront)
+        launchVirtualCam(peerId, sessionId, useFront)
     }
 
-    private fun launchVirtualCam(peerId: String, useFront: Boolean) {
+    private fun launchVirtualCam(peerId: String, sessionId: String, useFront: Boolean) {
         virtualCamStreamer?.stop()
         vcamPeerId = peerId
+        vcamSessionId = sessionId
+        val errorReported = java.util.concurrent.atomic.AtomicBoolean(false)
         lateinit var streamer: dev.coval.app.media.AndroidVirtualCamStreamer
         streamer = dev.coval.app.media.AndroidVirtualCamStreamer(
             context = this,
@@ -176,11 +181,15 @@ class MediaCastForegroundService : Service() {
             useFrontCamera = useFront,
             onError = { err ->
                 android.util.Log.e("CovalVCam", "Virtual cam error: $err (peer=$peerId front=$useFront)")
+                if (virtualCamStreamer === streamer && errorReported.compareAndSet(false, true)) {
+                    AndroidMediaSessionHub.sendVcamResponse(peerId, sessionId, accepted = false, error = err)
+                }
             },
             onStopped = {
                 if (virtualCamStreamer === streamer) {
                     virtualCamStreamer = null
                     vcamPeerId = null
+                    vcamSessionId = null
                     AndroidMediaSessionHub.setVirtualCamActive(false)
                     if (castEngine == null) stopSelf()
                 }
@@ -190,8 +199,12 @@ class MediaCastForegroundService : Service() {
         val ok = streamer.start()
         AndroidMediaSessionHub.setVirtualCamActive(ok)
         if (!ok) {
+            if (errorReported.compareAndSet(false, true)) {
+                AndroidMediaSessionHub.sendVcamResponse(peerId, sessionId, accepted = false, error = "camera_start_failed")
+            }
             virtualCamStreamer = null
             vcamPeerId = null
+            vcamSessionId = null
             if (castEngine == null) stopSelf()
         }
     }
@@ -210,6 +223,8 @@ class MediaCastForegroundService : Service() {
         isRunning = false
         virtualCamStreamer?.stop()
         virtualCamStreamer = null
+        vcamPeerId = null
+        vcamSessionId = null
         AndroidMediaSessionHub.setVirtualCamActive(false)
         dev.coval.app.media.CvmdMediaTransport.stopOutbound()
         castEngine?.stop()

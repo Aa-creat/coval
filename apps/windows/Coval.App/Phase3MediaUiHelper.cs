@@ -154,7 +154,7 @@ internal static class Phase3MediaUiHelper
         {
             if (sig.Kind == "vcam_resp")
             {
-                VirtualCamSessionController.HandleRemoteResponse(peerId, sig.Accepted, sig.Error, hub);
+                VirtualCamSessionController.HandleRemoteResponse(peerId, sig.SessionId, sig.Accepted, sig.Error, hub);
                 return;
             }
             if (sig.Kind == "cast_request")

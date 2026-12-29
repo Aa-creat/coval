@@ -35,6 +35,7 @@ fun RemoteVcamRequestEffect() {
             putExtra(MediaCastForegroundService.EXTRA_HAS_CAMERA, true)
             putExtra(MediaCastForegroundService.EXTRA_USE_FRONT_CAMERA, req.useFront)
             putExtra(MediaCastForegroundService.EXTRA_PEER_ID, req.peerId)
+            putExtra(MediaCastForegroundService.EXTRA_SESSION_ID, req.sessionId)
         }
         ContextCompat.startForegroundService(context, svcIntent)
     }
@@ -95,6 +96,7 @@ fun RemoteVcamRequestEffect() {
 
     LaunchedEffect(vcamStopTick) {
         if (vcamStopTick <= 0L) return@LaunchedEffect
+        pendingPermReq = null
         context.startService(
             Intent(context, MediaCastForegroundService::class.java).apply {
                 action = MediaCastForegroundService.ACTION_STOP
