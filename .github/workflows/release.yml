@@ -1,0 +1,245 @@
+name: Coval Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v0.2.0-pre.2)'
+        required: true
+        type: string
+      prerelease:
+        description: 'Mark as pre-release (auto marks tags containing "-")'
+        required: false
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - 'true'
+          - 'false'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coval-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve-tag:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version_name: ${{ steps.meta.outputs.version_name }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+    steps:
+      - name: Resolve and validate release tag
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$REF_NAME"
+          fi
+
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::Invalid release tag '$TAG'. Expected semver tag starting with 'v' (e.g. v0.2.0-pre.2)."
+            exit 1
+          fi
+
+          if [ "$INPUT_PRERELEASE" = "true" ]; then
+            IS_PRE="true"
+          elif [ "$INPUT_PRERELEASE" = "false" ]; then
+            IS_PRE="false"
+          elif [[ "$TAG" == *-* ]]; then
+            IS_PRE="true"
+          else
+            IS_PRE="false"
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version_name=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$IS_PRE" >> "$GITHUB_OUTPUT"
+
+  windows-release:
+    needs: resolve-tag
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify 450-line source limit
+        shell: pwsh
+        run: |
+          $over = Get-ChildItem apps -Recurse -Include *.cs,*.kt,*.cpp,*.h |
+            Where-Object { $_.FullName -notmatch '\\(obj|bin|build|\.gradle|\.cxx|build-native)\\' } |
+            ForEach-Object { $n = (Get-Content $_.FullName).Count; if ($n -gt 450) { "$($_.FullName): $n" } }
+          if ($over) { Write-Error ("Files exceeding 450 lines:`n" + ($over -join "`n")); exit 1 }
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build pure C++ /MT COM DLLs
+        shell: pwsh
+        run: |
+          cmake -S apps/windows/native -B apps/windows/build-native -A x64
+          cmake --build apps/windows/build-native --config Release
+          if (Test-Path apps/windows/build-native/Release/Coval.ScreenEnc.dll) {
+            Copy-Item apps/windows/build-native/Release/Coval.ScreenEnc.dll apps/windows/build-native/Coval.ScreenEnc.dll -Force
+          }
+
+      - name: Run Windows unit tests
+        shell: pwsh
+        run: dotnet test apps/windows/Coval.Core.Tests/Coval.Core.Tests.csproj --configuration Release
+
+      - name: Publish trimmed Windows app and run smoke test
+        shell: pwsh
+        run: |
+          dotnet publish apps/windows/Coval.App/Coval.App.csproj -c Release -r win-x64 -p:Platform=x64 -p:TrimmerSingleWarn=false
+          & apps/windows/Coval.App/bin/x64/Release/net10.0-windows10.0.22621.0/win-x64/publish/Coval.App.exe --ci-smoke-test
+
+      - name: Package Windows release zip
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ needs.resolve-tag.outputs.tag }}
+        run: |
+          $pubDir = "apps/windows/Coval.App/bin/x64/Release/net10.0-windows10.0.22621.0/win-x64/publish"
+          foreach ($dll in @("Coval.ScreenEnc.dll", "Coval.ShellExt.dll", "Coval.VirtualCamSource.dll")) {
+            $src = "apps/windows/build-native/Release/$dll"
+            if (Test-Path $src) { Copy-Item $src (Join-Path $pubDir $dll) -Force }
+          }
+          Get-ChildItem $pubDir -Filter *.pdb -ErrorAction SilentlyContinue | Remove-Item -Force
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $zipPath = "dist/Coval-Windows-x64-$env:RELEASE_TAG.zip"
+          Compress-Archive -Path "$pubDir\*" -DestinationPath $zipPath -Force
+          Get-Item $zipPath | Select-Object Name, Length
+
+      - name: Upload Windows release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: dist/Coval-Windows-x64-*.zip
+          if-no-files-found: error
+
+  android-release:
+    needs: resolve-tag
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: Decode Android release keystore
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "::error::Missing Android signing secrets (ANDROID_KEYSTORE_BASE64/PASSWORD/ALIAS/KEY_PASSWORD)."
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_B64" | tr -d '\r\n' | base64 --decode > "$RUNNER_TEMP/coval-release.jks"
+          test -s "$RUNNER_TEMP/coval-release.jks"
+
+      - name: Run Android unit tests and build signed Release APK
+        working-directory: apps/android
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/coval-release.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          COVAL_VERSION_NAME: ${{ needs.resolve-tag.outputs.version_name }}
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon testDebugUnitTest assembleRelease
+
+      - name: Verify APK signature and stage artifact
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.resolve-tag.outputs.tag }}
+        run: |
+          APK_SRC="apps/android/app/build/outputs/apk/release/app-release.apk"
+          test -f "$APK_SRC"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -name apksigner | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found under $ANDROID_HOME/build-tools"
+            exit 1
+          fi
+          "$APKSIGNER" verify --verbose --print-certs "$APK_SRC"
+          mkdir -p dist
+          cp "$APK_SRC" "dist/Coval-Android-${RELEASE_TAG}.apk"
+          ls -lh "dist/Coval-Android-${RELEASE_TAG}.apk"
+
+      - name: Clean up temporary keystore
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/coval-release.jks"
+
+      - name: Upload Android release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release
+          path: dist/Coval-Android-*.apk
+          if-no-files-found: error
+
+  publish-release:
+    needs: [resolve-tag, windows-release, android-release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        shell: bash
+        run: |
+          cd dist
+          sha256sum Coval-Windows-x64-*.zip Coval-Android-*.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.resolve-tag.outputs.tag }}
+          IS_PRERELEASE: ${{ needs.resolve-tag.outputs.is_prerelease }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+          else
+            EXTRA_ARGS=()
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              EXTRA_ARGS+=(--prerelease)
+            fi
+            gh release create "$RELEASE_TAG" dist/* \
+              --target "$TARGET_SHA" \
+              --title "Coval $RELEASE_TAG" \
+              --generate-notes \
+              "${EXTRA_ARGS[@]}"
+          fi

@@ -58,6 +58,8 @@
   $env:ADB_MDNS_OPENSCREEN = "1"; $adb = "D:\Android\Sdk\platform-tools\adb.exe"
   & $adb devices -l; & $adb mdns services   # 通过 mDNS 自动发现并连接无线 ADB 测试设备
   ```
+- **GitHub Actions 自动发版（`.github/workflows/release.yml`）**：
+  - 支持推送 `v*` tag 或手动 `workflow_dispatch`（传入 `tag`，如 `v0.2.0-pre.2`）；自动编通 Windows `/MT` 原生 DLL + `.NET 10 PublishTrimmed` 冒烟打包 `Coval-Windows-x64-<tag>.zip`，并通过仓库 Secrets（`ANDROID_KEYSTORE_BASE64`/`PASSWORD`/`ALIAS`/`KEY_PASSWORD`）构建并校验签名后的 `Coval-Android-<tag>.apk`，连同 `SHA256SUMS.txt` 自动发布 GitHub Release。
 
 ### 下一步待办（Phase 3 收尾与演进路线）
 1. **Windows 发送端采集/硬编终极优化**（已完成）：`Coval.ScreenEnc.dll` 已升级为 **DXGI Desktop Duplication + D3D11 VideoProcessor GPU NV12 3-buffer 零拷贝直通硬件 AV1/HEVC/H.264 MFT**（保留 GDI `BitBlt` 兜底回退）。
