@@ -1,6 +1,8 @@
 import { secureJson } from "./crypto.ts";
 
 const MAX_SIGNAL_BLOB_BYTES = 16 * 1024;
+const MAX_RELAY_SOCKETS = 4;
+const MAX_RELAY_MSG_BYTES = 4 * 1024 * 1024;
 const SIGNAL_TTL_MS = 30_000;
 
 interface SignalSlot {
@@ -28,6 +30,9 @@ export class SignalBoxDO {
 
   async fetch(request: Request): Promise<Response> {
     if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+      if ((this.state.getWebSockets?.().length ?? 0) >= MAX_RELAY_SOCKETS) {
+        return secureJson({ error: "room_full" }, 429);
+      }
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       this.state.acceptWebSocket?.(server);
@@ -97,6 +102,11 @@ export class SignalBoxDO {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    const size = typeof message === "string" ? message.length : message.byteLength;
+    if (size > MAX_RELAY_MSG_BYTES) {
+      try { ws.close(1009, "message_too_big"); } catch { }
+      return;
+    }
     const peers = this.state.getWebSockets?.() ?? [];
     for (const peer of peers) {
       if (peer !== ws) {

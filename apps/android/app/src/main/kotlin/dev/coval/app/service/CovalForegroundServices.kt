@@ -125,7 +125,13 @@ class LinkForegroundService : Service() {
                 dev.coval.app.network.WanAutoDialCoordinator.notifyStateChanged()
                 return
             }
-            if (action == Intent.ACTION_SCREEN_ON || action == Intent.ACTION_USER_PRESENT || action == Intent.ACTION_POWER_CONNECTED) {
+            if (action == Intent.ACTION_POWER_CONNECTED) {
+                isScreenInteractive = powerManager?.isInteractive == true
+                if (PowerAdaptivePolicy.shouldHoldWifiLock(isScreenInteractive, MediaCastForegroundService.isRunning)) acquireWifiLock()
+                triggerReconnectNudge("POWER_CONNECTED")
+                return
+            }
+            if (action == Intent.ACTION_SCREEN_ON || action == Intent.ACTION_USER_PRESENT) {
                 isScreenInteractive = true
                 if (PowerAdaptivePolicy.shouldHoldWifiLock(isScreenInteractive, MediaCastForegroundService.isRunning)) acquireWifiLock()
                 bleDoorbell?.refreshAdvertisingIfPermitted(lowPower = false)
@@ -242,7 +248,7 @@ class LinkForegroundService : Service() {
             ACTION_ALARM_RECONNECT -> {
                 blackBox.log(now, "info", "session", "alarm_reconnect_wakeup")
                 withShortWakeLock("coval:alarm_reconnect", 10_000L) {
-                    attemptBackgroundReconnect(LivePeerRegistry.snapshot(), force = true)
+                    attemptBackgroundReconnect(LivePeerRegistry.snapshot(), force = false)
                 }
             }
             ACTION_START_LINK -> {
@@ -274,6 +280,7 @@ class LinkForegroundService : Service() {
 
     override fun onDestroy() {
         cancelReconnectAlarm()
+        dev.coval.app.network.WanAutoDialCoordinator.closeAllRelays()
         UsbHandshakeRunner.clearServiceHooks()
         bleDoorbell?.stop()
         bleDoorbell = null

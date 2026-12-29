@@ -241,12 +241,23 @@ class MediaCastForegroundService : Service() {
             @Suppress("DEPRECATION")
             intent?.getParcelableExtra(EXTRA_RESULT_DATA)
         }
-        if (resultCode != Activity.RESULT_OK || resultData == null) return
+        if (resultCode != Activity.RESULT_OK || resultData == null) {
+            if (castEngine == null && virtualCamStreamer == null) stopSelf()
+            return
+        }
 
         val peerId = intent?.getStringExtra(EXTRA_PEER_ID).orEmpty()
         val sessionId = intent?.getStringExtra(EXTRA_SESSION_ID).orEmpty().ifBlank { "cast-${System.nanoTime()}" }
-        val projMgr = getSystemService(MediaProjectionManager::class.java) ?: return
-        val projection = projMgr.getMediaProjection(resultCode, resultData) ?: return
+        val projMgr = getSystemService(MediaProjectionManager::class.java)
+        if (projMgr == null) {
+            if (castEngine == null && virtualCamStreamer == null) stopSelf()
+            return
+        }
+        val projection = projMgr.getMediaProjection(resultCode, resultData)
+        if (projection == null) {
+            if (castEngine == null && virtualCamStreamer == null) stopSelf()
+            return
+        }
         val dm = resources.displayMetrics
         val (realW, realH) = AndroidScreenCastEngine.getRealDisplaySize(this)
         val codecMime = intent?.getStringExtra(EXTRA_CODEC_MIME)?.takeIf { it.isNotBlank() }
