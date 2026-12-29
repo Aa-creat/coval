@@ -87,17 +87,17 @@ internal object AndroidScreenshotObserver {
                         cursor.getInt(cursor.getColumnIndexOrThrow(MediaStore.Images.Media.IS_PENDING)) != 0
                     } else false
 
+                    val combined = "$relPath/$name".lowercase()
+                    val isScreenshot = combined.contains("screenshot") || combined.contains("截屏") || combined.contains("截图")
+                    if (!isScreenshot) {
+                        if (!sawPendingGap) lastProcessedId = maxOf(lastProcessedId, id)
+                        continue
+                    }
                     if (isPending) {
                         sawPendingGap = true
                         continue
                     }
                     if (size <= 0L || size > 20L * 1024L * 1024L) {
-                        if (!sawPendingGap) lastProcessedId = maxOf(lastProcessedId, id)
-                        continue
-                    }
-                    val combined = "$relPath/$name".lowercase()
-                    val isScreenshot = combined.contains("screenshot") || combined.contains("截屏") || combined.contains("截图")
-                    if (!isScreenshot) {
                         if (!sawPendingGap) lastProcessedId = maxOf(lastProcessedId, id)
                         continue
                     }

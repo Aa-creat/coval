@@ -191,6 +191,10 @@ class CovalAccessibilityService : AccessibilityService() {
             if (Looper.myLooper() == Looper.getMainLooper()) return runCatching(block).getOrDefault(false)
             val latch = java.util.concurrent.CountDownLatch(1)
             svc.pendingLatches.add(latch)
+            if (svc.isDestroyed) {
+                svc.pendingLatches.remove(latch)
+                return false
+            }
             var result = false
             val posted = svc.mainHandler.post {
                 try {
