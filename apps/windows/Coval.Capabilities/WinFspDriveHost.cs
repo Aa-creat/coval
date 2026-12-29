@@ -65,8 +65,11 @@ public sealed class WinFspDriveHost : IDisposable
         }
     }
 
+    private static readonly bool DiagLogEnabled = string.Equals(Environment.GetEnvironmentVariable("COVAL_DIAG_LOG"), "1", StringComparison.Ordinal);
+
     internal static void Log(string msg)
     {
+        if (!DiagLogEnabled) return;
         try
         {
             string logPath = Path.Combine(Path.GetTempPath(), "coval-winfsp.log");

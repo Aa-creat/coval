@@ -204,7 +204,15 @@ public static class Program
                 try { d(state); }
                 catch (Exception ex)
                 {
-                    try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "coval-ui-sync-err.log"), $"{DateTime.Now:HH:mm:ss.fff} {ex}\n---\n"); } catch { }
+                    if (!string.Equals(Environment.GetEnvironmentVariable("COVAL_DIAG_LOG"), "1", StringComparison.Ordinal)) return;
+                    try
+                    {
+                        string logPath = Path.Combine(Path.GetTempPath(), "coval-ui-sync-err.log");
+                        if (File.Exists(logPath) && new FileInfo(logPath).Length > 2 * 1024 * 1024)
+                            File.Move(logPath, logPath + ".1", overwrite: true);
+                        File.AppendAllText(logPath, $"{DateTime.Now:HH:mm:ss.fff} {ex}\n---\n");
+                    }
+                    catch { }
                 }
             });
         }

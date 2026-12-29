@@ -12,7 +12,6 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <TrimMode>partial</TrimMode>
     <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
-    <WarningsAsErrors></WarningsAsErrors>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\coval.ico</ApplicationIcon>
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
@@ -27,6 +26,7 @@
     <Content Include="Assets\drive_laptop.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\drive_pc.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\build-native\Coval.ScreenEnc.dll" Link="Coval.ScreenEnc.dll" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\build-native\Coval.ScreenEnc.dll')" />
+    <Content Include="..\build-native\Release\Coval.ScreenEnc.dll" Link="Coval.ScreenEnc.dll" CopyToOutputDirectory="PreserveNewest" Condition="!Exists('..\build-native\Coval.ScreenEnc.dll') And Exists('..\build-native\Release\Coval.ScreenEnc.dll')" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.2" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.3231" />
   </ItemGroup>

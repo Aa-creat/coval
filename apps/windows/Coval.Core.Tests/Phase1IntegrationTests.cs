@@ -85,14 +85,16 @@ public sealed class Phase1IntegrationTests
         // and fail either during ConnectAsync or during first control frame exchange (TLS 1.3 post-handshake alert).
         Task serverRejectTask = Task.Run(async () =>
         {
-            await Assert.ThrowsAnyAsync<Exception>(() => listener.AcceptSessionAsync(serverId, serverTrust));
+            Exception ex = await Assert.ThrowsAnyAsync<Exception>(() => listener.AcceptSessionAsync(serverId, serverTrust));
+            Assert.True(ex is System.Security.Authentication.AuthenticationException or IOException, $"Unexpected exception type: {ex.GetType()}");
         });
-        await Assert.ThrowsAnyAsync<Exception>(async () =>
+        Exception cliEx = await Assert.ThrowsAnyAsync<Exception>(async () =>
         {
             await using LanTlsSessionTransport retryTransport = await LanTlsSessionTransport.ConnectAsync(
                 "127.0.0.1", listener.BoundPort, clientId, clientTrust);
             await clientMgr.HandshakeAsInitiatorAsync(retryTransport, 2100);
         });
+        Assert.True(cliEx is System.Security.Authentication.AuthenticationException or IOException, $"Unexpected client exception type: {cliEx.GetType()}");
         await serverRejectTask;
     }
 

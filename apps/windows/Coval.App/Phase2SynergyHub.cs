@@ -17,14 +17,7 @@ using Windows.Storage.Streams;
 
 namespace Coval.App;
 
-internal sealed record DeviceClipboardState(
-    string DeviceKey,
-    string DeviceName,
-    string Preview,
-    string FullText,
-    string TimeText,
-    long CreatedAtMs,
-    byte[]? ImageBytes = null);
+internal sealed record DeviceClipboardState(string DeviceKey, string DeviceName, string Preview, string FullText, string TimeText, long CreatedAtMs, byte[]? ImageBytes = null, long CreatedAtMonoMs = 0);
 
 internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
 {
@@ -437,10 +430,14 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
         string preview = text.Replace("\r", " ").Replace("\n", " ").Trim();
         if (preview.Length > 140) preview = preview[..140] + "...";
         _clipItems.RemoveAll(x => x.DeviceKey == contentHash);
-        _clipItems.Insert(0, new DeviceClipboardState(contentHash, deviceName, preview, text, DateTime.Now.ToString("HH:mm:ss"), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), imageBytes));
+        _clipItems.Insert(0, new DeviceClipboardState(contentHash, deviceName, preview, text, DateTime.Now.ToString("HH:mm:ss"), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), imageBytes, MonotonicClock.NowMs()));
     }
 
-    private void PruneExpiredClipboardsLocked() => _clipItems.RemoveAll(x => x.CreatedAtMs < DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 86_400_000L);
+    private void PruneExpiredClipboardsLocked()
+    {
+        long nowMono = MonotonicClock.NowMs();
+        _clipItems.RemoveAll(x => x.CreatedAtMonoMs > 0 ? (nowMono - x.CreatedAtMonoMs) > 86_400_000L : x.CreatedAtMs < DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 86_400_000L);
+    }
 
     public ValueTask SendMediaSignalAsync(string peerId, RtcSignalPayload signal) =>
         new(TrySendPeerControlAsync(peerId, MediaHub.BuildSignalEnvelope(signal, MonotonicClock.NowMs()), CancellationToken.None));

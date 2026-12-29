@@ -28,7 +28,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
-data class DeviceClipboardState(val deviceKey: String, val deviceName: String, val preview: String, val fullText: String, val timeText: String, val createdAtMs: Long = System.currentTimeMillis(), val imageBytes: ByteArray? = null)
+data class DeviceClipboardState(val deviceKey: String, val deviceName: String, val preview: String, val fullText: String, val timeText: String, val createdAtMs: Long = System.currentTimeMillis(), val imageBytes: ByteArray? = null, val createdAtMonoMs: Long = SystemClock.elapsedRealtime())
 data class RemoteVfsEntry(val name: String, val posixPath: String, val isDirectory: Boolean, val sizeBytes: Long, val modifiedMs: Long = 0L)
 data class RemoteVfsListPage(val ok: Boolean, val entries: List<RemoteVfsEntry>, val nextCursor: Int, val hasMore: Boolean)
 data class RemoteVfsStat(val ok: Boolean, val exists: Boolean, val isDirectory: Boolean, val sizeBytes: Long, val modifiedMs: Long)
@@ -423,11 +423,11 @@ object AndroidSynergyHub {
     private fun recordDedupClipboard(contentHash: String, deviceName: String, text: String, imageBytes: ByteArray? = null) {
         val preview = text.replace('\r', ' ').replace('\n', ' ').trim().let { if (it.length > 140) it.take(140) + "..." else it }
         val nowWall = System.currentTimeMillis()
-        val cutoff = nowWall - 86_400_000L
+        val nowMono = SystemClock.elapsedRealtime()
         val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(nowWall))
         synchronized(clipItemsList) {
-            clipItemsList.removeAll { it.deviceKey == contentHash || it.createdAtMs < cutoff }
-            clipItemsList.add(0, DeviceClipboardState(contentHash, deviceName, preview, text, time, nowWall, imageBytes))
+            clipItemsList.removeAll { it.deviceKey == contentHash || (nowMono - it.createdAtMonoMs) > 86_400_000L }
+            clipItemsList.add(0, DeviceClipboardState(contentHash, deviceName, preview, text, time, nowWall, imageBytes, nowMono))
             _deviceClipboards.value = clipItemsList.toList()
         }
     }
