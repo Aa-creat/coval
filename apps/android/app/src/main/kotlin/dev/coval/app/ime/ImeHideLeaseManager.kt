@@ -17,6 +17,7 @@ class ImeHideLeaseManager(
      * Renews [peerId]'s hide lease and returns the new effective max lease if it should be pushed,
      * or null if no update is required.
      */
+    @Synchronized
     fun renewLease(peerId: String, nowMonoMs: Long, durationMs: Long = defaultLeaseDurationMs): Long? {
         if (peerId.isBlank()) return null
         val targetUntil = nowMonoMs + durationMs.coerceAtLeast(1_000L)
@@ -28,17 +29,20 @@ class ImeHideLeaseManager(
      * Releases [peerId]'s hide lease (e.g. peer disconnected or user left video input focus)
      * and returns the updated effective lease (0L if none remain) when changed.
      */
+    @Synchronized
     fun releaseLease(peerId: String, nowMonoMs: Long): Long? {
         if (peerLeases.remove(peerId) == null) return null
         return recomputeAndDiff(nowMonoMs, forceOnShrink = true)
     }
 
+    @Synchronized
     fun clearAll(): Long {
         peerLeases.clear()
         lastBroadcastUntilMonoMs = 0L
         return 0L
     }
 
+    @Synchronized
     fun currentEffectiveUntilMonoMs(nowMonoMs: Long): Long {
         var maxUntil = 0L
         val iter = peerLeases.entries.iterator()

@@ -102,7 +102,7 @@ fun GboardBridgeSettingsCard() {
 
             val pending = state.pendingRequest
             if (state.isPairingArmed || pending != null) {
-                LaunchedEffect(state.isPairingArmed) {
+                LaunchedEffect(state.isPairingArmed, state.pairingExpiresAtMonoMs) {
                     if (state.isPairingArmed) {
                         val focused = runCatching {
                             pairingFocusRequester.requestFocus()
@@ -111,6 +111,9 @@ fun GboardBridgeSettingsCard() {
                         if (focused) {
                             keyboardController?.show()
                         }
+                        val remainMs = state.pairingExpiresAtMonoMs - android.os.SystemClock.elapsedRealtime()
+                        if (remainMs > 0L) kotlinx.coroutines.delay(remainMs)
+                        CovalGboardBridgeSecurity.cancelPairingWindow()
                     }
                 }
 
@@ -157,7 +160,12 @@ fun GboardBridgeSettingsCard() {
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
                         Text(
-                            text = "请核对 Gboard 显示或自动填入的 4 位数字一致后再批准。",
+                            text = "请求应用：${pending.callerPkg} · 证书 ${pending.callerCertSha256.take(12)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Text(
+                            text = "请核对 Gboard 显示或自动填入的 4 位数字及应用信息一致后再批准。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )

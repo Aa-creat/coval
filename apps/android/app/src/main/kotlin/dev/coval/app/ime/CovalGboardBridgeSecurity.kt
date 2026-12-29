@@ -124,13 +124,19 @@ object CovalGboardBridgeSecurity {
         val ownCert = getSingleSignerSha256Hex(context, context.packageName)
             ?: return CovalGboardBridgeContract.STATUS_INTERNAL_ERROR to ByteArray(0)
 
+        var supersededCb: IBinder? = null
+        val hostNonce: ByteArray
         synchronized(lock) {
             if (nowMonoMs > pairingArmedUntilMonoMs) {
                 return CovalGboardBridgeContract.STATUS_DENIED_UNPAIRED to ByteArray(0)
             }
-            val hostNonce = ByteArray(16).also { secureRandom.nextBytes(it) }
+            val existing = pendingPair
+            if (existing != null && nowMonoMs <= existing.expiresAtMonoMs && existing.callerPkg != claimedPkg) {
+                return CovalGboardBridgeContract.STATUS_DENIED_UNPAIRED to ByteArray(0)
+            }
+            hostNonce = ByteArray(16).also { secureRandom.nextBytes(it) }
             val sas4 = SasAndQrCrypto.computeGboardBridgeSas4Digits(clientNonce, hostNonce, ownCert)
-            pendingPair?.let { notifyPairRejected(it.pairCallback, "superseded") }
+            supersededCb = existing?.pairCallback
             pendingPair = PendingGboardPairRequest(
                 callerPkg = claimedPkg,
                 callerCertSha256 = callerCert,
@@ -139,8 +145,9 @@ object CovalGboardBridgeSecurity {
                 pairCallback = pairCallback
             )
             publishState("请核对 4 位配对验证码并确认")
-            return CovalGboardBridgeContract.STATUS_OK to hostNonce
         }
+        supersededCb?.let { notifyPairRejected(it, "superseded") }
+        return CovalGboardBridgeContract.STATUS_OK to hostNonce
     }
 
     fun approvePendingPair(context: Context, nowMonoMs: Long = SystemClock.elapsedRealtime()): Boolean {
@@ -180,6 +187,7 @@ object CovalGboardBridgeSecurity {
     }
 
     fun unpair(context: Context) {
+        CovalGboardBridgeService.detachCallback()
         synchronized(lock) {
             pairedPkg = ""
             pairedCertSha256 = ""

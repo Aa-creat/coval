@@ -54,6 +54,7 @@ object RemoteImeRouter {
                 routeDispatchKey(logicalKey, modMask, seq)
             }
             "ime_action" -> {
+                if (lastPrivacyBlocked) return
                 val action = CovalGboardBridgeContract.parseEditorAction(payload.optString("action", ""))
                 val seq = payload.optLong("inputSeq", 0L)
                 if (action == 0) return
@@ -136,6 +137,7 @@ object RemoteImeRouter {
 
     private fun sendClipboardAck(peerId: String, clipSeq: Long, applied: Boolean) {
         val payload = JSONObject().apply {
+            put("sourcePeerId", dev.coval.app.security.AndroidIdentityStore.loadOrCreate().deviceId)
             put("clipSeq", clipSeq)
             put("applied", applied)
         }
@@ -151,6 +153,7 @@ object RemoteImeRouter {
     }
 
     private fun routeCommitText(text: String, seq: Long) {
+        if (lastPrivacyBlocked) return
         if (CovalGboardBridgeService.isBridgeReady()) {
             val status = CovalGboardBridgeService.commitText(text, seq)
             if (status == CovalGboardBridgeContract.STATUS_OK ||
@@ -164,6 +167,7 @@ object RemoteImeRouter {
     }
 
     private fun routeDispatchKey(logicalKey: Int, modifiers: Int, seq: Long) {
+        if (lastPrivacyBlocked) return
         if (CovalGboardBridgeService.isBridgeReady()) {
             val status = CovalGboardBridgeService.dispatchKey(logicalKey, modifiers, seq)
             if (status == CovalGboardBridgeContract.STATUS_OK ||
@@ -172,7 +176,7 @@ object RemoteImeRouter {
                 return
             }
         }
-        if (BridgeInputMethodService.dispatchLogicalKey(logicalKey)) return
+        if (BridgeInputMethodService.dispatchLogicalKey(logicalKey, modifiers)) return
         if (logicalKey == CovalGboardBridgeContract.KEY_PASTE) {
             CovalAccessibilityService.performPasteFallback()
         }

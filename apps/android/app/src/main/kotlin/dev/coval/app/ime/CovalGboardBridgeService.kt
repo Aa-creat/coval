@@ -85,7 +85,7 @@ class CovalGboardBridgeService : Service() {
                     @Suppress("DEPRECATION")
                     val pfd = data.readParcelable<ParcelFileDescriptor>(ParcelFileDescriptor::class.java.classLoader)
                     if (pfd != null) {
-                        ioExecutor.execute {
+                        imageIoExecutor.execute {
                             readAndDispatchLocalImage(pfd, mimeType, sizeBytes, ts)
                         }
                     }
@@ -175,6 +175,7 @@ class CovalGboardBridgeService : Service() {
 
     companion object {
         private val ioExecutor = Executors.newSingleThreadExecutor()
+        private val imageIoExecutor = Executors.newCachedThreadPool()
         private val frozenTracker = FrozenStateTracker(ioExecutor)
         private val callbackLock = Any()
         private val callbackRef = AtomicReference<IBinder?>(null)
@@ -193,9 +194,9 @@ class CovalGboardBridgeService : Service() {
         private fun attachCallback(cb: IBinder?) {
             synchronized(callbackLock) {
                 detachCallbackLocked()
-                if (cb == null) return
+                if (cb == null || !cb.isBinderAlive) return
                 val dr = IBinder.DeathRecipient { detachCallback() }
-                runCatching { cb.linkToDeath(dr, 0) }
+                if (runCatching { cb.linkToDeath(dr, 0) }.isFailure) return
                 deathRecipientRef.set(dr)
                 callbackRef.set(cb)
                 frozenTracker.attach(cb)
