@@ -15,8 +15,8 @@ export interface DOStateLike {
     setAlarm(scheduledTime: number): Promise<void>;
     deleteAlarm(): Promise<void>;
   };
-  acceptWebSocket?(ws: WebSocket): void;
-  getWebSockets?(): WebSocket[];
+  acceptWebSocket(ws: WebSocket): void;
+  getWebSockets(): WebSocket[];
 }
 
 export class SignalBoxDO {
@@ -30,12 +30,15 @@ export class SignalBoxDO {
 
   async fetch(request: Request): Promise<Response> {
     if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
-      if ((this.state.getWebSockets?.().length ?? 0) >= MAX_RELAY_SOCKETS) {
+      if (typeof this.state.acceptWebSocket !== "function" || typeof this.state.getWebSockets !== "function") {
+        return secureJson({ error: "websocket_unavailable" }, 500);
+      }
+      if (this.state.getWebSockets().length >= MAX_RELAY_SOCKETS) {
         return secureJson({ error: "room_full" }, 429);
       }
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
-      this.state.acceptWebSocket?.(server);
+      this.state.acceptWebSocket(server);
       return new Response(null, { status: 101, webSocket: client });
     }
 
@@ -102,12 +105,12 @@ export class SignalBoxDO {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    const size = typeof message === "string" ? message.length : message.byteLength;
+    const size = typeof message === "string" ? new TextEncoder().encode(message).byteLength : message.byteLength;
     if (size > MAX_RELAY_MSG_BYTES) {
       try { ws.close(1009, "message_too_big"); } catch { }
       return;
     }
-    const peers = this.state.getWebSockets?.() ?? [];
+    const peers = this.state.getWebSockets();
     for (const peer of peers) {
       if (peer !== ws) {
         try {

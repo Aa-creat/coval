@@ -98,9 +98,9 @@ mTLS 握手建立后，拨号方（Initiator）与监听方（Responder）首帧
 ### 3.4 同端口 `"CVMD"` 纯二进制实时媒体子协议
 LAN/USB 投屏、系统伴音与虚拟摄像头复用 `47820` mTLS 端口，通过首 4 字节魔数 `"CVMD"`（`0x43564D44`）与控制流/CVDT 数据流区分：
 - **握手（4 字节）**：发送端在 mTLS 握手后首帧发送 ASCII `"CVMD"`；服务端校验对端 `TrustStore` 与吊销状态后进入媒体帧循环。
-- **帧格式（22 字节固定大端头 + 原始媒体载荷，`payloadLen <= 4 MiB`）**：
-  `[Flags(1B)][Width(2B BE)][Height(2B BE)][PtsUs(8B BE)][PayloadLen(4B BE)][Reserved(5B)] + Payload`
-- **标志位掩码（`Flags`）**：`0x01 = KEYFRAME`、`0x02 = CODEC_CONFIG`、`0x04 = CODEC_HEVC`、`0x20 = CODEC_AV1`、`0x40 = VIRTUAL_CAM_NV12`、`0x80 = AUDIO_PCM16`（48 kHz 立体声 PCM16 系统伴音，视频解码器自动跳过）。
+- **帧格式（17 字节固定大端头 + 原始媒体载荷，`payloadLen <= 4 MiB`）**：
+  `[PayloadLen(4B BE)][Flags(1B)][Width(2B BE)][Height(2B BE)][CaptureMonoUs(8B BE)] + Payload`
+- **标志位掩码（`Flags`）**：`0x01 = KEYFRAME_IDR`、`0x02 = CODEC_CSD`、`0x04 = VIRTUAL_MIC_PCM`、编码掩码 `0x30`（`0x00 = H.264`、`0x10 = HEVC`、`0x20 = AV1`）、`0x40 = VIRTUAL_CAM_NV12`、`0x80 = AUDIO_PCM16`（48 kHz 立体声 PCM16 系统伴音，视频解码器自动跳过）。
 
 ---
 
