@@ -41,7 +41,15 @@ class CovalWakeDoorbellReceiver : BroadcastReceiver() {
     }
 
     override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action != ACTION_REMOTE_DOORBELL_WAKE) return
+        when (intent?.action) {
+            LinkForegroundService.ACTION_ALARM_RECONNECT,
+            LinkForegroundService.ACTION_START_LINK -> {
+                LinkForegroundService.startSafely(context)
+                return
+            }
+            ACTION_REMOTE_DOORBELL_WAKE -> Unit
+            else -> return
+        }
         val peerId = intent.getStringExtra(EXTRA_PEER_DEVICE_ID)?.trim().orEmpty()
         val payloadB64 = intent.getStringExtra(EXTRA_E2EE_DOORBELL_B64)?.trim().orEmpty()
         if (peerId.isEmpty() || payloadB64.isEmpty()) return

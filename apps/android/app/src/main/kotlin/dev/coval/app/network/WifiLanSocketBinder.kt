@@ -3,12 +3,16 @@ package dev.coval.app.network
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Build
 import dev.coval.core.transport.LanTlsClient
+import jdk.net.ExtendedSocketOptions
 import java.net.Socket
+import java.net.StandardSocketOptions
 
 /**
  * Binds private LAN sockets directly to the physical Wi-Fi Network (excluding TRANSPORT_VPN)
- * so toggling VPN on/off on Android never drops or reroutes LAN/CVDT/CVMD sessions.
+ * and injects Android SDK kernel TCP KeepAlive (TCP_KEEPIDLE / TCP_KEEPINTERVAL / TCP_KEEPCOUNT)
+ * via public Socket.setOption on Android 13+ without reflection or fd ownership transfer.
  */
 object WifiLanSocketBinder {
     @Volatile
@@ -23,6 +27,20 @@ object WifiLanSocketBinder {
                 bindToPhysicalWifi(appCtx, socket)
             }
         }
+        LanTlsClient.kernelKeepAliveConfigurator = { socket, idleSec, intervalSec, count ->
+            configureKernelTcpKeepAlive(socket, idleSec, intervalSec, count)
+        }
+    }
+
+    private fun configureKernelTcpKeepAlive(socket: Socket, idleSec: Int, intervalSec: Int, count: Int): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+        return runCatching {
+            socket.setOption(StandardSocketOptions.SO_KEEPALIVE, true)
+            socket.setOption(ExtendedSocketOptions.TCP_KEEPIDLE, idleSec)
+            socket.setOption(ExtendedSocketOptions.TCP_KEEPINTERVAL, intervalSec)
+            socket.setOption(ExtendedSocketOptions.TCP_KEEPCOUNT, count)
+            true
+        }.getOrDefault(false)
     }
 
     private fun bindToPhysicalWifi(context: Context, socket: Socket) {

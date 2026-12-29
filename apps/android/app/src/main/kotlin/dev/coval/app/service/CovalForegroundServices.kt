@@ -165,6 +165,7 @@ class LinkForegroundService : Service() {
         activeInstance = this
         dev.coval.app.security.AndroidDeviceInfo.init(applicationContext)
         dev.coval.app.security.AndroidTrustStore.init(applicationContext)
+        dev.coval.app.network.WifiLanSocketBinder.install(applicationContext)
         AndroidSynergyHub.init(applicationContext)
         blackBox = BlackBoxLogger(File(filesDir, "blackbox"))
         lanBeaconScanner = LanBeaconScanner(blackBox)
@@ -265,13 +266,8 @@ class LinkForegroundService : Service() {
         super.onTaskRemoved(rootIntent)
         if (AndroidTrustStore.loadAll(this).isNotEmpty()) {
             val now = SystemClock.elapsedRealtime()
-            val restartIntent = Intent(this, LinkForegroundService::class.java).apply { action = ACTION_START_LINK }
-            val pi = PendingIntent.getForegroundService(
-                this,
-                ALARM_RESTART_REQ_CODE,
-                restartIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
+            val restartIntent = Intent(this, dev.coval.app.network.CovalWakeDoorbellReceiver::class.java).apply { action = ACTION_START_LINK }
+            val pi = PendingIntent.getBroadcast(this, ALARM_RESTART_REQ_CODE, restartIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             runCatching {
                 alarmManager?.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, now + 1_500L, pi)
             }
@@ -280,6 +276,7 @@ class LinkForegroundService : Service() {
 
     override fun onDestroy() {
         cancelReconnectAlarm()
+        dev.coval.app.network.WanAutoDialCoordinator.stopPassiveOfferPolling()
         dev.coval.app.network.WanAutoDialCoordinator.closeAllRelays()
         UsbHandshakeRunner.clearServiceHooks()
         bleDoorbell?.stop()
@@ -415,13 +412,8 @@ class LinkForegroundService : Service() {
     private fun cancelReconnectAlarm() { runCatching { alarmManager?.cancel(reconnectAlarmPendingIntent()) } }
 
     private fun reconnectAlarmPendingIntent(): PendingIntent {
-        val intent = Intent(this, LinkForegroundService::class.java).apply { action = ACTION_ALARM_RECONNECT }
-        return PendingIntent.getForegroundService(
-            this,
-            ALARM_RECONNECT_REQ_CODE,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val intent = Intent(this, dev.coval.app.network.CovalWakeDoorbellReceiver::class.java).apply { action = ACTION_ALARM_RECONNECT }
+        return PendingIntent.getBroadcast(this, ALARM_RECONNECT_REQ_CODE, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
     private fun updateNotificationForConnectionState() {

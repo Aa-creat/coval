@@ -81,12 +81,18 @@ object WanAutoDialCoordinator {
     private fun clientPfx(context: Context): File? =
         EdgeDoorbellClient.resolveClientCertFile(context.filesDir)
 
+    fun stopPassiveOfferPolling() {
+        if (passiveStarted.compareAndSet(true, false)) {
+            notifyStateChanged()
+        }
+    }
+
     fun startPassiveOfferPolling(context: Context) {
         if (!passiveStarted.compareAndSet(false, true)) return
         val appCtx = context.applicationContext
         Thread({
             var retryTicks = 0
-            while (true) {
+            while (passiveStarted.get()) {
                 val versionBeforeEval = synchronized(guardLock) { stateVersion }
                 var waitMs = PowerAdaptivePolicy.WAN_PARK_INDEFINITELY_MS
                 runCatching {

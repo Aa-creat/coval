@@ -34,6 +34,7 @@ public sealed class RtcPeerSession : IDisposable
     private volatile bool _ctrlOpen;
     private volatile bool _videoOpen;
     private volatile bool _audioOpen;
+    private int _ctrlOpenNotified;
     private int _disposed;
 
     public static bool IsNativeLibraryAvailable => NativeAvailable.Value;
@@ -62,9 +63,15 @@ public sealed class RtcPeerSession : IDisposable
         var videoInit = RtcNative.CreateVideoChannelInit();
         var audioInit = RtcNative.CreateAudioChannelInit();
 
-        _ctrlDcId = AttachDataChannel(RtcNative.RtcCreateDataChannelEx(_pcId, "media-ctrl", in ctrlInit));
-        _videoDcId = AttachDataChannel(RtcNative.RtcCreateDataChannelEx(_pcId, "video-main", in videoInit));
-        _audioDcId = AttachDataChannel(RtcNative.RtcCreateDataChannelEx(_pcId, "audio-main", in audioInit));
+        int ctrlDc = RtcNative.RtcCreateDataChannelEx(_pcId, "media-ctrl", in ctrlInit);
+        Volatile.Write(ref _ctrlDcId, ctrlDc);
+        AttachDataChannel(ctrlDc);
+        int videoDc = RtcNative.RtcCreateDataChannelEx(_pcId, "video-main", in videoInit);
+        Volatile.Write(ref _videoDcId, videoDc);
+        AttachDataChannel(videoDc);
+        int audioDc = RtcNative.RtcCreateDataChannelEx(_pcId, "audio-main", in audioInit);
+        Volatile.Write(ref _audioDcId, audioDc);
+        AttachDataChannel(audioDc);
         return RtcNative.RtcSetLocalDescription(_pcId, "offer") == RtcNative.ErrSuccess;
     }
 
@@ -222,7 +229,19 @@ public sealed class RtcPeerSession : IDisposable
         RtcNative.RtcSetOpenCallback(dc, (nint)openCb);
         RtcNative.RtcSetClosedCallback(dc, (nint)closeCb);
         RtcNative.RtcSetMessageCallback(dc, (nint)msgCb);
+        if (RtcNative.RtcIsOpen(dc)) HandleChannelOpen(dc);
         return dc;
+    }
+
+    private void HandleChannelOpen(int dc)
+    {
+        if (dc == Volatile.Read(ref _ctrlDcId))
+        {
+            _ctrlOpen = true;
+            if (Interlocked.Exchange(ref _ctrlOpenNotified, 1) == 0) ControlChannelOpen?.Invoke();
+        }
+        else if (dc == Volatile.Read(ref _videoDcId)) _videoOpen = true;
+        else if (dc == Volatile.Read(ref _audioDcId)) _audioOpen = true;
     }
 
     private static void CloseChannel(ref int dcField)
@@ -295,9 +314,7 @@ public sealed class RtcPeerSession : IDisposable
         try
         {
             if (!ChannelTable.TryGetValue(dc, out RtcPeerSession? sess)) return;
-            if (dc == Volatile.Read(ref sess._ctrlDcId)) { sess._ctrlOpen = true; sess.ControlChannelOpen?.Invoke(); }
-            else if (dc == Volatile.Read(ref sess._videoDcId)) sess._videoOpen = true;
-            else if (dc == Volatile.Read(ref sess._audioDcId)) sess._audioOpen = true;
+            sess.HandleChannelOpen(dc);
         }
         catch { }
     }
@@ -308,7 +325,7 @@ public sealed class RtcPeerSession : IDisposable
         try
         {
             if (!ChannelTable.TryGetValue(dc, out RtcPeerSession? sess)) return;
-            if (dc == Volatile.Read(ref sess._ctrlDcId)) { sess._ctrlOpen = false; sess.ControlChannelClosed?.Invoke(); }
+            if (dc == Volatile.Read(ref sess._ctrlDcId)) { sess._ctrlOpen = false; Volatile.Write(ref sess._ctrlOpenNotified, 0); sess.ControlChannelClosed?.Invoke(); }
             else if (dc == Volatile.Read(ref sess._videoDcId)) sess._videoOpen = false;
             else if (dc == Volatile.Read(ref sess._audioDcId)) sess._audioOpen = false;
         }
