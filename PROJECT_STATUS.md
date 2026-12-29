@@ -168,3 +168,9 @@
 - **Zero-Reflection EXIF Thumbnail Extractor**: Added [VfsEmbeddedThumbnailExtractor.cs](apps/windows/Coval.Core/Vfs/VfsEmbeddedThumbnailExtractor.cs) to parse JPEG APP1/EXIF IFD1 embedded thumbnails (`0x0201`/`0x0202`, little/big endian) directly from a `<= 64 KiB` light head read with TIFF lower-bound and trailing EOI (`0xFF 0xD9`) validation.
 - **Android SAF Fast-Path**: Updated [CovalSafThumbnailHelper.kt](apps/android/app/src/main/kotlin/dev/coval/app/vfs/CovalSafThumbnailHelper.kt) with 64-bit `Long` offset/length overflow guards, trailing EOI validation, and automatic full-image decode fallback when an embedded thumbnail is corrupted.
 - **Unit Tests**: Added [VfsThumbnailDirectReadTests.cs](apps/windows/Coval.Core.Tests/VfsThumbnailDirectReadTests.cs) and Kotlin tests verifying LE/BE EXIF extraction, overflow rejection, and truncated-thumbnail fallback.
+
+## VFS Batch Delete & Dual-Lane QoS Gate (PR 6 — `feat/vfs-batch-delete-and-qos`)
+
+- **Dual-Lane CVDT QoS Gate**: Added zero-reflection [VfsQosGate.cs](apps/windows/Coval.Core/Vfs/VfsQosGate.cs) reserving 2 of 6 CVDT slots for interactive traffic (`priority < 100`) while capping bulk prefetch/copy traffic (`priority >= 100`) to 4 slots; wired into [CvdtDataClientPool.cs](apps/windows/Coval.Capabilities/CvdtDataClientPool.cs).
+- **Android Batch Delete**: Added `batch_delete` op (rejecting requests > 256 paths, enforcing canonical root boundary and symlink-safe deletion, and reporting per-path failures) to [AndroidLocalVfsHandler.kt](apps/android/app/src/main/kotlin/dev/coval/app/service/AndroidLocalVfsHandler.kt).
+- **Unit Tests**: Added [VfsQosAndBatchTests.cs](apps/windows/Coval.Core.Tests/VfsQosAndBatchTests.cs) verifying bulk capping, interactive slot reservation, cancellation rollback, and concurrent disposal.
