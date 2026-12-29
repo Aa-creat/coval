@@ -199,7 +199,7 @@ public sealed class CvdtDataClientPool : IDisposable
                 if (ack.Ok) return CovalFsError.Ok;
                 lastErr = ack.Error;
                 if (!IsTransientError(lastErr)) return lastErr;
-                if (lastErr is CovalFsError.Estale or CovalFsError.Etimedout) EvictConn(peerId, conn);
+                if (lastErr is CovalFsError.Estale or CovalFsError.Etimedout) EvictConn(peerId, conn, forceClose: lastErr == CovalFsError.Estale);
             }
             else lastErr = CovalFsError.Estale;
             if (attempt < TransientRetryBackoffMs.Length && HasEndpoint(peerId))
@@ -308,7 +308,7 @@ public sealed class CvdtDataClientPool : IDisposable
                     if (res.Ok) return res;
                     lastErr = res.Error;
                     if (!IsTransientError(lastErr)) return res;
-                    if (lastErr is CovalFsError.Estale or CovalFsError.Etimedout) EvictConn(peerId, conn);
+                    if (lastErr is CovalFsError.Estale or CovalFsError.Etimedout) EvictConn(peerId, conn, forceClose: lastErr == CovalFsError.Estale);
                 }
                 finally { streamMap?.TryRemove(sid, out _); }
             }
@@ -322,14 +322,15 @@ public sealed class CvdtDataClientPool : IDisposable
     private bool HasEndpoint(string peerId) =>
         _registry.TryGet(peerId, out ActivePeerDataEndpoint? ep) && ep is not null && !string.IsNullOrWhiteSpace(ep.RemoteHost);
 
-    private void EvictConn(string peerId, CvdtPooledConn conn)
+    private void EvictConn(string peerId, CvdtPooledConn conn, bool forceClose)
     {
         if (_peerConns.TryGetValue(peerId, out var list))
         {
             object locker = _peerConnLocks.GetOrAdd(peerId, _ => new object());
             lock (locker) { list.Remove(conn); }
         }
-        conn.Dispose();
+        if (forceClose) conn.Dispose();
+        else conn.Retire();
     }
 
     private async Task<CvdtPooledConn?> AcquireConnAsync(string peerId, CancellationToken ct)

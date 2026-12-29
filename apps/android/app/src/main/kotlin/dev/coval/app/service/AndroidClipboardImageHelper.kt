@@ -2,10 +2,18 @@ package dev.coval.app.service
 
 import android.content.ClipData
 import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.PersistableBundle
 import android.util.Base64
+import android.util.Log
+import androidx.core.content.FileProvider
+import dev.coval.app.ime.CovalGboardBridgeContract
+import dev.coval.app.ime.CovalGboardBridgeService
+import dev.coval.app.vfs.CvdtDataClientPool
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -25,8 +33,10 @@ internal object AndroidClipboardImageHelper {
 
     fun findImageClipUri(context: Context, clip: ClipData?): Pair<Uri, String>? {
         if (clip == null || clip.itemCount == 0) return null
+        val extras = clip.description?.extras
+        if (extras?.containsKey(CovalGboardBridgeContract.EXTRA_COVAL_ORIGIN_SEQ) == true) return null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            clip.description?.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
+            extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
         ) return null
         val descHasImage = clip.description?.hasMimeType("image/*") == true
         for (i in 0 until clip.itemCount) {
@@ -132,6 +142,67 @@ internal object AndroidClipboardImageHelper {
         val imgRef = findImageClipUri(context, clip) ?: return false
         pushImageUriAsync(context, imgRef.first, imgRef.second, executor)
         return true
+    }
+
+    fun readRemoteBlobBlocking(peerId: String, blobPath: String, blobSize: Long): ByteArray? {
+        val limit = blobSize.coerceIn(1L, MAX_CLIPBOARD_IMAGE_BYTES)
+        val out = ByteArrayOutputStream()
+        var off = 0L
+        var useVfsFallback = !CvdtDataClientPool.hasEndpoint(peerId)
+        while (off < limit) {
+            val want = minOf(512 * 1024, (limit - off).toInt())
+            if (!useVfsFallback) {
+                val res = CvdtDataClientPool.readBlocking(peerId, blobPath, off, want, limit, 0L, priority = 20)
+                if (res.ok && res.data.isNotEmpty()) {
+                    out.write(res.data)
+                    off += res.data.size
+                    if (res.eof) break
+                    continue
+                }
+                useVfsFallback = true
+            }
+            val vfs = AndroidSynergyHub.requestRemoteVfsReadBlocking(peerId, blobPath, off, want)
+            if (vfs == null || !vfs.ok || vfs.data.isEmpty()) break
+            out.write(vfs.data)
+            off += vfs.data.size
+            if (vfs.eof) break
+        }
+        return out.toByteArray().takeIf { it.isNotEmpty() }
+    }
+
+    fun writeRemoteImageToSystemClipboard(
+        context: Context,
+        bytes: ByteArray,
+        mimeType: String,
+        hash: String,
+        clipSeq: Long
+    ): Boolean = runCatching {
+        val ext = extensionForMime(mimeType)
+        val file = writeCachedBlob(context, "${hash.take(16)}.$ext", bytes) ?: return@runCatching false
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.clipfileprovider", file)
+        val clientPkg = CovalGboardBridgeService.connectedClientPkg
+        if (clientPkg.isNotBlank()) {
+            runCatching { context.grantUriPermission(clientPkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        }
+        val safeMime = if (mimeType.startsWith("image/", ignoreCase = true)) mimeType else "image/png"
+        val desc = ClipDescription("Coval", arrayOf(safeMime)).apply {
+            extras = PersistableBundle().apply {
+                putLong(CovalGboardBridgeContract.EXTRA_COVAL_ORIGIN_SEQ, clipSeq)
+            }
+        }
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@runCatching false
+        cm.setPrimaryClip(ClipData(desc, ClipData.Item(uri)))
+        Log.i("CovalClip", "writeRemoteImageToSystemClipboard ok bytes=${bytes.size} uri=$uri granted=$clientPkg")
+        true
+    }.onFailure {
+        Log.w("CovalClip", "writeRemoteImageToSystemClipboard failed: ${it.message}")
+    }.getOrDefault(false)
+
+    private fun extensionForMime(mimeType: String): String = when {
+        mimeType.contains("jpeg", true) || mimeType.contains("jpg", true) -> "jpg"
+        mimeType.contains("webp", true) -> "webp"
+        mimeType.contains("gif", true) -> "gif"
+        else -> "png"
     }
 
     private fun writeCachedBlob(context: Context, fileName: String, bytes: ByteArray): File? = runCatching {

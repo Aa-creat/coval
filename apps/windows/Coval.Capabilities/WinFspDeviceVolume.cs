@@ -239,7 +239,7 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
         {
             *bytesTransferred = 0;
             if (!_handles.TryGetSnapshot(fileContext, out WinFspPathSnapshot snap) || snap.IsDirectory) return WinFspNative.STATUS_INVALID_PARAMETER;
-            _ = _writeBuf.FlushBlocking(_peerId, snap.PosixPath); if ((long)offset >= snap.SizeBytes) return WinFspNative.STATUS_END_OF_FILE;
+            CovalFsError wErr = _writeBuf.FlushBlocking(_peerId, snap.PosixPath); if (wErr != CovalFsError.Ok) return WinFspNative.MapFsErrorToNtStatus(wErr); if ((long)offset >= snap.SizeBytes) return WinFspNative.STATUS_END_OF_FILE;
             int target = (int)Math.Min(length, (ulong)Math.Max(0, snap.SizeBytes - (long)offset));
             int copied = 0;
             while (copied < target)
@@ -305,7 +305,7 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
             if (!_handles.TryGetSnapshot(fileContext, out WinFspPathSnapshot snap) || snap.IsDirectory) return WinFspNative.STATUS_INVALID_PARAMETER;
             if (setAllocSize == 0)
             {
-                _ = _writeBuf.FlushBlocking(_peerId, snap.PosixPath); CovalFsError err = _fs.TruncateAsync(_peerId, snap.PosixPath, (long)newSize).GetAwaiter().GetResult();
+                CovalFsError wErr = _writeBuf.FlushBlocking(_peerId, snap.PosixPath); if (wErr != CovalFsError.Ok) return WinFspNative.MapFsErrorToNtStatus(wErr); CovalFsError err = _fs.TruncateAsync(_peerId, snap.PosixPath, (long)newSize).GetAwaiter().GetResult();
                 if (err != CovalFsError.Ok) return WinFspNative.MapFsErrorToNtStatus(err);
                 _handles.TryRecordTruncate(fileContext, (long)newSize, snap.ModifiedMs, out snap);
             }
@@ -334,7 +334,7 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
             if (!_handles.TryGetSnapshot(fileContext, out WinFspPathSnapshot snap)) return WinFspNative.STATUS_INVALID_PARAMETER;
             string newWin = WinFspPathMapper.NormalizeWinPath(new(newNamePtr));
             string newPosix = _mapper.ResolveWinToPosix(newWin);
-            _ = _writeBuf.FlushBlocking(_peerId, snap.PosixPath); bool ok = _fs.MutateAsync(_peerId, new VfsMutateRequestPayload("rename", snap.PosixPath, newPosix)).GetAwaiter().GetResult();
+            CovalFsError wErr = _writeBuf.FlushBlocking(_peerId, snap.PosixPath); if (wErr != CovalFsError.Ok) return WinFspNative.MapFsErrorToNtStatus(wErr); bool ok = _fs.MutateAsync(_peerId, new VfsMutateRequestPayload("rename", snap.PosixPath, newPosix)).GetAwaiter().GetResult();
             if (!ok) return WinFspNative.STATUS_IO_DEVICE_ERROR;
             _mapper.OnRename(snap.WinPath, newWin, newPosix);
             _fs.InvalidatePathCache(_peerId, snap.PosixPath);

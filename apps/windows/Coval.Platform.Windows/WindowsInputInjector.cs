@@ -23,6 +23,66 @@ public static partial class WindowsInputInjector
     private const uint MouseEventfAbsolute = 0x8000;
 
     private const uint KeyEventfKeyUp = 0x0002;
+    private const uint KeyEventfUnicode = 0x0004;
+
+    private const int MaxUnicodeTextLength = 4096;
+    private const int UnicodeBatchChars = 256;
+
+    public static uint SendUnicodeText(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return 0;
+        int limit = Math.Min(text.Length, MaxUnicodeTextLength);
+        var batch = new List<Input>(UnicodeBatchChars * 2);
+        uint totalSent = 0;
+        int inputSize = Marshal.SizeOf<Input>();
+        for (int i = 0; i < limit; i++)
+        {
+            char ch = text[i];
+            if (char.IsHighSurrogate(ch))
+            {
+                if (i + 1 >= limit || !char.IsLowSurrogate(text[i + 1])) continue;
+                if (batch.Count + 4 > UnicodeBatchChars * 2)
+                {
+                    totalSent += SendInput((uint)batch.Count, CollectionsMarshal.AsSpan(batch), inputSize);
+                    batch.Clear();
+                }
+                batch.Add(BuildUnicodeInput(ch, down: true));
+                batch.Add(BuildUnicodeInput(ch, down: false));
+                char low = text[++i];
+                batch.Add(BuildUnicodeInput(low, down: true));
+                batch.Add(BuildUnicodeInput(low, down: false));
+            }
+            else if (char.IsLowSurrogate(ch)) continue;
+            else
+            {
+                if (batch.Count + 2 > UnicodeBatchChars * 2)
+                {
+                    totalSent += SendInput((uint)batch.Count, CollectionsMarshal.AsSpan(batch), inputSize);
+                    batch.Clear();
+                }
+                batch.Add(BuildUnicodeInput(ch, down: true));
+                batch.Add(BuildUnicodeInput(ch, down: false));
+            }
+        }
+        if (batch.Count > 0)
+            totalSent += SendInput((uint)batch.Count, CollectionsMarshal.AsSpan(batch), inputSize);
+        return totalSent;
+    }
+
+    public static uint SendKeyCombo(int virtualKey, bool ctrl = false, bool shift = false, bool alt = false)
+    {
+        if (virtualKey == 0) return 0;
+        var list = new List<Input>(8);
+        if (ctrl) list.Add(BuildKeyInput(ImeKeyMap.VkControl, true));
+        if (shift) list.Add(BuildKeyInput(ImeKeyMap.VkShift, true));
+        if (alt) list.Add(BuildKeyInput(ImeKeyMap.VkMenu, true));
+        list.Add(BuildKeyInput(virtualKey, true));
+        list.Add(BuildKeyInput(virtualKey, false));
+        if (alt) list.Add(BuildKeyInput(ImeKeyMap.VkMenu, false));
+        if (shift) list.Add(BuildKeyInput(ImeKeyMap.VkShift, false));
+        if (ctrl) list.Add(BuildKeyInput(ImeKeyMap.VkControl, false));
+        return SendInput((uint)list.Count, CollectionsMarshal.AsSpan(list), Marshal.SizeOf<Input>());
+    }
 
     public static uint ApplyEvent(InputEventPayload evt)
     {
@@ -96,6 +156,20 @@ public static partial class WindowsInputInjector
 
     public static uint SendKey(int virtualKey, bool down) =>
         SendSingle(BuildKeyInput(virtualKey, down));
+
+    private static Input BuildUnicodeInput(char ch, bool down) => new()
+    {
+        Type = InputKeyboard,
+        Union = new InputUnion
+        {
+            Keyboard = new KeyboardInput
+            {
+                Vk = 0,
+                Scan = ch,
+                Flags = down ? KeyEventfUnicode : (KeyEventfUnicode | KeyEventfKeyUp)
+            }
+        }
+    };
 
     private static Input BuildKeyInput(int virtualKey, bool down) => new()
     {

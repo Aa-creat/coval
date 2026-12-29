@@ -339,20 +339,12 @@ object AndroidSynergyHub {
         if (blobPath.isNotEmpty()) {
             val blobSize = payload.optLong("blobSize", 0L).coerceIn(1L, 20L * 1024L * 1024L)
             ioExecutor.execute {
-                val out = java.io.ByteArrayOutputStream()
-                var off = 0L
-                while (off < blobSize) {
-                    val want = minOf(512 * 1024, (blobSize - off).toInt())
-                    val res = dev.coval.app.vfs.CvdtDataClientPool.readBlocking(peerId, blobPath, off, want, blobSize, 0L, priority = 20)
-                    if (!res.ok || res.data.isEmpty()) break
-                    out.write(res.data); off += res.data.size; if (res.eof) break
-                }
-                val bytes = out.toByteArray()
-                if (bytes.isNotEmpty()) {
-                    val hash = sha256BytesHex(bytes)
-                    recordDedupClipboard(hash, source, "[图片]", bytes)
-                    appContext?.let { markClipHashSynced(it, hash, persist = false) }; if (!historySync) dev.coval.app.ime.RemoteImeRouter.onRemoteClipboardImageReceived(peerId, bytes, imgMime, clipSeq)
-                }
+                val bytes = AndroidClipboardImageHelper.readRemoteBlobBlocking(peerId, blobPath, blobSize) ?: return@execute
+                val hash = sha256BytesHex(bytes)
+                recordDedupClipboard(hash, source, "[图片]", bytes)
+                val ctx = appContext
+                ctx?.let { markClipHashSynced(it, hash, persist = false) }
+                if (!historySync) applyIncomingImage(peerId, ctx, bytes, imgMime, hash, clipSeq)
             }
             return
         }
@@ -362,7 +354,9 @@ object AndroidSynergyHub {
             if (bytes.isEmpty() || bytes.size > 2 * 1024 * 1024) return
             val hash = sha256BytesHex(bytes)
             recordDedupClipboard(hash, source, "[图片]", bytes)
-            appContext?.let { markClipHashSynced(it, hash, persist = false) }; if (!historySync) dev.coval.app.ime.RemoteImeRouter.onRemoteClipboardImageReceived(peerId, bytes, imgMime, clipSeq)
+            val ctx = appContext
+            ctx?.let { markClipHashSynced(it, hash, persist = false) }
+            if (!historySync) applyIncomingImage(peerId, ctx, bytes, imgMime, hash, clipSeq)
             return
         }
         val text = payload.optString("text", "")
@@ -375,6 +369,16 @@ object AndroidSynergyHub {
         if (alreadySynced || historySync) return
         if (dev.coval.app.ime.RemoteImeRouter.onRemoteClipboardTextReceived(peerId, text, clipSeq)) return
         mainHandler.post { runCatching { (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)?.setPrimaryClip(ClipData.newPlainText("Coval", text)) } }
+    }
+
+    private fun applyIncomingImage(peerId: String, ctx: Context?, bytes: ByteArray, imgMime: String, hash: String, clipSeq: Long) {
+        if (ctx != null) {
+            mainHandler.post {
+                val ok = AndroidClipboardImageHelper.writeRemoteImageToSystemClipboard(ctx, bytes, imgMime, hash, clipSeq)
+                if (ok && clipSeq > 0L) sendControlToPeer(peerId, "clipboard_ack", JSONObject().apply { put("clipSeq", clipSeq); put("applied", true) })
+                else if (!ok) dev.coval.app.ime.RemoteImeRouter.onRemoteClipboardImageReceived(peerId, bytes, imgMime, clipSeq)
+            }
+        } else dev.coval.app.ime.RemoteImeRouter.onRemoteClipboardImageReceived(peerId, bytes, imgMime, clipSeq)
     }
 
     private fun isClipHashAlreadySynced(hash: String): Boolean = synchronized(syncedClipHashes) {

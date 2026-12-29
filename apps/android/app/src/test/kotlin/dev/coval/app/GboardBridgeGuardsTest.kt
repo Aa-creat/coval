@@ -4,6 +4,7 @@ import dev.coval.app.ime.CovalGboardBridgeContract
 import dev.coval.app.ime.FrozenStateTracker
 import dev.coval.app.ime.ImagePerceptualDedup
 import dev.coval.app.ime.ImeHideLeaseManager
+import dev.coval.app.ui.RemoteImeInputBridge
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -87,5 +88,30 @@ class GboardBridgeGuardsTest {
         )
         assertEquals(4, CovalGboardBridgeContract.parseEditorAction("send"))
         assertNotNull(CovalGboardBridgeContract.COVAL_BIND_ACTION)
+    }
+
+    @Test
+    fun remoteImeInputBridgeHandlesCompositionBackspaceAndUtf8Commit() {
+        val s = RemoteImeInputBridge.SENTINEL
+        // While Pinyin is composing, hold buffer without emitting ime_commit
+        assertEquals(
+            RemoteImeInputBridge.Action.HoldComposing,
+            RemoteImeInputBridge.evaluateChange("${s}nihao", isComposing = true)
+        )
+        // Deleting sentinel triggers backspace
+        assertEquals(
+            RemoteImeInputBridge.Action.Backspace,
+            RemoteImeInputBridge.evaluateChange("", isComposing = false)
+        )
+        // Committed Chinese/UTF-8 text strips sentinel and emits commit
+        assertEquals(
+            RemoteImeInputBridge.Action.Commit("你好世界"),
+            RemoteImeInputBridge.evaluateChange("${s}你好世界", isComposing = false)
+        )
+        // Unchanged sentinel is a no-op
+        assertEquals(
+            RemoteImeInputBridge.Action.NoOp,
+            RemoteImeInputBridge.evaluateChange(s, isComposing = false)
+        )
     }
 }

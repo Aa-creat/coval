@@ -29,7 +29,7 @@ internal static class SynergyHubViewBuilder
     {
         string peers = string.Join(",", trustedPeers.Where(p => isOnline(p.DeviceId)).Select(p => $"{p.DeviceId}:{hub.GetMountPoint(p.DeviceId)}:{Phase3MediaUiHelper.HasActiveViewer(p.DeviceId)}"));
         string senderId = Phase3MediaUiHelper.GetActiveSenderTarget(hub)?.PeerId ?? "";
-        return $"{_activePage}|{_selectedPeerId}|{_allPhotosLimit}|{senderId}|{VirtualCamSessionController.IsActive}|{VirtualCamSessionController.ActivePeerId}|{Phase3MediaUiHelper.IsIncomingAudioMuted}|{peers}";
+        return $"{_activePage}|{_selectedPeerId}|{_allPhotosLimit}|{senderId}|{VirtualCamSessionController.IsActive}|{VirtualCamSessionController.ActivePeerId}|{VirtualCamSessionController.UseFront}|{Phase3MediaUiHelper.IsIncomingAudioMuted}|{peers}";
     }
 
     public static ScrollViewer Build(
@@ -59,6 +59,7 @@ internal static class SynergyHubViewBuilder
         // 1. 公共功能（所有设备）：剪贴板 + 屏幕共享（列出全部在线设备）+ 通知（全部设备）
         root.Children.Add(BuildClipboardStrip(clipItems));
         root.Children.Add(BuildGlobalCastAndNotifRow(hub, onlinePeers, notifications));
+        root.Children.Add(VirtualCamUiHelper.BuildGlobalVirtualCamCard(hub, onlinePeers));
 
         // 2. 单设备功能（相册 / 文件 / 最近）
         if (onlinePeers.Count > 1)

@@ -1,10 +1,13 @@
+using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
+using System.Security.Cryptography;
 using Coval.Core.Protocol;
 using Coval.Core.Transport;
 using Coval.Core.Vfs;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
 
 namespace Coval.App;
@@ -48,14 +51,29 @@ internal static class ClipboardBlobHelper
         int limit = (int)Math.Clamp(expectedSize > 0 ? expectedSize : MaxOffloadImageBytes, 1, MaxOffloadImageBytes);
         using var ms = new MemoryStream(Math.Min(limit, 512 * 1024));
         long offset = 0;
+        bool useVfsFallback = false;
         while (offset < limit)
         {
             int want = (int)Math.Min(512 * 1024, limit - offset);
-            CvdtReadResult res = await hub.ReadAsync(peerId, posixPath, offset, want, expectedSize, 0, priority: 20).ConfigureAwait(false);
-            if (!res.Ok || res.Data.Length == 0) break;
-            ms.Write(res.Data, 0, res.Data.Length);
-            offset += res.Data.Length;
-            if (res.Eof) break;
+            if (!useVfsFallback)
+            {
+                CvdtReadResult res = await hub.ReadAsync(peerId, posixPath, offset, want, expectedSize, 0, priority: 20).ConfigureAwait(false);
+                if (res.Ok && res.Data.Length > 0)
+                {
+                    ms.Write(res.Data, 0, res.Data.Length);
+                    offset += res.Data.Length;
+                    if (res.Eof) break;
+                    continue;
+                }
+                useVfsFallback = true;
+            }
+            VfsReadResultPayload? vfs = await hub.RequestRemoteVfsReadAsync(peerId, posixPath, offset, want, skipCvdt: true).ConfigureAwait(false);
+            if (vfs is null || !vfs.Ok || string.IsNullOrEmpty(vfs.DataB64)) break;
+            byte[] chunk = Convert.FromBase64String(vfs.DataB64);
+            if (chunk.Length == 0) break;
+            ms.Write(chunk, 0, chunk.Length);
+            offset += chunk.Length;
+            if (vfs.Eof) break;
         }
         return ms.Length > 0 ? ms.ToArray() : null;
     }
@@ -189,22 +207,151 @@ internal static class ClipboardBlobHelper
         try
         {
             using IRandomAccessStreamWithContentType stream = await (await view.GetBitmapAsync()).OpenReadAsync();
-            if (stream.Size == 0 || stream.Size > MaxOffloadImageBytes) return (null, "");
-            byte[] bytes = new byte[stream.Size];
-            await stream.ReadAsync(bytes.AsBuffer(), (uint)bytes.Length, InputStreamOptions.None);
-            return (bytes, stream.ContentType);
+            if (stream.Size == 0 || stream.Size > 64UL * 1024 * 1024) return (null, "");
+            string mime = string.IsNullOrWhiteSpace(stream.ContentType) ? "image/png" : stream.ContentType;
+            stream.Seek(0);
+            using var rawMs = new MemoryStream((int)Math.Min(stream.Size, MaxOffloadImageBytes));
+            using (Stream netStream = stream.AsStreamForRead())
+            {
+                await netStream.CopyToAsync(rawMs).ConfigureAwait(false);
+            }
+            byte[] raw = rawMs.ToArray();
+            if (raw.Length == 0) return (null, "");
+            bool isBmp = mime.Contains("bmp", StringComparison.OrdinalIgnoreCase)
+                || (raw.Length >= 2 && raw[0] == 0x42 && raw[1] == 0x4D);
+            if (isBmp)
+            {
+                using var bmpRas = new InMemoryRandomAccessStream();
+                await bmpRas.WriteAsync(raw.AsBuffer());
+                bmpRas.Seek(0);
+                BitmapDecoder decoder = await BitmapDecoder.CreateAsync(bmpRas);
+                using SoftwareBitmap softBmp = await decoder.GetSoftwareBitmapAsync();
+                using var pngStream = new InMemoryRandomAccessStream();
+                BitmapEncoder encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, pngStream);
+                encoder.SetSoftwareBitmap(softBmp);
+                await encoder.FlushAsync();
+                if (pngStream.Size == 0 || pngStream.Size > MaxOffloadImageBytes) return (null, "");
+                pngStream.Seek(0);
+                using var pngMs = new MemoryStream((int)pngStream.Size);
+                using (Stream pngNet = pngStream.AsStreamForRead())
+                {
+                    await pngNet.CopyToAsync(pngMs).ConfigureAwait(false);
+                }
+                return (pngMs.ToArray(), "image/png");
+            }
+            if (raw.Length > MaxOffloadImageBytes) return (null, "");
+            return (raw, mime);
         }
         catch { return (null, ""); }
+    }
+
+    internal static string ComputeImageContentHash(byte[] bytes)
+    {
+        if (bytes.Length >= 8 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47
+            && bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A)
+        {
+            using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            int pos = 8;
+            bool hashedChunk = false;
+            while (pos + 12 <= bytes.Length)
+            {
+                int len = (bytes[pos] << 24) | (bytes[pos + 1] << 16) | (bytes[pos + 2] << 8) | bytes[pos + 3];
+                if (len < 0 || pos + 12L + len > bytes.Length) { hashedChunk = false; break; }
+                if ((bytes[pos + 4] & 0x20) == 0) { hasher.AppendData(bytes, pos + 4, 4 + len); hashedChunk = true; }
+                pos += 12 + len;
+            }
+            if (hashedChunk) return Convert.ToHexStringLower(hasher.GetHashAndReset());
+        }
+        return Convert.ToHexStringLower(SHA256.HashData(bytes));
+    }
+
+    private const uint CfDib = 8;
+    private const uint GmemMoveable = 0x0002;
+    private static readonly uint CfPng = RegisterClipboardFormat("PNG");
+    private static nint _clipOwnerHwnd;
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern nint CreateWindowExW(uint exStyle, string className, string windowName, uint style, int x, int y, int w, int h, nint parent, nint menu, nint instance, nint param);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool OpenClipboard(nint hWndNewOwner);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool CloseClipboard();
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool EmptyClipboard();
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern nint SetClipboardData(uint uFormat, nint hMem);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint RegisterClipboardFormat(string lpszFormat);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern nint GlobalAlloc(uint uFlags, nuint dwBytes);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern nint GlobalLock(nint hMem);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GlobalUnlock(nint hMem);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern nint GlobalFree(nint hMem);
+
+    private static bool TrySetClipboardBytes(uint format, byte[] data)
+    {
+        if (format == 0 || data.Length == 0) return false;
+        nint hMem = GlobalAlloc(GmemMoveable, (nuint)data.Length);
+        if (hMem == 0) return false;
+        nint ptr = GlobalLock(hMem);
+        if (ptr == 0) { GlobalFree(hMem); return false; }
+        Marshal.Copy(data, 0, ptr, data.Length);
+        GlobalUnlock(hMem);
+        if (SetClipboardData(format, hMem) == 0) { GlobalFree(hMem); return false; }
+        return true;
     }
 
     internal static async Task SetWindowsClipboardImageAsync(byte[] imgBytes)
     {
         try
         {
-            var ras = new InMemoryRandomAccessStream(); await ras.WriteAsync(imgBytes.AsBuffer()); ras.Seek(0);
-            var pkg = new DataPackage(); pkg.SetBitmap(RandomAccessStreamReference.CreateFromStream(ras)); Clipboard.SetContent(pkg);
+            using var srcRas = new InMemoryRandomAccessStream();
+            await srcRas.WriteAsync(imgBytes.AsBuffer());
+            srcRas.Seek(0);
+            BitmapDecoder decoder = await BitmapDecoder.CreateAsync(srcRas);
+            using SoftwareBitmap softBmp = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied);
+            int w = softBmp.PixelWidth, h = softBmp.PixelHeight, stride = w * 4;
+            byte[] pixels = new byte[stride * h];
+            softBmp.CopyToBuffer(pixels.AsBuffer());
+            byte[] dib = new byte[40 + pixels.Length];
+            BitConverter.GetBytes(40).CopyTo(dib, 0);
+            BitConverter.GetBytes(w).CopyTo(dib, 4);
+            BitConverter.GetBytes(h).CopyTo(dib, 8);
+            BitConverter.GetBytes((short)1).CopyTo(dib, 12);
+            BitConverter.GetBytes((short)32).CopyTo(dib, 14);
+            BitConverter.GetBytes(pixels.Length).CopyTo(dib, 20);
+            for (int y = 0; y < h; y++)
+                System.Buffer.BlockCopy(pixels, (h - 1 - y) * stride, dib, 40 + y * stride, stride);
+
+            using var pngRas = new InMemoryRandomAccessStream();
+            BitmapEncoder encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, pngRas);
+            encoder.SetSoftwareBitmap(softBmp);
+            await encoder.FlushAsync();
+            pngRas.Seek(0);
+            using var pngMs = new MemoryStream((int)pngRas.Size);
+            using (Stream net = pngRas.AsStreamForRead()) await net.CopyToAsync(pngMs);
+            byte[] pngBytes = pngMs.ToArray();
+
+            if (_clipOwnerHwnd == 0)
+                _clipOwnerHwnd = CreateWindowExW(0, "STATIC", "CovalClipOwner", 0, 0, 0, 0, 0, (nint)(-3), 0, 0, 0);
+            if (_clipOwnerHwnd == 0) return;
+
+            bool opened = false;
+            for (int i = 0; i < 6 && !(opened = OpenClipboard(_clipOwnerHwnd)); i++)
+                await Task.Delay(20);
+            if (!opened) return;
+            try
+            {
+                EmptyClipboard();
+                TrySetClipboardBytes(CfPng, pngBytes);
+                TrySetClipboardBytes(CfDib, dib);
+            }
+            finally { CloseClipboard(); }
         }
-        catch { }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[ClipboardBlob] SetWin32Image failed: {ex.Message}"); }
     }
 
     internal static async Task SyncHistoryToPeerAsync(LanTlsSessionTransport transport, IReadOnlyList<DeviceClipboardState> snapshot, Func<LanTlsSessionTransport, ClipboardPushPayload, Task> sendAsync)
