@@ -61,7 +61,7 @@ fun SeedColorPickerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("自定义种子色 (MD3E)") },
+        title = { Text("自定义主题色") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(

@@ -1,7 +1,5 @@
 package dev.coval.app.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -39,11 +37,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -103,6 +101,7 @@ internal fun ClipboardHubSection(
     onSyncLocal: () -> Unit,
     onFeedback: (String) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(28.dp),
@@ -125,7 +124,7 @@ internal fun ClipboardHubSection(
                     ClipboardItemCard(
                         rec = rec,
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = { handleClipboardCardClick(context, rec, onFeedback) }
+                        onClick = { copyClipboardStateToSystem(context, scope, rec, onFeedback) }
                     )
                 }
             }
@@ -133,13 +132,6 @@ internal fun ClipboardHubSection(
     }
 }
 
-private fun handleClipboardCardClick(context: Context, rec: DeviceClipboardState, onFeedback: (String) -> Unit) {
-    if (rec.imageBytes == null) {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        cm?.setPrimaryClip(ClipData.newPlainText("Coval", rec.fullText))
-    } else {
-    }
-}
 
 @Composable
 private fun ClipboardItemCard(rec: DeviceClipboardState, modifier: Modifier, onClick: () -> Unit) {
@@ -369,7 +361,7 @@ internal fun FilesHubSection(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Icon(Icons.Rounded.Folder, contentDescription = null, tint = Color(0xFFF4B42A), modifier = Modifier.size(30.dp))
+                                    Icon(Icons.Rounded.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(30.dp))
                                     Text(d.name, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }

@@ -158,7 +158,7 @@ fun EdgeRelaySettingsCard() {
                     OutlinedTextField(
                         value = issueToken,
                         onValueChange = { issueToken = it },
-                        label = { Text("访问令牌（Bearer Token）") },
+                        label = { Text("访问令牌") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth()
@@ -203,9 +203,9 @@ fun EdgeRelaySettingsCard() {
                                     outcome to (pfx != null)
                                 }
                                 statusText = when {
-                                    res.ok -> "连接测试成功（HTTP ${res.statusCode}），双向认证已通过"
-                                    res.statusCode > 0 -> "服务拒绝访问（HTTP ${res.statusCode}），请检查令牌或客户端证书（证书=${if (hasCert) "存在" else "缺失"}）"
-                                    else -> "连接失败：${res.errorMessage ?: "请检查网络或证书"}"
+                                    res.ok -> "连接测试成功，安全认证已通过"
+                                    res.statusCode > 0 -> "服务拒绝访问（状态码 ${res.statusCode}），请检查访问令牌或设备凭证（凭证=${if (hasCert) "已就绪" else "未就绪"}）"
+                                    else -> "连接失败：${res.errorMessage ?: "请检查网络或凭证"}"
                                 }
                             }
                         }) { Text("测试连接") }
