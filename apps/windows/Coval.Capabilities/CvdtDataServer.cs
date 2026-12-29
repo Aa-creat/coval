@@ -136,8 +136,9 @@ public sealed class CvdtDataServer
             await SendErrorAsync(stream, writeLock, streamId, (ulong)Math.Max(0, offset), priority, CovalFsError.Ebusy, ct).ConfigureAwait(false);
             return true;
         }
-        Task? worker = null;
-        worker = Task.Run(async () =>
+        var doneTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        activeReadTasks[doneTcs.Task] = 1;
+        _ = Task.Run(async () =>
         {
             PooledReadHandle? handle = null;
             try
@@ -194,11 +195,11 @@ public sealed class CvdtDataServer
             {
                 handle?.Release();
                 cancelledStreams.TryRemove(streamId, out _);
-                if (worker is not null) activeReadTasks.TryRemove(worker, out _);
+                activeReadTasks.TryRemove(doneTcs.Task, out _);
+                doneTcs.TrySetResult();
                 try { readConcurrency.Release(); } catch { }
             }
         }, CancellationToken.None);
-        activeReadTasks[worker] = 1;
         return true;
     }
 

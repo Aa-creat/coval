@@ -23,6 +23,7 @@ import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -66,6 +67,8 @@ object CvdtDataServer {
         val bufferedOut = BufferedOutputStream(output, DataChunkHeader.MAX_CHUNK_PAYLOAD_BYTES.toInt() + DataChunkHeader.SIZE_BYTES)
         val writeLock = Any()
         val readConcurrency = Semaphore(MAX_CONCURRENT_READS)
+        val closed = AtomicBoolean(false)
+        val activeReadStreams = ConcurrentHashMap.newKeySet<Int>()
         val cancelledStreams = ConcurrentHashMap<Int, Boolean>()
         val readPool = ConcurrentHashMap<String, PooledReadRaf>()
         val writeHandles = ConcurrentHashMap<String, RandomAccessFile>()
@@ -76,8 +79,8 @@ object CvdtDataServer {
                 val op = opBuf[0]
                 val streamId = ByteBuffer.wrap(opBuf, 1, 4).order(ByteOrder.BIG_ENDIAN).int
                 when (op) {
-                    CvdtOp.CANCEL_REQ -> cancelledStreams[streamId] = true
-                    CvdtOp.READ_REQ -> if (!dispatchReadReq(input, bufferedOut, streamId, writeLock, readConcurrency, cancelledStreams, readPool)) break
+                    CvdtOp.CANCEL_REQ -> if (activeReadStreams.contains(streamId) && cancelledStreams.size < 4096) cancelledStreams[streamId] = true
+                    CvdtOp.READ_REQ -> if (!dispatchReadReq(input, bufferedOut, streamId, writeLock, readConcurrency, closed, activeReadStreams, cancelledStreams, readPool)) break
                     CvdtOp.WRITE_REQ -> if (!handleWriteReq(input, bufferedOut, streamId, writeLock, readPool, writeHandles)) break
                     CvdtOp.TRUNCATE_REQ -> if (!handleTruncateReq(input, bufferedOut, streamId, writeLock, readPool, writeHandles)) break
                     CvdtOp.FLUSH_CLOSE_REQ -> if (!handleFlushCloseReq(input, bufferedOut, streamId, writeLock, writeHandles)) break
@@ -86,6 +89,8 @@ object CvdtDataServer {
             }
         } catch (_: Exception) {
         } finally {
+            closed.set(true)
+            cancelledStreams.clear()
             writeHandles.values.forEach { raf -> runCatching { raf.fd.sync(); raf.close() } }
             writeHandles.clear()
             readPool.values.forEach { h -> runCatching { h.release() } }
@@ -107,6 +112,8 @@ object CvdtDataServer {
         streamId: Int,
         writeLock: Any,
         readConcurrency: Semaphore,
+        closed: AtomicBoolean,
+        activeReadStreams: MutableSet<Int>,
         cancelledStreams: ConcurrentHashMap<Int, Boolean>,
         readPool: ConcurrentHashMap<String, PooledReadRaf>
     ): Boolean {
@@ -130,10 +137,12 @@ object CvdtDataServer {
             sendError(output, writeLock, streamId, offset.coerceAtLeast(0L), priority, CovalFsError.EBUSY)
             return true
         }
+        activeReadStreams.add(streamId)
         workerPool.execute {
             var handle: PooledReadRaf? = null
             try {
-                val file = AndroidLocalVfsHandler.resolveAndroidRootFile(posixPath)
+                if (closed.get()) return@execute
+                val file = AndroidLocalVfsHandler.resolveAndroidRootFile(posixPath, allowReadOnlyAlias = true)
                 if (file == null || !file.isFile) {
                     sendError(output, writeLock, streamId, offset.coerceAtLeast(0L), priority, CovalFsError.ENOENT)
                     return@execute
@@ -142,7 +151,7 @@ object CvdtDataServer {
                     sendError(output, writeLock, streamId, 0L, priority, CovalFsError.EINVAL)
                     return@execute
                 }
-                handle = acquireReadRaf(readPool, file)
+                handle = acquireReadRaf(readPool, file, closed)
                 var remaining = length
                 var cursor = offset
                 val chunkBuf = ByteArray(minOf(length, DataChunkHeader.MAX_CHUNK_PAYLOAD_BYTES.toInt()))
@@ -167,6 +176,7 @@ object CvdtDataServer {
                 sendError(output, writeLock, streamId, offset.coerceAtLeast(0L), priority, CovalFsError.EIO)
             } finally {
                 handle?.release()
+                activeReadStreams.remove(streamId)
                 cancelledStreams.remove(streamId)
                 readConcurrency.release()
             }
@@ -279,7 +289,8 @@ object CvdtDataServer {
         return true
     }
 
-    private fun acquireReadRaf(pool: ConcurrentHashMap<String, PooledReadRaf>, file: File): PooledReadRaf {
+    private fun acquireReadRaf(pool: ConcurrentHashMap<String, PooledReadRaf>, file: File, closed: AtomicBoolean): PooledReadRaf {
+        if (closed.get()) return PooledReadRaf(file)
         val now = SystemClock.elapsedRealtime()
         if (pool.size >= MAX_READ_FD_POOL && !pool.containsKey(file.absolutePath)) {
             pool.entries.forEach { (k, v) ->
@@ -291,8 +302,12 @@ object CvdtDataServer {
             }
         }
         while (true) {
+            if (closed.get()) return PooledReadRaf(file)
             val handle = pool.computeIfAbsent(file.absolutePath) { PooledReadRaf(file) }
-            if (handle.tryAddRef()) return handle
+            if (handle.tryAddRef()) {
+                if (closed.get() && pool.remove(file.absolutePath, handle)) handle.release()
+                return handle
+            }
             pool.remove(file.absolutePath, handle)
         }
     }
@@ -309,7 +324,7 @@ object CvdtDataServer {
     private fun sendError(output: OutputStream, writeLock: Any, streamId: Int, offset: Long, priority: Int, errCode: Int) {
         val payload = ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(errCode).array()
         val hdr = DataChunkHeader(streamId.toUInt(), offset.toULong(), priority.toUShort(), (DataChunkFlags.ERR or DataChunkFlags.FIN).toUShort(), 4u)
-        sendChunk(output, writeLock, hdr, payload, 4)
+        runCatching { sendChunk(output, writeLock, hdr, payload, 4) }
     }
 
     private fun sendChunk(output: OutputStream, writeLock: Any, header: DataChunkHeader, payload: ByteArray, len: Int) {

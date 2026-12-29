@@ -59,7 +59,7 @@ class CovalDocumentsProvider : DocumentsProvider() {
             Handler(thread.looper)
         }
         private val nextHandlerIdx = AtomicInteger(0)
-        private val activeHandleCounts = ConcurrentHashMap<String, AtomicInteger>()
+        private val activeHandleCounts = ConcurrentHashMap<String, Int>()
 
         private fun nextProxyHandler(): Handler =
             proxyHandlers[(nextHandlerIdx.getAndIncrement() and 0x7FFFFFFF) % proxyHandlers.size]
@@ -199,9 +199,10 @@ class CovalDocumentsProvider : DocumentsProvider() {
             val storageMgr = ctx.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
             if (storageMgr != null) {
                 val accessMode = ParcelFileDescriptor.parseMode(mode)
+                val truncateOnOpen = (accessMode and ParcelFileDescriptor.MODE_TRUNCATE) != 0
                 return storageMgr.openProxyFileDescriptor(
                     accessMode,
-                    RemoteSeekableCallback(peerId, posixPath),
+                    RemoteSeekableCallback(peerId, posixPath, truncateOnOpen),
                     nextProxyHandler()
                 )
             }
@@ -309,7 +310,8 @@ class CovalDocumentsProvider : DocumentsProvider() {
 
     private class RemoteSeekableCallback(
         private val peerId: String,
-        private val posixPath: String
+        private val posixPath: String,
+        truncateOnOpen: Boolean = false
     ) : ProxyFileDescriptorCallback() {
         private val handleKey = "$peerId:$posixPath"
         private var knownSize: Long = -1L
@@ -317,7 +319,16 @@ class CovalDocumentsProvider : DocumentsProvider() {
         private var wasWritten: Boolean = false
 
         init {
-            activeHandleCounts.computeIfAbsent(handleKey) { AtomicInteger(0) }.incrementAndGet()
+            activeHandleCounts.compute(handleKey) { _, cur -> (cur ?: 0) + 1 }
+            if (truncateOnOpen) {
+                if (CvdtDataClientPool.hasEndpoint(peerId)) {
+                    CvdtDataClientPool.truncateBlocking(peerId, posixPath, 0L)
+                } else {
+                    AndroidSynergyHub.requestRemoteVfsMutateBlocking(peerId, "write_chunk", posixPath, offset = 0L, data = ByteArray(0))
+                }
+                knownSize = 0L
+                wasWritten = true
+            }
         }
 
         override fun onGetSize(): Long {
@@ -394,15 +405,18 @@ class CovalDocumentsProvider : DocumentsProvider() {
         }
 
         override fun onRelease() {
-            val counter = activeHandleCounts[handleKey]
-            val remaining = counter?.decrementAndGet() ?: 0
+            if (wasWritten && CvdtDataClientPool.hasEndpoint(peerId)) {
+                CvdtDataClientPool.flushCloseBlocking(peerId, posixPath)
+                wasWritten = false
+            }
+            var remaining = 0
+            activeHandleCounts.compute(handleKey) { _, cur ->
+                val next = (cur ?: 1) - 1
+                remaining = next
+                if (next <= 0) null else next
+            }
             if (remaining <= 0) {
-                activeHandleCounts.remove(handleKey, counter)
                 CvdtDataClientPool.cancelActiveReads(peerId, posixPath)
-                if (wasWritten && CvdtDataClientPool.hasEndpoint(peerId)) {
-                    CvdtDataClientPool.flushCloseBlocking(peerId, posixPath)
-                    wasWritten = false
-                }
             }
         }
 

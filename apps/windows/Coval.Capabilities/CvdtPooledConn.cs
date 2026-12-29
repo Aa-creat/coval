@@ -143,7 +143,9 @@ internal sealed class CvdtPooledConn : IDisposable
                         if ((flags & DataChunkFlags.Fin) != 0)
                         {
                             bool isEof = (flags & DataChunkFlags.Eof) != 0 || len == 0;
-                            pending.Tcs.TrySetResult(new CvdtReadResult(true, CovalFsError.Ok, pending.Buffer.ToArray(), isEof));
+                            byte[] assembled = pending.Buffer.ToArray();
+                            pending.DisposeBuffer();
+                            pending.Tcs.TrySetResult(new CvdtReadResult(true, CovalFsError.Ok, assembled, isEof));
                         }
                     }
                 }
@@ -153,7 +155,11 @@ internal sealed class CvdtPooledConn : IDisposable
         finally
         {
             _alive = false;
-            foreach (var kv in _pending) kv.Value.Tcs.TrySetResult(new CvdtReadResult(false, CovalFsError.Estale, [], true));
+            foreach (var kv in _pending)
+            {
+                kv.Value.DisposeBuffer();
+                kv.Value.Tcs.TrySetResult(new CvdtReadResult(false, CovalFsError.Estale, [], true));
+            }
             _pending.Clear();
         }
     }
@@ -168,15 +174,14 @@ internal sealed class CvdtPooledConn : IDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _alive = false;
-        _cts.Cancel();
+        try { _cts.Cancel(); } catch { }
         _ = _transport.DisposeAsync();
-        _writeLock.Dispose();
-        _cts.Dispose();
     }
 
     private sealed class PendingStream
     {
         public MemoryStream Buffer { get; } = new();
         public TaskCompletionSource<CvdtReadResult> Tcs { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public void DisposeBuffer() { try { Buffer.Dispose(); } catch { } }
     }
 }

@@ -34,6 +34,7 @@ public sealed class CvdtDataClientPool : IDisposable
     private readonly Dictionary<BlockCacheKey, LinkedListNode<BlockCacheEntry>> _lruMap = new();
     private readonly VfsDiskBlockCache _diskCache;
     private readonly object _cacheLock = new();
+    private readonly CancellationTokenSource _poolCts = new();
     private int _nextStreamId = 1; // Odd IDs for initiator
 
     public CvdtDataClientPool(DeviceIdentity identity, TrustStore trustStore, CvdtSessionRegistry registry, VfsDiskBlockCache? diskCache = null)
@@ -266,7 +267,8 @@ public sealed class CvdtDataClientPool : IDisposable
             return Task.FromResult(new CvdtReadResult(true, CovalFsError.Ok, diskData, diskEof));
         }
 
-        return _inflightReads.GetOrAdd(key, _ => FetchAndCacheBlockAsync(key, blockSize, priority, ct));
+        Task<CvdtReadResult> shared = _inflightReads.GetOrAdd(key, _ => FetchAndCacheBlockAsync(key, blockSize, priority, _poolCts.Token));
+        return ct.CanBeCanceled ? shared.WaitAsync(ct) : shared;
     }
 
     private async Task<CvdtReadResult> FetchAndCacheBlockAsync(BlockCacheKey key, int blockSize, ushort priority, CancellationToken ct)
@@ -430,7 +432,7 @@ public sealed class CvdtDataClientPool : IDisposable
         }
     }
 
-    public void Dispose() { foreach (string peerId in _peerConns.Keys.ToList()) ClosePeer(peerId); _qosGate.Dispose(); }
+    public void Dispose() { _poolCts.Cancel(); foreach (string peerId in _peerConns.Keys.ToList()) ClosePeer(peerId); _qosGate.Dispose(); }
 
     private readonly record struct BlockCacheKey(string PeerId, string PosixPath, long FileSize, long MtimeMs, long BlockIndex);
     private sealed record BlockCacheEntry(BlockCacheKey Key, byte[] Data, bool Eof);

@@ -145,6 +145,11 @@ object CvdtDataClientPool {
         return CovalFsError.OK
     }
 
+    fun truncateBlocking(peerId: String, posixPath: String, newSize: Long): Int {
+        invalidatePath(peerId, posixPath)
+        return executeMutateWithRetry(peerId) { sid -> CvdtProtocol.buildTruncateReq(sid, newSize, posixPath) }
+    }
+
     fun flushCloseBlocking(peerId: String, posixPath: String): Int =
         executeMutateWithRetry(peerId) { sid -> CvdtProtocol.buildFlushCloseReq(sid, posixPath) }
 
@@ -215,6 +220,10 @@ object CvdtDataClientPool {
             if (res.ok) synchronized(cacheLock) { lruCache[key] = res.data to res.eof }
             created.complete(res)
             res
+        } catch (_: Throwable) {
+            val errRes = CvdtReadResult(false, CovalFsError.EIO, ByteArray(0), true)
+            created.complete(errRes)
+            errRes
         } finally {
             inflightReads.remove(key, created)
         }
@@ -293,7 +302,21 @@ object CvdtDataClientPool {
                 return chosen
             }
             val created = PooledConn(tls)
-            synchronized(list) { list.add(created) }
+            val maxConns = maxOf(DataTransportProfile.LAN_DEFAULT.maxConcurrentConns, 6)
+            var accepted = false
+            var fallback: PooledConn? = null
+            synchronized(list) {
+                if (endpoints[peerId]?.creds === ep.creds && peerConns[peerId] === list && list.size < maxConns) {
+                    list.add(created)
+                    accepted = true
+                } else {
+                    fallback = list.minByOrNull { it.inflightCount }
+                }
+            }
+            if (!accepted) {
+                created.close()
+                return fallback
+            }
             created
         }.getOrElse { chosen }
     }
