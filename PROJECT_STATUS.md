@@ -156,3 +156,9 @@
 - **Persistent L2 Disk Block Cache**: Added zero-reflection [VfsDiskBlockCache.cs](apps/windows/Coval.Core/Vfs/VfsDiskBlockCache.cs) (default 512 MiB bounded LRU quota under `%LOCALAPPDATA%\Coval\vfs-cache`, atomic temp-file writes, versioned by `(peerId, posixPath, fileSize, mtimeMs, blockIndex)`) and extracted [VfsSeqTracker.cs](apps/windows/Coval.Core/Vfs/VfsSeqTracker.cs).
 - **CVDT Integration**: Wired `VfsDiskBlockCache` into [CvdtDataClientPool.cs](apps/windows/Coval.Capabilities/CvdtDataClientPool.cs) behind the 64 MiB L1 RAM cache (promoting L2 hits to L1, persisting network hits, and invalidating on write/truncate with monotonic path version checks).
 - **Unit Tests**: Added [VfsDiskCacheTests.cs](apps/windows/Coval.Core.Tests/VfsDiskCacheTests.cs) covering versioned hit/miss, `InvalidatePath`, restart recovery, and LRU quota eviction.
+
+## VFS Remote Change Notification & Cache Coherence (PR 4 — `feat/vfs-change-notify`)
+
+- **Coalesced Change Tracker**: Added zero-reflection [VfsChangeTracker.cs](apps/windows/Coval.Core/Vfs/VfsChangeTracker.cs) tracking per-peer path and parent-directory mutation epochs with 150ms burst coalescing and per-subscriber exception isolation.
+- **WinFsp & Android Cache Coherence**: Added `InvalidateDirectory` to [WinFspPathMapper.cs](apps/windows/Coval.Capabilities/WinFspPathMapper.cs), `NotifyRemoteChange` / `NotifyRemoteDirectoryChanged` (with subtree directory cache invalidation) to [WinFspDeviceVolume.cs](apps/windows/Coval.Capabilities/WinFspDeviceVolume.cs), and trailing-slash-safe `changedParent` reporting on successful mutations in [AndroidLocalVfsHandler.kt](apps/android/app/src/main/kotlin/dev/coval/app/service/AndroidLocalVfsHandler.kt).
+- **Unit Tests**: Added [VfsChangeNotifyTests.cs](apps/windows/Coval.Core.Tests/VfsChangeNotifyTests.cs) verifying epoch bumps, burst coalescing, concurrency monotonicity, and subscriber exception isolation.
