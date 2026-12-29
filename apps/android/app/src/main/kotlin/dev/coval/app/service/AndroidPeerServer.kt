@@ -273,13 +273,7 @@ class AndroidPeerServer(
                             if (revealEnv == null) break
                             val nonceInitHex = revealEnv.getJSONObject("payload").getString("nonceInitiatorHex")
                             val sasCode = responder.verifyRevealAndDerive(nonceInitHex).getOrThrow()
-                            conn.sendControlJson(
-                                envelope(
-                                    "pairing_confirm",
-                                    JSONObject().put("sasCode", sasCode),
-                                    replyTo = revealEnv.optString("id")
-                                )
-                            )
+                            // Spec §2.1: do NOT auto-send pairing_confirm before local user explicitly confirms.
                             blackBox.log(
                                 SystemClock.elapsedRealtime(),
                                 "info",
@@ -291,6 +285,9 @@ class AndroidPeerServer(
                             LivePeerRegistry.showSasPrompt(
                                 PendingSasPrompt(peerId, peerName, remotePlatform, remoteHost, 47820, sasCode)
                             )
+                        }
+                        "pairing_reject" -> {
+                            break
                         }
                         "ping" -> {
                             val pingId = env.optString("id").takeIf { it.isNotBlank() }

@@ -67,9 +67,14 @@ class EdgeRelayWebSocketClient(
                 soTimeout = 45_000
                 val params = sslParameters
                 params.serverNames = listOf(SNIHostName(host))
+                params.endpointIdentificationAlgorithm = "HTTPS"
                 sslParameters = params
                 connect(InetSocketAddress(host, port), 10_000)
                 startHandshake()
+                if (!javax.net.ssl.HttpsURLConnection.getDefaultHostnameVerifier().verify(host, session)) {
+                    close()
+                    throw javax.net.ssl.SSLPeerUnverifiedException("TLS hostname verification failed for $host")
+                }
             }
             socket = sock
             val out = sock.outputStream
@@ -95,10 +100,21 @@ class EdgeRelayWebSocketClient(
 
             val statusLine = readAsciiLine(input) ?: error("EOF during WS upgrade")
             if (!statusLine.contains(" 101 ")) error("WS upgrade failed: $statusLine")
+            val expectedAccept = Base64.getEncoder().encodeToString(
+                MessageDigest.getInstance("SHA-1").digest("${secKey}258EAFA5-E914-47DA-95CA-C5AB0DC85B11".toByteArray(Charsets.US_ASCII))
+            )
+            var acceptMatched = false
+            var headerCount = 0
             while (true) {
                 val hdr = readAsciiLine(input) ?: error("EOF in WS headers")
                 if (hdr.isEmpty()) break
+                if (++headerCount > 64) error("Too many WS upgrade headers")
+                val colon = hdr.indexOf(':')
+                if (colon > 0 && hdr.substring(0, colon).trim().equals("Sec-WebSocket-Accept", ignoreCase = true)) {
+                    acceptMatched = hdr.substring(colon + 1).trim() == expectedAccept
+                }
             }
+            if (!acceptMatched) error("Invalid Sec-WebSocket-Accept header")
 
             // Bound read timeout so half-open sockets after Wi-Fi/5G switches break cleanly
             // instead of wedging forever; WS Ping/Pong keeps idle single-peer rooms alive.
@@ -261,6 +277,7 @@ class EdgeRelayWebSocketClient(
                 if (sb.isNotEmpty() && sb[sb.length - 1] == '\r') sb.setLength(sb.length - 1)
                 return sb.toString()
             }
+            if (sb.length >= 8192) error("WS header line exceeds 8192 bytes")
             sb.append(ch.toChar())
         }
     }

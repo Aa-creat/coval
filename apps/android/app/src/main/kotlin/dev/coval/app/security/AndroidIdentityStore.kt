@@ -27,7 +27,18 @@ object AndroidIdentityStore {
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     private const val KEY_ALIAS = "coval_v5_mtls_p256_v2"
 
+    @Volatile
+    private var cached: AndroidDeviceIdentity? = null
+
     fun loadOrCreate(): AndroidDeviceIdentity {
+        cached?.let { return it }
+        synchronized(this) {
+            cached?.let { return it }
+            return loadOrCreateLocked().also { cached = it }
+        }
+    }
+
+    private fun loadOrCreateLocked(): AndroidDeviceIdentity {
         val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
         if (!ks.containsAlias(KEY_ALIAS)) {
             val now = System.currentTimeMillis()

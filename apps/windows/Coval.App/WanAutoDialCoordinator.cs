@@ -106,11 +106,16 @@ internal static class WanAutoDialCoordinator
         foreach (string peerId in ActiveP2pSessions.Keys.Union(ActiveRelays.Keys).ToList()) CloseWanSession(peerId);
     }
 
-    public static byte[] DerivePairKey32(string localDeviceId, string remoteDeviceId)
+    public static byte[] DerivePairKey32(string localDeviceId, string remoteDeviceId, Coval.Core.Security.TrustStore? trustStore = null)
     {
         string a = string.CompareOrdinal(localDeviceId, remoteDeviceId) <= 0 ? localDeviceId : remoteDeviceId;
         string b = string.CompareOrdinal(localDeviceId, remoteDeviceId) <= 0 ? remoteDeviceId : localDeviceId;
-        return SHA256.HashData(Encoding.UTF8.GetBytes($"coval-pair-v5|{a}|{b}"));
+        byte[] salt = SHA256.HashData(Encoding.UTF8.GetBytes($"coval-pair-v5|{a}|{b}"));
+        if (trustStore is not null && trustStore.TryGetPairSecret(remoteDeviceId, out byte[] secret32))
+        {
+            return HKDF.DeriveKey(HashAlgorithmName.SHA256, secret32, 32, salt, "coval-wan-key-v5"u8.ToArray());
+        }
+        return salt;
     }
 
     public static string DeriveRoomId(byte[] pairKey32)

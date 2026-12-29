@@ -104,11 +104,26 @@ internal static class LanPeerSasHelper
         if (revealEnv is null) return null;
         SasRevealPayload reveal = QrPairUriCodec.FromJsonElement(revealEnv.Payload, CovalJsonContext.Default.SasRevealPayload);
         if (!responder.TryVerifyRevealAndDerive(reveal.NonceInitiatorHex, out string? sasCode, out _) || sasCode is null) return null;
-
-        await transport.SendControlAsync(
-            sessionMgr.CreateEnvelope("pairing_confirm", new PairingConfirmPayload(sasCode), CovalJsonContext.Default.PairingConfirmPayload, MonotonicClock.NowMs(), revealEnv.Id),
-            ct);
+        // Do NOT auto-send pairing_confirm before explicit local user confirmation (spec/protocol.md §2.1).
         return sasCode;
+    }
+
+    public static Task SendPairingConfirmAsync(PeerSessionManager sessionMgr, LanTlsSessionTransport transport, string sasCode, CancellationToken ct) =>
+        transport.SendControlAsync(
+            sessionMgr.CreateEnvelope("pairing_confirm", new PairingConfirmPayload(sasCode), CovalJsonContext.Default.PairingConfirmPayload, MonotonicClock.NowMs()),
+            ct).AsTask();
+
+    public static async Task SendPairingRejectAndCloseAsync(LanTlsSessionTransport transport, string reason)
+    {
+        try
+        {
+            using var sendCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            using JsonDocument doc = JsonDocument.Parse($"{{\"reason\":\"{reason}\"}}");
+            long now = MonotonicClock.NowMs();
+            await transport.SendControlAsync(new ControlEnvelope(5, $"prej-{now}", null, now, "pairing_reject", doc.RootElement.Clone()), sendCts.Token).ConfigureAwait(false);
+        }
+        catch { }
+        try { await transport.DisposeAsync().ConfigureAwait(false); } catch { }
     }
 
     public static async Task<string?> PerformInitiatorSasAsync(

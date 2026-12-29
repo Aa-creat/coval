@@ -20,8 +20,11 @@ public static class WindowsWifiDirectConnector
     private static readonly string DiagPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Coval", "ble-diag.log");
 
+    private static readonly bool DiagLogEnabled = string.Equals(Environment.GetEnvironmentVariable("COVAL_DIAG_LOG"), "1", StringComparison.Ordinal);
+
     private static void LogDiag(string msg)
     {
+        if (!DiagLogEnabled) return;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(DiagPath)!);
@@ -36,9 +39,28 @@ public static class WindowsWifiDirectConnector
         string text = Encoding.UTF8.GetString(raw).Trim();
         string[] parts = text.Split('|');
         if (parts.Length < 5 || parts[0] != "p2p") return null;
-        if (string.IsNullOrWhiteSpace(parts[1]) || string.IsNullOrWhiteSpace(parts[2]) || string.IsNullOrWhiteSpace(parts[3])) return null;
+        string ssid = parts[1], pass = parts[2], hostIp = parts[3];
+        if (!IsValidWifiDirectSsid(ssid) || !IsValidPassphrase(pass)) return null;
+        if (!System.Net.IPAddress.TryParse(hostIp, out var ip) || ip.AddressFamily != AddressFamily.InterNetwork) return null;
         int port = int.TryParse(parts[4], out int p) && p is > 0 and <= 65535 ? p : 47820;
-        return new WifiDirectPeerCredentials(parts[1], parts[2], parts[3], port);
+        return new WifiDirectPeerCredentials(ssid, pass, hostIp, port);
+    }
+
+    private static bool IsValidWifiDirectSsid(string ssid)
+    {
+        if (string.IsNullOrEmpty(ssid) || Encoding.UTF8.GetByteCount(ssid) > 32) return false;
+        foreach (char c in ssid)
+        {
+            if (c < 0x20 || c > 0x7E || c == '"' || c == '\'' || c == '\\' || c == '&' || c == '|' || c == ';') return false;
+        }
+        return true;
+    }
+
+    private static bool IsValidPassphrase(string pass)
+    {
+        if (pass.Length is < 8 or > 63) return false;
+        foreach (char c in pass) if (c < 0x20 || c > 0x7E) return false;
+        return true;
     }
 
     public static async Task<WifiDirectConnectResult> ConnectToDirectGroupDetailedAsync(WifiDirectPeerCredentials creds, CancellationToken ct)
@@ -48,7 +70,7 @@ public static class WindowsWifiDirectConnector
         {
             string xml = BuildWpa2ProfileXml(creds.Ssid, creds.Passphrase);
             await File.WriteAllTextAsync(profilePath, xml, Encoding.UTF8, ct).ConfigureAwait(false);
-            (int addCode, string addOut) = await RunNetshCaptureAsync($"wlan add profile filename=\"{profilePath}\" user=current", ct).ConfigureAwait(false);
+            (int addCode, string addOut) = await RunNetshCaptureAsync(["wlan", "add", "profile", $"filename={profilePath}", "user=current"], ct).ConfigureAwait(false);
             LogDiag($"netsh add profile ssid={creds.Ssid} code={addCode} out={addOut.Trim().ReplaceLineEndings(" ")}");
             if (addCode != 0)
             {
@@ -60,7 +82,7 @@ public static class WindowsWifiDirectConnector
                     : $"添加直连热点的系统配置失败：{addOut.Trim()}");
             }
 
-            (int connCode, string connOut) = await RunNetshCaptureAsync($"wlan connect name=\"{creds.Ssid}\" ssid=\"{creds.Ssid}\"", ct).ConfigureAwait(false);
+            (int connCode, string connOut) = await RunNetshCaptureAsync(["wlan", "connect", $"name={creds.Ssid}", $"ssid={creds.Ssid}"], ct).ConfigureAwait(false);
             LogDiag($"netsh connect ssid={creds.Ssid} code={connCode} out={connOut.Trim().ReplaceLineEndings(" ")}");
             if (connCode != 0)
             {
@@ -84,7 +106,7 @@ public static class WindowsWifiDirectConnector
                 }
                 if (i == 8)
                 {
-                    (int retryCode, string retryOut) = await RunNetshCaptureAsync($"wlan connect name=\"{creds.Ssid}\" ssid=\"{creds.Ssid}\"", ct).ConfigureAwait(false);
+                    (int retryCode, string retryOut) = await RunNetshCaptureAsync(["wlan", "connect", $"name={creds.Ssid}", $"ssid={creds.Ssid}"], ct).ConfigureAwait(false);
                     LogDiag($"netsh connect retry ssid={creds.Ssid} code={retryCode} out={retryOut.Trim().ReplaceLineEndings(" ")}");
                 }
                 await Task.Delay(500, ct).ConfigureAwait(false);
@@ -145,18 +167,17 @@ public static class WindowsWifiDirectConnector
             """;
     }
 
-    private static async Task<(int ExitCode, string Output)> RunNetshCaptureAsync(string args, CancellationToken ct)
+    private static async Task<(int ExitCode, string Output)> RunNetshCaptureAsync(IEnumerable<string> args, CancellationToken ct)
     {
-        using var proc = new Process
+        var psi = new ProcessStartInfo("netsh")
         {
-            StartInfo = new ProcessStartInfo("netsh", args)
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            }
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
         };
+        foreach (string a in args) psi.ArgumentList.Add(a);
+        using var proc = new Process { StartInfo = psi };
         if (!proc.Start()) return (-1, string.Empty);
         string stdout = await proc.StandardOutput.ReadToEndAsync(ct).ConfigureAwait(false);
         string stderr = await proc.StandardError.ReadToEndAsync(ct).ConfigureAwait(false);
