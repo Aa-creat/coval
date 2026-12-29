@@ -20,6 +20,8 @@ import kotlin.math.hypot
  */
 class CovalAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile private var isDestroyed = false
+    private val pendingLatches = java.util.concurrent.CopyOnWriteArraySet<java.util.concurrent.CountDownLatch>()
     private var pointerDown = false
     private var downX = 0f
     private var downY = 0f
@@ -36,19 +38,21 @@ class CovalAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
+        isDestroyed = true
         mainHandler.removeCallbacksAndMessages(null)
+        pendingLatches.forEach { it.countDown() }
+        pendingLatches.clear()
         if (instance === this) instance = null
         super.onDestroy()
     }
 
     // Explicit coordSpace ("u16" vs "norm") avoids ambiguity at raw == 1.0.
-    // Fallback: integer values >= 1.0 when coordSpace is absent are treated as u16 [0..65535]
-    // unless explicitly normalized fractional values in [0, 1).
+    // Fallback when coordSpace is omitted by older senders: values > 1.0 are u16 [0..65535], [0..1] are normalized.
     private fun normalizeCoord(raw: Double, coordSpace: String = ""): Float {
         val scaled = when (coordSpace) {
             "u16" -> raw / 65535.0
             "norm" -> raw
-            else -> if (raw > 1.0 || (raw == 1.0 && coordSpace != "norm")) raw / 65535.0 else raw
+            else -> if (raw > 1.0) raw / 65535.0 else raw
         }
         return scaled.toFloat().coerceIn(0f, 1f)
     }
@@ -183,14 +187,31 @@ class CovalAccessibilityService : AccessibilityService() {
         }
 
         private fun runOnMainSync(svc: CovalAccessibilityService, block: () -> Boolean): Boolean {
+            if (svc.isDestroyed) return false
             if (Looper.myLooper() == Looper.getMainLooper()) return runCatching(block).getOrDefault(false)
             val latch = java.util.concurrent.CountDownLatch(1)
-            var result = false
-            svc.mainHandler.post {
-                result = runCatching(block).getOrDefault(false)
-                latch.countDown()
+            svc.pendingLatches.add(latch)
+            if (svc.isDestroyed) {
+                svc.pendingLatches.remove(latch)
+                return false
             }
-            latch.await(1_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
+            var result = false
+            val posted = svc.mainHandler.post {
+                try {
+                    if (!svc.isDestroyed) result = runCatching(block).getOrDefault(false)
+                } finally {
+                    latch.countDown()
+                }
+            }
+            if (!posted) {
+                svc.pendingLatches.remove(latch)
+                return false
+            }
+            try {
+                latch.await(1_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
+            } finally {
+                svc.pendingLatches.remove(latch)
+            }
             return result
         }
 }

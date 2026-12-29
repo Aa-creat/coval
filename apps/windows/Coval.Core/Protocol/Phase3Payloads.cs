@@ -25,7 +25,8 @@ public sealed record InputEventPayload(
     [property: JsonPropertyName("y")] float Y = 0f,
     [property: JsonPropertyName("dx")] float Dx = 0f,
     [property: JsonPropertyName("dy")] float Dy = 0f,
-    [property: JsonPropertyName("seq")] long Seq = 0);
+    [property: JsonPropertyName("seq")] long Seq = 0,
+    [property: JsonPropertyName("coordSpace")] string? CoordSpace = null);
 
 public sealed record ImeCommitPayload(
     [property: JsonPropertyName("castSessionId")] string CastSessionId,

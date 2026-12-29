@@ -81,7 +81,7 @@ internal static partial class WinCastInputForwarder
                 if (!TryNormalizeCursor(out float nx, out float ny, out int cx, out int cy)) return;
                 if ((GetAsyncKeyState(VkRbutton) & 0x8000) != 0)
                 {
-                    _ = hub.SendInputEventAsync(peerId, new InputEventPayload("mouse_btn", Code: 2, Down: false, X: nx, Y: ny));
+                    _ = hub.SendInputEventAsync(peerId, new InputEventPayload("mouse_btn", Code: 2, Down: false, X: nx, Y: ny, CoordSpace: "norm"));
                     e.Handled = true;
                     return;
                 }
@@ -89,7 +89,7 @@ internal static partial class WinCastInputForwarder
                 leftDown = true;
                 onVideoClicked?.Invoke(cx, cy);
                 try { hitLayer.CapturePointer(e.Pointer); } catch { }
-                _ = hub.SendInputEventAsync(peerId, new InputEventPayload("mouse_btn", Code: 1, Down: true, X: nx, Y: ny));
+                _ = hub.SendInputEventAsync(peerId, new InputEventPayload("mouse_btn", Code: 1, Down: true, X: nx, Y: ny, CoordSpace: "norm"));
                 e.Handled = true;
             }
             catch (Exception ex)
@@ -107,7 +107,7 @@ internal static partial class WinCastInputForwarder
                 if (now - lastMoveMs < 16) return;
                 lastMoveMs = now;
                 if (!TryNormalizeCursor(out float nx, out float ny, out int _, out int _)) return;
-                _ = hub.SendInputEventAsync(peerId, new InputEventPayload("mouse_abs", X: nx, Y: ny));
+                _ = hub.SendInputEventAsync(peerId, new InputEventPayload("mouse_abs", X: nx, Y: ny, CoordSpace: "norm"));
             }
             catch { }
         };
@@ -135,7 +135,7 @@ internal static partial class WinCastInputForwarder
             {
                 try { hitLayer.ReleasePointerCapture(e.Pointer); } catch { }
                 if (TryNormalizeCursor(out float nx, out float ny, out int _, out int _))
-                    _ = hub.SendInputEventAsync(peerId, new InputEventPayload("mouse_btn", Code: 1, Down: false, X: nx, Y: ny));
+                    _ = hub.SendInputEventAsync(peerId, new InputEventPayload("mouse_btn", Code: 1, Down: false, X: nx, Y: ny, CoordSpace: "norm"));
                 else
                     _ = hub.SendInputEventAsync(peerId, new InputEventPayload("mouse_btn", Code: 1, Down: false));
                 e.Handled = true;
