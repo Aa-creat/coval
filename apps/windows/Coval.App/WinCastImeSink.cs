@@ -51,7 +51,7 @@ internal sealed unsafe partial class WinCastImeSink : IDisposable
     private int _anchorX = 40;
     private int _anchorY = 40;
     private char _pendingHighSurrogate;
-    private bool _disposed;
+    private int _disposed;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct PointStruct { public int X; public int Y; }
@@ -169,15 +169,16 @@ internal sealed unsafe partial class WinCastImeSink : IDisposable
         }
     }
 
-    public bool IsReady => _imeHwnd != 0 && !_disposed;
+    public bool IsReady => Volatile.Read(ref _imeHwnd) != 0 && Volatile.Read(ref _disposed) == 0;
 
     public void UpdateAnchorAndFocus(int clientX, int clientY, bool acquireFocus = true)
     {
-        if (_disposed || _imeHwnd == 0) return;
+        nint hwnd = Volatile.Read(ref _imeHwnd);
+        if (Volatile.Read(ref _disposed) != 0 || hwnd == 0) return;
         _anchorX = Math.Max(4, clientX);
         _anchorY = Math.Max(4, clientY);
-        MoveWindow(_imeHwnd, _anchorX, _anchorY, 1, 1, false);
-        UpdateImeWindowPosition(_imeHwnd);
+        MoveWindow(hwnd, _anchorX, _anchorY, 1, 1, false);
+        UpdateImeWindowPosition(hwnd);
         if (acquireFocus)
         {
             AcquireFocusIfParentActive();
@@ -187,29 +188,30 @@ internal sealed unsafe partial class WinCastImeSink : IDisposable
 
     public void ScheduleDeferredFocus()
     {
-        if (_disposed || _imeHwnd == 0) return;
+        if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _imeHwnd) == 0) return;
         if (_dispatcher is not null) _dispatcher.TryEnqueue(DispatcherQueuePriority.Low, AcquireFocusIfParentActive);
         else AcquireFocusIfParentActive();
     }
 
     public void AcquireFocusIfParentActive()
     {
-        if (_disposed || _imeHwnd == 0) return;
-        if (GetForegroundWindow() == _parentHwnd && GetFocus() != _imeHwnd)
-        {
-            SetFocus(_imeHwnd);
-        }
+        nint hwnd = Volatile.Read(ref _imeHwnd);
+        if (Volatile.Read(ref _disposed) != 0 || hwnd == 0) return;
+        if (GetForegroundWindow() == _parentHwnd && GetFocus() != hwnd) SetFocus(hwnd);
     }
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         nint hwnd = Interlocked.Exchange(ref _imeHwnd, 0);
         if (hwnd != 0)
         {
             ActiveSinks.TryRemove(hwnd, out _);
-            DestroyWindow(hwnd);
+            if (_dispatcher is not null && !_dispatcher.HasThreadAccess)
+            {
+                if (!_dispatcher.TryEnqueue(() => DestroyWindow(hwnd))) DestroyWindow(hwnd);
+            }
+            else DestroyWindow(hwnd);
         }
     }
 

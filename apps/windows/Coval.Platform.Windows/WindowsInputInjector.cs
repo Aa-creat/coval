@@ -25,17 +25,48 @@ public static partial class WindowsInputInjector
     private const uint KeyEventfKeyUp = 0x0002;
     private const uint KeyEventfUnicode = 0x0004;
 
+    private const int MaxUnicodeTextLength = 4096;
+    private const int UnicodeBatchChars = 256;
+
     public static uint SendUnicodeText(string? text)
     {
         if (string.IsNullOrEmpty(text)) return 0;
-        var inputs = new Input[text.Length * 2];
-        int idx = 0;
-        foreach (char ch in text)
+        int limit = Math.Min(text.Length, MaxUnicodeTextLength);
+        var batch = new List<Input>(UnicodeBatchChars * 2);
+        uint totalSent = 0;
+        int inputSize = Marshal.SizeOf<Input>();
+        for (int i = 0; i < limit; i++)
         {
-            inputs[idx++] = BuildUnicodeInput(ch, down: true);
-            inputs[idx++] = BuildUnicodeInput(ch, down: false);
+            char ch = text[i];
+            if (char.IsHighSurrogate(ch))
+            {
+                if (i + 1 >= limit || !char.IsLowSurrogate(text[i + 1])) continue;
+                if (batch.Count + 4 > UnicodeBatchChars * 2)
+                {
+                    totalSent += SendInput((uint)batch.Count, CollectionsMarshal.AsSpan(batch), inputSize);
+                    batch.Clear();
+                }
+                batch.Add(BuildUnicodeInput(ch, down: true));
+                batch.Add(BuildUnicodeInput(ch, down: false));
+                char low = text[++i];
+                batch.Add(BuildUnicodeInput(low, down: true));
+                batch.Add(BuildUnicodeInput(low, down: false));
+            }
+            else if (char.IsLowSurrogate(ch)) continue;
+            else
+            {
+                if (batch.Count + 2 > UnicodeBatchChars * 2)
+                {
+                    totalSent += SendInput((uint)batch.Count, CollectionsMarshal.AsSpan(batch), inputSize);
+                    batch.Clear();
+                }
+                batch.Add(BuildUnicodeInput(ch, down: true));
+                batch.Add(BuildUnicodeInput(ch, down: false));
+            }
         }
-        return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>());
+        if (batch.Count > 0)
+            totalSent += SendInput((uint)batch.Count, CollectionsMarshal.AsSpan(batch), inputSize);
+        return totalSent;
     }
 
     public static uint SendKeyCombo(int virtualKey, bool ctrl = false, bool shift = false, bool alt = false)

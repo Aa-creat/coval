@@ -17,23 +17,38 @@ internal static class WinCastImeBridgeHelper
     public static long NextClipSeq() => Interlocked.Increment(ref _localClipSeq);
     public static long NextInputSeq() => Interlocked.Increment(ref _imeInputSeq);
 
+    private const int MaxImeCommitLength = 4096;
+
     public static void HandleIncomingImeState(string peerId, JsonElement payload)
     {
-        ImeStatePayload? state = payload.Deserialize(Phase3JsonContext.Default.ImeStatePayload);
+        ImeStatePayload? state;
+        try { state = payload.Deserialize(Phase3JsonContext.Default.ImeStatePayload); }
+        catch (JsonException) { return; }
         if (state is null) return;
         Phase3MediaUiHelper.NotifyRemoteImeState(peerId, state);
     }
 
     public static void HandleIncomingImeCommit(JsonElement payload)
     {
-        ImeCommitPayload? commit = payload.Deserialize(Phase3JsonContext.Default.ImeCommitPayload);
+        ImeCommitPayload? commit;
+        try { commit = payload.Deserialize(Phase3JsonContext.Default.ImeCommitPayload); }
+        catch (JsonException) { return; }
         if (commit is null || string.IsNullOrEmpty(commit.Text)) return;
-        WindowsInputInjector.SendUnicodeText(commit.Text);
+        string text = commit.Text;
+        if (text.Length > MaxImeCommitLength)
+        {
+            int len = MaxImeCommitLength;
+            if (char.IsHighSurrogate(text[len - 1])) len--;
+            text = text[..len];
+        }
+        WindowsInputInjector.SendUnicodeText(text);
     }
 
     public static void HandleIncomingImeKey(JsonElement payload)
     {
-        ImeKeyPayload? key = payload.Deserialize(Phase3JsonContext.Default.ImeKeyPayload);
+        ImeKeyPayload? key;
+        try { key = payload.Deserialize(Phase3JsonContext.Default.ImeKeyPayload); }
+        catch (JsonException) { return; }
         if (key is null || !ImeKeyMap.TryMapLogicalKeyToVk(key.Key, out int vk, out bool impliedCtrl)) return;
         bool ctrl = impliedCtrl;
         bool shift = false;
@@ -52,7 +67,9 @@ internal static class WinCastImeBridgeHelper
 
     public static void HandleIncomingClipboardAck(string peerId, JsonElement payload)
     {
-        ClipboardAckPayload? ack = payload.Deserialize(Phase3JsonContext.Default.ClipboardAckPayload);
+        ClipboardAckPayload? ack;
+        try { ack = payload.Deserialize(Phase3JsonContext.Default.ClipboardAckPayload); }
+        catch (JsonException) { return; }
         if (ack is null) return;
         Debug.WriteLine($"[SynergyHub] clipboard_ack from {peerId}: seq={ack.ClipSeq}, applied={ack.Applied}");
     }
