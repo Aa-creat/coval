@@ -295,7 +295,15 @@ internal static class WanAutoDialCoordinator
                         LogWan($"WSS relay received Close peer={peerId[..8]} status={res.CloseStatus} desc={res.CloseStatusDescription}");
                         return;
                     }
-                    if (res.Count > 0) ms.Write(buf, 0, res.Count);
+                    if (res.Count > 0)
+                    {
+                        if (ms.Length + res.Count > 4 * 1024 * 1024)
+                        {
+                            LogWan($"WSS relay frame exceeded 4 MiB limit peer={peerId[..8]}, closing relay");
+                            return;
+                        }
+                        ms.Write(buf, 0, res.Count);
+                    }
                 } while (!res.EndOfMessage);
 
                 if (res.MessageType != WebSocketMessageType.Binary || ms.Length < 28) continue;

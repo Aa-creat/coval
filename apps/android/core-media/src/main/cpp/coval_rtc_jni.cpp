@@ -355,7 +355,7 @@ Java_dev_coval_core_media_CovalRtcNative_nativeSendBinary(
     jint dcId,
     jbyteArray data,
     jint length) {
-    if (!data || length <= 0) return RTC_ERR_INVALID;
+    if (!data || length <= 0 || length > env->GetArrayLength(data)) return RTC_ERR_INVALID;
     jbyte* ptr = env->GetByteArrayElements(data, nullptr);
     if (!ptr) return RTC_ERR_FAILURE;
     int rc = rtcSendMessage(dcId, reinterpret_cast<const char*>(ptr), length);
@@ -415,9 +415,10 @@ Java_dev_coval_core_media_CovalRtcNative_nativeOpusEncodePcm16(
     jshortArray pcm,
     jint frameSamplesPerChannel,
     jbyteArray outPacket) {
-    if (encoderHandle == 0 || !pcm || !outPacket) return -1;
-    auto* enc = reinterpret_cast<OpusEncoder*>(encoderHandle);
+    if (encoderHandle == 0 || !pcm || !outPacket || frameSamplesPerChannel <= 0) return -1;
     jsize outLen = env->GetArrayLength(outPacket);
+    if (outLen <= 0 || env->GetArrayLength(pcm) < frameSamplesPerChannel) return -1;
+    auto* enc = reinterpret_cast<OpusEncoder*>(encoderHandle);
     jshort* pcmPtr = env->GetShortArrayElements(pcm, nullptr);
     jbyte* outPtr = env->GetByteArrayElements(outPacket, nullptr);
     if (!pcmPtr || !outPtr) {

@@ -38,6 +38,9 @@ class LanTlsClient internal constructor(
         @Volatile
         var lanSocketBinder: ((host: String, socket: java.net.Socket) -> Unit)? = null
 
+        @Volatile
+        var kernelKeepAliveConfigurator: ((socket: java.net.Socket, idleSec: Int, intervalSec: Int, count: Int) -> Boolean)? = null
+
         fun computeSpkiFingerprint(cert: X509Certificate): ByteArray =
             MessageDigest.getInstance("SHA-256").digest(cert.publicKey.encoded)
 
@@ -119,23 +122,7 @@ class LanTlsClient internal constructor(
     fun applyKernelTcpKeepAlive(idleSec: Int = 285, intervalSec: Int = 20, count: Int = 3): Boolean =
         runCatching {
             socket.keepAlive = true
-            val pfdClass = Class.forName("android.os.ParcelFileDescriptor")
-            val fromSocket = pfdClass.getMethod("fromSocket", java.net.Socket::class.java)
-            val pfd = fromSocket.invoke(null, socket) ?: return@runCatching false
-            val fd = pfdClass.getMethod("getFileDescriptor").invoke(pfd) as java.io.FileDescriptor
-            val osClass = Class.forName("android.system.Os")
-            val setOpt = osClass.getMethod(
-                "setsockoptInt",
-                java.io.FileDescriptor::class.java,
-                Int::class.javaPrimitiveType,
-                Int::class.javaPrimitiveType,
-                Int::class.javaPrimitiveType
-            )
-            // IPPROTO_TCP = 6, TCP_KEEPIDLE = 4, TCP_KEEPINTVL = 5, TCP_KEEPCNT = 6
-            setOpt.invoke(null, fd, 6, 4, idleSec)
-            setOpt.invoke(null, fd, 6, 5, intervalSec)
-            setOpt.invoke(null, fd, 6, 6, count)
-            true
+            kernelKeepAliveConfigurator?.invoke(socket, idleSec, intervalSec, count) ?: false
         }.getOrDefault(false)
 
     fun peekStreamKind(): String {

@@ -243,65 +243,89 @@ public sealed class RtcPeerSession : IDisposable
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static void OnLocalDescNative(int pc, nint sdpPtr, nint typePtr, nint userPtr)
     {
-        if (!PeerTable.TryGetValue(pc, out RtcPeerSession? sess)) return;
-        string sdp = Marshal.PtrToStringUTF8(sdpPtr) ?? "";
-        string type = Marshal.PtrToStringUTF8(typePtr) ?? "";
-        if (!string.IsNullOrEmpty(sdp)) sess.LocalDescriptionReady?.Invoke(sdp, type);
+        try
+        {
+            if (!PeerTable.TryGetValue(pc, out RtcPeerSession? sess)) return;
+            string sdp = Marshal.PtrToStringUTF8(sdpPtr) ?? "";
+            string type = Marshal.PtrToStringUTF8(typePtr) ?? "";
+            if (!string.IsNullOrEmpty(sdp)) sess.LocalDescriptionReady?.Invoke(sdp, type);
+        }
+        catch { }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static void OnLocalCandNative(int pc, nint candPtr, nint midPtr, nint userPtr)
     {
-        if (!PeerTable.TryGetValue(pc, out RtcPeerSession? sess)) return;
-        string cand = Marshal.PtrToStringUTF8(candPtr) ?? "";
-        string mid = Marshal.PtrToStringUTF8(midPtr) ?? "";
-        if (!string.IsNullOrEmpty(cand)) sess.LocalCandidateReady?.Invoke(cand, mid);
+        try
+        {
+            if (!PeerTable.TryGetValue(pc, out RtcPeerSession? sess)) return;
+            string cand = Marshal.PtrToStringUTF8(candPtr) ?? "";
+            string mid = Marshal.PtrToStringUTF8(midPtr) ?? "";
+            if (!string.IsNullOrEmpty(cand)) sess.LocalCandidateReady?.Invoke(cand, mid);
+        }
+        catch { }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static void OnStateChangeNative(int pc, int state, nint userPtr)
     {
-        if (PeerTable.TryGetValue(pc, out RtcPeerSession? sess)) sess.StateChanged?.Invoke(state);
+        try { if (PeerTable.TryGetValue(pc, out RtcPeerSession? sess)) sess.StateChanged?.Invoke(state); } catch { }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static unsafe void OnDataChannelNative(int pc, int dc, nint userPtr)
     {
-        if (!PeerTable.TryGetValue(pc, out RtcPeerSession? sess)) return;
-        sess.AttachDataChannel(dc);
-        byte* buf = stackalloc byte[128];
-        int len = RtcNative.RtcGetDataChannelLabel(dc, (nint)buf, 128);
-        string label = len > 0 ? (Marshal.PtrToStringUTF8((nint)buf) ?? "") : "";
-        if (label == "media-ctrl") sess._ctrlDcId = dc;
-        else if (label.StartsWith("video-", StringComparison.Ordinal)) sess._videoDcId = dc;
-        else if (label == "audio-main") sess._audioDcId = dc;
+        try
+        {
+            if (!PeerTable.TryGetValue(pc, out RtcPeerSession? sess)) return;
+            byte* buf = stackalloc byte[128];
+            int len = RtcNative.RtcGetDataChannelLabel(dc, (nint)buf, 128);
+            string label = len > 0 ? (Marshal.PtrToStringUTF8((nint)buf) ?? "") : "";
+            if (label == "media-ctrl") Volatile.Write(ref sess._ctrlDcId, dc);
+            else if (label.StartsWith("video-", StringComparison.Ordinal)) Volatile.Write(ref sess._videoDcId, dc);
+            else if (label == "audio-main") Volatile.Write(ref sess._audioDcId, dc);
+            sess.AttachDataChannel(dc);
+        }
+        catch { }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static void OnDcOpenNative(int dc, nint userPtr)
     {
-        if (!ChannelTable.TryGetValue(dc, out RtcPeerSession? sess)) return;
-        if (dc == sess._ctrlDcId) { sess._ctrlOpen = true; sess.ControlChannelOpen?.Invoke(); }
-        else if (dc == sess._videoDcId) sess._videoOpen = true;
-        else if (dc == sess._audioDcId) sess._audioOpen = true;
+        try
+        {
+            if (!ChannelTable.TryGetValue(dc, out RtcPeerSession? sess)) return;
+            if (dc == Volatile.Read(ref sess._ctrlDcId)) { sess._ctrlOpen = true; sess.ControlChannelOpen?.Invoke(); }
+            else if (dc == Volatile.Read(ref sess._videoDcId)) sess._videoOpen = true;
+            else if (dc == Volatile.Read(ref sess._audioDcId)) sess._audioOpen = true;
+        }
+        catch { }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static void OnDcClosedNative(int dc, nint userPtr)
     {
-        if (!ChannelTable.TryGetValue(dc, out RtcPeerSession? sess)) return;
-        if (dc == sess._ctrlDcId) { sess._ctrlOpen = false; sess.ControlChannelClosed?.Invoke(); }
-        else if (dc == sess._videoDcId) sess._videoOpen = false;
-        else if (dc == sess._audioDcId) sess._audioOpen = false;
+        try
+        {
+            if (!ChannelTable.TryGetValue(dc, out RtcPeerSession? sess)) return;
+            if (dc == Volatile.Read(ref sess._ctrlDcId)) { sess._ctrlOpen = false; sess.ControlChannelClosed?.Invoke(); }
+            else if (dc == Volatile.Read(ref sess._videoDcId)) sess._videoOpen = false;
+            else if (dc == Volatile.Read(ref sess._audioDcId)) sess._audioOpen = false;
+        }
+        catch { }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static unsafe void OnDcMessageNative(int dc, nint msgPtr, int size, nint userPtr)
     {
-        if (msgPtr == 0 || size <= 0 || !ChannelTable.TryGetValue(dc, out RtcPeerSession? sess)) return;
-        byte[] copy = new byte[size];
-        new ReadOnlySpan<byte>((void*)msgPtr, size).CopyTo(copy);
-        string ch = dc == sess._videoDcId ? "video-main" : dc == sess._audioDcId ? "audio-main" : "media-ctrl";
-        sess.BinaryMessageReceived?.Invoke(ch, copy);
+        try
+        {
+            if (msgPtr == 0 || size <= 0 || !ChannelTable.TryGetValue(dc, out RtcPeerSession? sess)) return;
+            byte[] copy = new byte[size];
+            new ReadOnlySpan<byte>((void*)msgPtr, size).CopyTo(copy);
+            string ch = dc == Volatile.Read(ref sess._videoDcId) ? "video-main" : dc == Volatile.Read(ref sess._audioDcId) ? "audio-main" : "media-ctrl";
+            sess.BinaryMessageReceived?.Invoke(ch, copy);
+        }
+        catch { }
     }
 }

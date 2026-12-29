@@ -12,7 +12,9 @@ object ChunkFlags {
     const val NONE: UShort = 0x0000u
     const val FIN: UShort = 0x0001u
     const val RST_CANCEL: UShort = 0x0002u
-    const val RESUME: UShort = 0x0004u
+    const val ERR: UShort = 0x0004u
+    const val RESUME: UShort = 0x0008u
+    const val EOF: UShort = 0x0010u
 }
 
 data class QueuedChunk(

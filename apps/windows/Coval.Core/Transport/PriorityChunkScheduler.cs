@@ -14,7 +14,9 @@ public static class ChunkFlags
     public const ushort None = 0x0000;
     public const ushort Fin = 0x0001;
     public const ushort RstCancel = 0x0002;
-    public const ushort Resume = 0x0004;
+    public const ushort Err = 0x0004;
+    public const ushort Resume = 0x0008;
+    public const ushort Eof = 0x0010;
 }
 
 public sealed record QueuedChunk(DataChunkHeader Header, ReadOnlyMemory<byte> Payload);

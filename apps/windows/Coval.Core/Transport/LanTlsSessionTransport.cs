@@ -127,7 +127,9 @@ public sealed class LanTlsSessionTransport : ISessionTransport
                 CertificateRevocationCheckMode = X509RevocationMode.NoCheck
             };
 
-            await ssl.AuthenticateAsServerAsync(options, cancellationToken).ConfigureAwait(false);
+            using var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            handshakeCts.CancelAfter(TimeSpan.FromSeconds(10));
+            await ssl.AuthenticateAsServerAsync(options, handshakeCts.Token).ConfigureAwait(false);
             if (capturedRemoteFp is null)
             {
                 throw new AuthenticationException("Client did not present a valid mTLS certificate.");
@@ -210,11 +212,13 @@ public sealed class LanTlsSessionTransport : ISessionTransport
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
+    private int _disposed;
+
     public async ValueTask DisposeAsync()
     {
-        _sendLock.Dispose();
-        await _sslStream.DisposeAsync().ConfigureAwait(false);
-        _tcpClient.Dispose();
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        try { await _sslStream.DisposeAsync().ConfigureAwait(false); } catch { }
+        try { _tcpClient.Dispose(); } catch { }
     }
 
     private static bool ValidatePeerCertificate(
