@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 using Coval.Core.Transport;
 
 namespace Coval.Transport.WebRtc;
@@ -133,10 +134,24 @@ public sealed class RtcPeerSession : IDisposable
 
     public bool TrySendControlWithBackoff(ReadOnlySpan<byte> payload, WanBackoffScheduler scheduler)
     {
-        if (scheduler.ShouldPauseBulkData(GetControlBufferedBytes())) return false;
-        int allowed = scheduler.ComputeNextChunkSize(payload.Length, GetControlBufferedBytes());
-        if (allowed <= 0 || allowed < payload.Length) return false;
+        // Control envelopes are atomic and must never be dropped by the 32 KiB bulk-data chunk cap.
+        // Only respect congestion pause watermark here; callers may pace before sending.
+        if (payload.IsEmpty || scheduler.ShouldPauseBulkData(GetControlBufferedBytes())) return false;
         return TrySendControl(payload);
+    }
+
+    public static unsafe byte[]? CopyNativeMessagePayload(nint msgPtr, int size)
+    {
+        if (msgPtr == 0 || size == 0) return null;
+        if (size > 0)
+        {
+            byte[] copy = new byte[size];
+            new ReadOnlySpan<byte>((void*)msgPtr, size).CopyTo(copy);
+            return copy;
+        }
+        // libdatachannel passes size < 0 for null-terminated UTF-8 text frames.
+        string? text = Marshal.PtrToStringUTF8(msgPtr);
+        return string.IsNullOrEmpty(text) ? null : Encoding.UTF8.GetBytes(text);
     }
 
     public bool TrySendVideoWithBackoff(ReadOnlySpan<byte> packet, WanBackoffScheduler scheduler)
@@ -337,10 +352,11 @@ public sealed class RtcPeerSession : IDisposable
     {
         try
         {
-            if (msgPtr == 0 || size <= 0 || !ChannelTable.TryGetValue(dc, out RtcPeerSession? sess)) return;
-            byte[] copy = new byte[size];
-            new ReadOnlySpan<byte>((void*)msgPtr, size).CopyTo(copy);
+            if (msgPtr == 0 || size == 0 || !ChannelTable.TryGetValue(dc, out RtcPeerSession? sess)) return;
+            byte[]? copy = CopyNativeMessagePayload(msgPtr, size);
+            if (copy is null || copy.Length == 0) return;
             string ch = dc == Volatile.Read(ref sess._videoDcId) ? "video-main" : dc == Volatile.Read(ref sess._audioDcId) ? "audio-main" : "media-ctrl";
+            if (size < 0 && ch != "media-ctrl") return;
             sess.BinaryMessageReceived?.Invoke(ch, copy);
         }
         catch { }
