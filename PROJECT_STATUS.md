@@ -80,6 +80,10 @@
 
 ## 5. 最近会话摘要（详细归档见 [docs/PROJECT_HISTORY.md](docs/PROJECT_HISTORY.md)）
 
+- **2026-12-30（`#116` Windows 设备身份私钥迁至 CNG 不可导出密钥容器 — `feat/windows-cng-nonexportable-identity`）**：
+  - **CNG 不可导出容器与平滑迁移**：新增零反射 [WindowsCngIdentityStore.cs](apps/windows/Coval.Platform.Windows/WindowsCngIdentityStore.cs) 并接入 [AppIdentityStorage.cs](apps/windows/Coval.App/AppIdentityStorage.cs)，将 Windows mTLS ECDSA P-256 私钥存入 `MicrosoftSoftwareKeyStorageProvider` 的 `CngExportPolicies.None` 不可导出容器（磁盘仅保留公钥 `identity.cer` 与容器名 `identity.cng`），支持从既有 `CVDP1` DPAPI / 明文 `identity.pfx` 无损迁移（保持原 `DeviceId` 不变并覆写清零删除旧 `.pfx`），完整保留解密或容器打开失败时绝不自动覆写旧身份的安全门禁。
+  - **测试覆盖**：新增 [WindowsCngIdentityStoreTests.cs](apps/windows/Coval.Core.Tests/WindowsCngIdentityStoreTests.cs) 覆盖新建不可导出校验与签名、从 `CVDP1` DPAPI `.pfx` 迁移保号、损坏 `CVDP1` 拒覆写及缺失 CNG 容器拒覆写 4 项回归用例。
+
 - **2026-12-30（`#115` P1-3 物理 Wi-Fi NDK 句柄回填 + P1-6 Tier 2/3 IME 回退与无障碍节点权限 + P1-9 Android 死人开关守护与仲裁极性修复 — `fix/audit-p1-android-ime-and-ndk-bind`）**：
   - **P1-3 物理 Wi-Fi 句柄接入 NDK（`WifiLanSocketBinder.kt`）**：在 [WifiLanSocketBinder.kt](apps/android/app/src/main/kotlin/dev/coval/app/network/WifiLanSocketBinder.kt) `install()` 与 `ConnectivityManager.NetworkCallback`（`TRANSPORT_WIFI` + `NET_CAPABILITY_NOT_VPN`）中将物理 Wi-Fi 全部非回环 IPv4/IPv6 地址（剥离 `%iface` 作用域并去重）与 `networkHandle` 实时写入 `CovalRtcNative.nativeRegisterLocalIpNetwork`，使 NDK `bind_to_network_for_local_ip` 生效绕过 VPN TUN。
   - **P1-6 Tier 2/3 输入法回退修复**：[BridgeInputMethodService.kt](apps/android/app/src/main/kotlin/dev/coval/app/ime/BridgeInputMethodService.kt) 新增 `isSelectedDefaultIme` / `isActiveBridgeIme` 校验，非当前激活/默认输入法时 `sendIpc` 返回 `false`，避免静默吞字导致 `RemoteImeRouter` 无法回退至 Tier 3；[coval_accessibility.xml](apps/android/app/src/main/res/xml/coval_accessibility.xml) 开启 `android:canRetrieveWindowContent="true"` 以支撑 `CovalAccessibilityService` 焦点文本注入。

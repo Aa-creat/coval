@@ -1,59 +1,20 @@
-using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Coval.Core.Security;
+using Coval.Platform.Windows;
 
 namespace Coval.App;
 
 /// <summary>
-/// DPAPI-protected persistent storage for Windows mTLS identity private key,
-/// trusted peers (with per-pair high-entropy secrets), and persistent revocation list.
+/// CNG non-exportable key storage for Windows mTLS identity private key,
+/// plus DPAPI-protected persistent storage for trusted peers and revocation list.
 /// </summary>
 internal static class AppIdentityStorage
 {
     private static readonly byte[] DpapiMagic = "CVDP1"u8.ToArray();
     private static volatile bool _trustStoreDecryptFailed;
 
-    public static DeviceIdentity LoadOrCreatePersistentIdentity(string dataDir)
-    {
-        string pfxPath = Path.Combine(dataDir, "identity.pfx");
-        if (File.Exists(pfxPath))
-        {
-            byte[] raw = File.ReadAllBytes(pfxPath);
-            if (raw.Length > DpapiMagic.Length && raw.AsSpan(0, DpapiMagic.Length).SequenceEqual(DpapiMagic))
-            {
-                if (!EdgeSettingsStore.TryUnprotectBytes(raw[DpapiMagic.Length..], out byte[] decryptedPfx))
-                    throw new InvalidOperationException("Failed to decrypt DPAPI-protected identity.pfx; refusing to overwrite existing identity.");
-                X509Certificate2 cert = X509CertificateLoader.LoadPkcs12(
-                    decryptedPfx,
-                    password: null,
-                    X509KeyStorageFlags.Exportable | X509KeyStorageFlags.UserKeySet);
-                return new DeviceIdentity(cert);
-            }
-            X509Certificate2? legacyCert = null;
-            try
-            {
-                legacyCert = X509CertificateLoader.LoadPkcs12(
-                    raw,
-                    password: null,
-                    X509KeyStorageFlags.Exportable | X509KeyStorageFlags.UserKeySet);
-            }
-            catch { }
-            if (legacyCert is not null)
-            {
-                WriteDpapiProtectedAtomic(pfxPath, raw);
-                return new DeviceIdentity(legacyCert);
-            }
-        }
-
-        DeviceIdentity created = DeviceIdentity.Generate(Environment.MachineName);
-        try
-        {
-            byte[] pfx = created.Certificate.Export(X509ContentType.Pfx);
-            WriteDpapiProtectedAtomic(pfxPath, pfx);
-        }
-        catch { }
-        return created;
-    }
+    public static DeviceIdentity LoadOrCreatePersistentIdentity(string dataDir) =>
+        WindowsCngIdentityStore.LoadOrCreatePersistentIdentity(dataDir, Environment.MachineName);
 
     public static void LoadTrustStore(string dataDir, TrustStore trustStore)
     {
