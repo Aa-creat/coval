@@ -388,15 +388,19 @@ internal static class SynergyHubViewBuilder
                 byte[]? exifThumb = await Task.Run(() => TryReadEmbeddedExifThumbnail(path));
                 if (exifThumb is { Length: > 0 })
                 {
-                    using var ras = new InMemoryRandomAccessStream();
-                    await ras.WriteAsync(exifThumb.AsBuffer());
-                    ras.Seek(0);
-                    var thumbBmp = new BitmapImage { DecodePixelHeight = 360 };
-                    await thumbBmp.SetSourceAsync(ras);
-                    if (thumbBmp.PixelWidth > 0 && thumbBmp.PixelHeight > 0)
-                        img.Width = Math.Clamp(imgHeight * thumbBmp.PixelWidth / thumbBmp.PixelHeight, 96, 224);
-                    img.Source = thumbBmp;
-                    return;
+                    try
+                    {
+                        using var ras = new InMemoryRandomAccessStream();
+                        await ras.WriteAsync(exifThumb.AsBuffer());
+                        ras.Seek(0);
+                        var thumbBmp = new BitmapImage { DecodePixelHeight = 360 };
+                        await thumbBmp.SetSourceAsync(ras);
+                        if (thumbBmp.PixelWidth > 0 && thumbBmp.PixelHeight > 0)
+                            img.Width = Math.Clamp(imgHeight * thumbBmp.PixelWidth / thumbBmp.PixelHeight, 96, 224);
+                        img.Source = thumbBmp;
+                        return;
+                    }
+                    catch (Exception ex) { Trace.TraceWarning($"[SynergyHubViewBuilder] EXIF thumbnail decode failed for '{path}', falling back: {ex.Message}"); }
                 }
             }
             var bmp = new BitmapImage(new Uri(path)) { DecodePixelHeight = 360 };
