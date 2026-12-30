@@ -121,13 +121,15 @@ Windows 11 `cldapi.dll` 单一应用级 SyncRoot（`%USERPROFILE%\Coval\`）下�
 
 ---
 
-## 5. 虚拟摄像头独立控制信令（`rtc_signal` 子类型）
+## 5. 屏幕共享与虚拟摄像头授权控制信令（`rtc_signal` 子类型）
 
-虚拟摄像头与屏幕共享完全解耦，通过 `ControlEnvelope { type: "rtc_signal", payload: RtcSignalPayload }` 携带以下独立控制信令，且**不包含虚拟麦克风音频通道**（仅影响虚拟摄像头，不影响投屏系统伴音 `FLAG_AUDIO_PCM`）：
+屏幕共享授权与虚拟摄像头完全解耦，均通过 `ControlEnvelope { type: "rtc_signal", payload: RtcSignalPayload }` 携带显式授权控制信令。**任意平台（Windows / Android）收到入站媒体采集请求时，严禁静默开启抓屏、系统内录或相机采集**：
 
 | `kind` | 方向 | 关键字段 | 语义与约束 |
 | :--- | :--- | :--- | :--- |
-| `vcam_start` | 请求端 → 提供端 | `sessionId`, `windowId` (`"back"` \| `"front"`), `useFront` (`bool?`) | 请求对端开启虚拟摄像头。**提供端严禁静默自动拉起摄像头**，必须弹出显式授权确认对话框展示请求方设备名并提供「允许 / 拒绝」操作。 |
+| `cast_request` | 请求端 → 提供端 | `sessionId` | 请求对端共享屏幕画面与系统伴音。**提供端必须在前台弹出显式授权确认对话框**（展示请求方设备名并提供「允许共享 / 拒绝」操作，超时默认拒绝），推流期间必须在屏幕显眼位置与系统托盘/通知栏展示常驻“正在共享屏幕与声音 + 一键停止”指示器。 |
+| `cast_resp` | 提供端 → 请求端 | `sessionId`, `accepted` (`bool`), `error` (`string?`) | 提供端对 `cast_request` 的显式应答：`accepted=true` 表示用户已允许并开始推流；`accepted=false` 表示拒绝、超时、请求冲突或对端不可达（如 `user_denied`、`consent_timeout`、`consent_busy`、`untrusted_peer`、`peer_offline`）。 |
+| `vcam_start` | 请求端 → 提供端 | `sessionId`, `windowId` (`"back"` \| `"front"`), `useFront` (`bool?`) | 请求对端开启虚拟摄像头（视频流独立，不包含虚拟麦克风音频通道）。**提供端严禁静默自动拉起摄像头**，必须弹出显式授权确认对话框展示请求方设备名并提供「允许 / 拒绝」操作。 |
 | `vcam_resp` | 提供端 → 请求端 | `sessionId`, `accepted` (`bool`), `error` (`string?`) | 提供端对 `vcam_start` 的显式应答：`accepted=true` 表示用户已允许并具备权限开始推流；`accepted=false` 表示拒绝或权限不足（如 `user_denied`、`camera_permission_denied`、`camera_unavailable`）。 |
 | `vcam_switch_facing` | 请求端 → 提供端 | `sessionId`, `useFront` (`bool`), `windowId` (`"front"` \| `"back"`) | 仅在活跃虚拟摄像头会话期间由请求端发起前/后置镜头切换；提供端无须再次弹出授权框，直接清理并重启目标镜头的 Camera2 采集会话。 |
 | `vcam_stop` | 任一端 → 对端 | `sessionId` | 停止虚拟摄像头推流与预览，绝不影响同设备正在进行的屏幕共享会话。 |

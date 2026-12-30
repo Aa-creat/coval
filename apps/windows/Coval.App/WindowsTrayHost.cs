@@ -15,6 +15,7 @@ internal sealed unsafe partial class WindowsTrayHost : IDisposable
     private const uint WM_LBUTTONDBLCLK = 0x0203;
     private const uint WM_RBUTTONUP = 0x0205;
     private const uint NIM_ADD = 0x00000000;
+    private const uint NIM_MODIFY = 0x00000001;
     private const uint NIM_DELETE = 0x00000002;
     private const uint NIF_MESSAGE = 0x00000001;
     private const uint NIF_ICON = 0x00000002;
@@ -177,6 +178,21 @@ internal sealed unsafe partial class WindowsTrayHost : IDisposable
             else if (cmd == ID_EXIT) _onExit();
         }
         finally { _ = DestroyMenu(menu); }
+    }
+
+    public void UpdateTooltip(string tooltip)
+    {
+        if (!_iconAdded || _hwnd == IntPtr.Zero) return;
+        var nid = new NOTIFYICONDATAW
+        {
+            cbSize = (uint)sizeof(NOTIFYICONDATAW),
+            hWnd = _hwnd,
+            uID = 1,
+            uFlags = NIF_TIP
+        };
+        string safe = string.IsNullOrWhiteSpace(tooltip) ? "Coval 多设备协同（点击打开）" : tooltip;
+        for (int i = 0; i < safe.Length && i < 127; i++) nid.szTip[i] = safe[i];
+        _ = Shell_NotifyIconW(NIM_MODIFY, in nid);
     }
 
     public void Dispose()

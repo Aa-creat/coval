@@ -163,10 +163,12 @@ internal static class Phase3MediaUiHelper
             }
             if (sig.Kind == "cast_request")
             {
-                string pName = peerId[..Math.Min(8, peerId.Length)];
-                var peer = hub.TrustStore.ListTrusted().FirstOrDefault(p => p.DeviceId == peerId)
-                    ?? new TrustedPeerRecord(peerId, pName, 0);
-                StartLocalScreenCast(hub, peer);
+                _ = ScreenCastConsentAndIndicator.HandleIncomingCastRequestAsync(hub, peerId, sig.SessionId, StartLocalScreenCast);
+                return;
+            }
+            if (sig.Kind == "cast_resp")
+            {
+                if (sig.Accepted == false) { _senderStatus = ScreenCastConsentAndIndicator.FormatCastRejectionStatus(sig.Error); hub.TriggerUiRefresh(); }
                 return;
             }
             if (sig.Kind == "stop")
@@ -203,6 +205,7 @@ internal static class Phase3MediaUiHelper
 
     public static void DetachRuntime()
     {
+        var dq = _attachedHub?.UiDispatcher;
         if (_attachedHub is not null)
         {
             if (_onRemoteInput is not null) _attachedHub.MediaHub.RemoteInputReceived -= _onRemoteInput;
@@ -210,46 +213,57 @@ internal static class Phase3MediaUiHelper
             if (_onRemoteSignal is not null) _attachedHub.MediaHub.RemoteSignalReceived -= _onRemoteSignal;
             _attachedHub = null;
         }
-        StopLocalScreenCast();
+        StopLocalScreenCast(dq);
+        ScreenCastConsentAndIndicator.ResetAll(dq);
         _deadmanCts?.Cancel();
         _deadmanCts?.Dispose();
         _deadmanCts = null;
         Interlocked.Exchange(ref _runtimeAttached, 0);
     }
 
-    private static void StartLocalScreenCast(Phase2SynergyHub hub, TrustedPeerRecord peer)
+    private static bool StartLocalScreenCast(Phase2SynergyHub hub, TrustedPeerRecord peer)
     {
         var ep = hub.GetPeerEndpoint(peer.DeviceId);
         if (ep is null)
         {
             _senderStatus = $"未找到「{peer.DisplayName}」的局域网地址，请确认设备在线";
             hub.TriggerUiRefresh();
-            return;
+            return false;
         }
         StopLocalScreenCast();
         int maxEdge = _selectedMaxEdge;
         int initBitrate = maxEdge switch { 1280 => 3_500_000, 1920 => 7_500_000, _ => 11_000_000 };
         var sender = new WindowsScreenCastSender(
-            peer.DeviceId,
-            ep.Value.Host,
-            ep.Value.Port,
-            hub.Identity,
-            hub.TrustStore,
-            maxLongEdge: maxEdge,
-            fps: 60,
-            initialBitrateBps: initBitrate,
+            peer.DeviceId, ep.Value.Host, ep.Value.Port, hub.Identity, hub.TrustStore,
+            maxLongEdge: maxEdge, fps: 60, initialBitrateBps: initBitrate,
             onStatus: st => { _senderStatus = st; LogDiag($"WinSender({peer.DisplayName}): {st}"); hub.TriggerUiRefresh(); },
             onStopped: () =>
             {
-                lock (SenderLock) { if (_activeSender?.PeerId == peer.DeviceId) _activeSender = null; }
+                bool cleared = false;
+                lock (SenderLock) { if (_activeSender?.PeerId == peer.DeviceId) { _activeSender = null; cleared = true; } }
+                if (cleared) ScreenCastConsentAndIndicator.HideSharingIndicator(hub.UiDispatcher);
                 hub.TriggerUiRefresh();
             });
         lock (SenderLock) { _activeSender = sender; }
-        sender.Start();
+        try
+        {
+            sender.Start();
+        }
+        catch (Exception ex)
+        {
+            LogDiag($"StartLocalScreenCast EX ({peer.DisplayName}): {ex.GetType().Name}: {ex.Message}");
+            lock (SenderLock) { if (ReferenceEquals(_activeSender, sender)) _activeSender = null; }
+            try { sender.Dispose(); } catch { }
+            _senderStatus = $"启动屏幕共享失败：{ex.Message}";
+            hub.TriggerUiRefresh();
+            return false;
+        }
+        ScreenCastConsentAndIndicator.ShowSharingIndicator(hub, peer.DisplayName, () => StopActiveSender(hub));
         hub.TriggerUiRefresh();
+        return true;
     }
 
-    private static void StopLocalScreenCast()
+    private static void StopLocalScreenCast(Microsoft.UI.Dispatching.DispatcherQueue? dispatcher = null)
     {
         WindowsScreenCastSender? prev;
         lock (SenderLock) { prev = _activeSender; _activeSender = null; }
@@ -258,6 +272,7 @@ internal static class Phase3MediaUiHelper
             prev.Dispose();
             _senderStatus = "已停止共享电脑屏幕";
         }
+        ScreenCastConsentAndIndicator.HideSharingIndicator(dispatcher ?? _attachedHub?.UiDispatcher);
     }
 
     public static Border BuildGlobalCastCard(
