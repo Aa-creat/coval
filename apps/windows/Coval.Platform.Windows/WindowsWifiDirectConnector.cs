@@ -65,11 +65,21 @@ public static class WindowsWifiDirectConnector
 
     public static async Task<WifiDirectConnectResult> ConnectToDirectGroupDetailedAsync(WifiDirectPeerCredentials creds, CancellationToken ct)
     {
-        string profilePath = Path.Combine(Path.GetTempPath(), $"coval-p2p-{Environment.TickCount64:x}.xml");
+        if (!IsValidWifiDirectSsid(creds.Ssid) || !IsValidPassphrase(creds.Passphrase))
+        {
+            return new WifiDirectConnectResult(false, false, "近场直连热点参数无效");
+        }
+
+        string profilePath = Path.Combine(Path.GetTempPath(), $"coval-p2p-{Guid.NewGuid():N}.xml");
+        bool profileAdded = false;
+        bool connected = false;
+        int xmlByteLen = 0;
         try
         {
             string xml = BuildWpa2ProfileXml(creds.Ssid, creds.Passphrase);
-            await File.WriteAllTextAsync(profilePath, xml, Encoding.UTF8, ct).ConfigureAwait(false);
+            byte[] xmlBytes = Encoding.UTF8.GetBytes(xml);
+            xmlByteLen = xmlBytes.Length;
+            await File.WriteAllBytesAsync(profilePath, xmlBytes, ct).ConfigureAwait(false);
             (int addCode, string addOut) = await RunNetshCaptureAsync(["wlan", "add", "profile", $"filename={profilePath}", "user=current"], ct).ConfigureAwait(false);
             LogDiag($"netsh add profile ssid={creds.Ssid} code={addCode} out={addOut.Trim().ReplaceLineEndings(" ")}");
             if (addCode != 0)
@@ -81,6 +91,7 @@ public static class WindowsWifiDirectConnector
                     ? "电脑 Wi-Fi 开关已关闭，请开启 Wi-Fi（无需连路由器）即可自动建立近场高速直连"
                     : $"添加直连热点的系统配置失败：{addOut.Trim()}");
             }
+            profileAdded = true;
 
             (int connCode, string connOut) = await RunNetshCaptureAsync(["wlan", "connect", $"name={creds.Ssid}", $"ssid={creds.Ssid}"], ct).ConfigureAwait(false);
             LogDiag($"netsh connect ssid={creds.Ssid} code={connCode} out={connOut.Trim().ReplaceLineEndings(" ")}");
@@ -101,6 +112,7 @@ public static class WindowsWifiDirectConnector
                 string? leaseIp = FindDirectGroupIpv4();
                 if (leaseIp is not null)
                 {
+                    connected = true;
                     LogDiag($"Acquired Wi-Fi Direct DHCP IP {leaseIp} in {(i * 500)}ms");
                     return new WifiDirectConnectResult(true, false, $"已连入近场直连热点（{leaseIp}）");
                 }
@@ -122,12 +134,56 @@ public static class WindowsWifiDirectConnector
         }
         finally
         {
-            try { if (File.Exists(profilePath)) File.Delete(profilePath); } catch { }
+            ZeroAndDeleteTempFile(profilePath, xmlByteLen);
+            if (profileAdded && !connected)
+            {
+                try { await DeleteProfileAsync(creds.Ssid, CancellationToken.None).ConfigureAwait(false); } catch { }
+            }
         }
+    }
+
+    public static async Task<bool> DeleteProfileAsync(string ssid, CancellationToken ct = default)
+    {
+        if (!IsValidWifiDirectSsid(ssid)) return false;
+        try
+        {
+            (int code, string output) = await RunNetshCaptureAsync(["wlan", "delete", "profile", $"name={ssid}"], ct).ConfigureAwait(false);
+            LogDiag($"netsh delete profile ssid={ssid} code={code} out={output.Trim().ReplaceLineEndings(" ")}");
+            return code == 0;
+        }
+        catch (Exception ex)
+        {
+            LogDiag($"DeleteProfile exception: {ex.GetType().Name}: {ex.Message}");
+            return false;
+        }
+    }
+
+    public static async Task DisconnectAndCleanupAsync(string ssid, CancellationToken ct = default)
+    {
+        try
+        {
+            _ = await RunNetshCaptureAsync(["wlan", "disconnect"], ct).ConfigureAwait(false);
+        }
+        catch { }
+        await DeleteProfileAsync(ssid, ct).ConfigureAwait(false);
     }
 
     public static async Task<bool> ConnectToDirectGroupAsync(WifiDirectPeerCredentials creds, CancellationToken ct) =>
         (await ConnectToDirectGroupDetailedAsync(creds, ct).ConfigureAwait(false)).Success;
+
+    private static void ZeroAndDeleteTempFile(string path, int byteLen)
+    {
+        try
+        {
+            if (!File.Exists(path)) return;
+            if (byteLen > 0)
+            {
+                File.WriteAllBytes(path, new byte[byteLen]);
+            }
+            File.Delete(path);
+        }
+        catch { }
+    }
 
     private static string? FindDirectGroupIpv4()
     {
