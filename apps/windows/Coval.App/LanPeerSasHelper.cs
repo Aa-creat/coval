@@ -19,6 +19,8 @@ internal sealed class PendingWindowsSas
     public required string PairSecretHex { get; init; }
     public bool LocalConfirmed { get; set; }
     public bool RemoteConfirmed { get; set; }
+    public bool Finalized { get; set; }
+    public Action? OnFinalized { get; set; }
 }
 
 internal static class LanPeerSasHelper
@@ -28,7 +30,19 @@ internal static class LanPeerSasHelper
     public static void ClearPendingSas(string peerId, LanTlsSessionTransport transport)
     {
         if (PendingSas.TryGetValue(peerId, out var cur) && ReferenceEquals(cur.Transport, transport))
-            PendingSas.TryRemove(peerId, out _);
+            PendingSas.TryRemove(new KeyValuePair<string, PendingWindowsSas>(peerId, cur));
+    }
+
+    public static void AttachFinalizer(string peerId, LanTlsSessionTransport transport, Action onFinalized)
+    {
+        if (!PendingSas.TryGetValue(peerId, out var pending) || !ReferenceEquals(pending.Transport, transport)) return;
+        bool alreadyFinalized;
+        lock (pending)
+        {
+            pending.OnFinalized = onFinalized;
+            alreadyFinalized = pending.Finalized;
+        }
+        if (alreadyFinalized) onFinalized();
     }
 
     public static bool HasPendingSas(string peerId) => PendingSas.ContainsKey(peerId);
@@ -42,16 +56,32 @@ internal static class LanPeerSasHelper
     {
         if (!PendingSas.TryGetValue(peerId, out var pending) || !string.Equals(pending.SasCode, sasCode, StringComparison.Ordinal))
             return false;
-        pending.LocalConfirmed = true;
         try
         {
             using var sendCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             await SendPairingConfirmAsync(pending.SessionMgr, pending.Transport, sasCode, sendCts.Token).ConfigureAwait(false);
         }
-        catch { return false; }
-        if (pending.RemoteConfirmed)
+        catch
         {
-            FinalizeMutualTrust(peerId, peerName, pending, trustStore, saveTrustStore);
+            PendingSas.TryRemove(new KeyValuePair<string, PendingWindowsSas>(peerId, pending));
+            try { await pending.Transport.DisposeAsync().ConfigureAwait(false); } catch { }
+            return false;
+        }
+        bool shouldFinalize = false;
+        Action? onFinalized = null;
+        lock (pending)
+        {
+            pending.LocalConfirmed = true;
+            if (pending.RemoteConfirmed && !pending.Finalized)
+            {
+                pending.Finalized = true;
+                shouldFinalize = true;
+                onFinalized = pending.OnFinalized;
+            }
+        }
+        if (shouldFinalize)
+        {
+            FinalizeMutualTrust(peerId, peerName, pending, trustStore, saveTrustStore, onFinalized);
             return true;
         }
         return false;
@@ -70,21 +100,39 @@ internal static class LanPeerSasHelper
         TrustStore trustStore,
         Action saveTrustStore)
     {
-        if (!PendingSas.TryGetValue(peerId, out var pending)) return true;
+        if (!PendingSas.TryGetValue(peerId, out var pending)) return false;
         PairingConfirmPayload confirm = QrPairUriCodec.FromJsonElement(confirmEnv.Payload, CovalJsonContext.Default.PairingConfirmPayload);
         if (!string.Equals(confirm.SasCode, pending.SasCode, StringComparison.Ordinal)) return false;
-        pending.RemoteConfirmed = true;
-        if (pending.LocalConfirmed)
-            FinalizeMutualTrust(peerId, peerName, pending, trustStore, saveTrustStore);
+        bool shouldFinalize = false;
+        Action? onFinalized = null;
+        lock (pending)
+        {
+            pending.RemoteConfirmed = true;
+            if (pending.LocalConfirmed && !pending.Finalized)
+            {
+                pending.Finalized = true;
+                shouldFinalize = true;
+                onFinalized = pending.OnFinalized;
+            }
+        }
+        if (shouldFinalize)
+            FinalizeMutualTrust(peerId, peerName, pending, trustStore, saveTrustStore, onFinalized);
         return true;
     }
 
-    private static void FinalizeMutualTrust(string peerId, string peerName, PendingWindowsSas pending, TrustStore trustStore, Action saveTrustStore)
+    private static void FinalizeMutualTrust(
+        string peerId,
+        string peerName,
+        PendingWindowsSas pending,
+        TrustStore trustStore,
+        Action saveTrustStore,
+        Action? onFinalized)
     {
         trustStore.ClearRevoked(peerId);
         trustStore.Trust(peerId, string.IsNullOrWhiteSpace(peerName) ? pending.PeerName : peerName, MonotonicClock.NowMs(), pending.PairSecretHex);
         saveTrustStore();
-        PendingSas.TryRemove(peerId, out _);
+        PendingSas.TryRemove(new KeyValuePair<string, PendingWindowsSas>(peerId, pending));
+        onFinalized?.Invoke();
     }
 
     public static async Task SendDisconnectAndCloseAsync(
@@ -170,6 +218,7 @@ internal static class LanPeerSasHelper
         LanTlsSessionTransport transport,
         ControlEnvelope commitEnv,
         string peerName,
+        Action? onFinalized,
         CancellationToken ct)
     {
         var responder = new SasPairingResponder(transport.RemoteSpkiFingerprint, identity.SpkiFingerprintBytes);
@@ -189,7 +238,8 @@ internal static class LanPeerSasHelper
             SessionMgr = sessionMgr,
             PeerName = peerName,
             SasCode = sasCode,
-            PairSecretHex = responder.DerivedPairSecretHex
+            PairSecretHex = responder.DerivedPairSecretHex,
+            OnFinalized = onFinalized
         };
         // Do NOT auto-send pairing_confirm before explicit local user confirmation (spec/protocol.md §2.1).
         return sasCode;

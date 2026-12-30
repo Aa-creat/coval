@@ -297,9 +297,9 @@ internal sealed class LanHubEngine : IDisposable
         catch { }
     }
 
-    private async Task<bool> HandleSasPairingAsync(LanTlsSessionTransport transport, ControlEnvelope commitEnv, string peerId, string peerName, CancellationToken ct)
+    private async Task<bool> HandleSasPairingAsync(LanTlsSessionTransport transport, ControlEnvelope commitEnv, string peerId, string peerName, Action onFinalized, CancellationToken ct)
     {
-        string? sasCode = await LanPeerSasHelper.HandleResponderSasAsync(_identity, _sessionMgr, transport, commitEnv, peerName, ct);
+        string? sasCode = await LanPeerSasHelper.HandleResponderSasAsync(_identity, _sessionMgr, transport, commitEnv, peerName, onFinalized, ct);
         if (sasCode is null) return false;
         if (!_trustStore.IsTrusted(peerId)) SasVerificationRequested?.Invoke(peerId, peerName, sasCode);
         return true;
@@ -384,7 +384,8 @@ internal sealed class LanHubEngine : IDisposable
                 _synergyHub.RegisterTransport(peerId, peerName, peerPlatform, transport);
             }
         }
-        EnsureTrustedSynergy();
+        Action onSasFinalized = () => { EnsureTrustedOnlineState(peerId, peerName, myToken, connCts, transport); EnsureTrustedSynergy(); };
+        EnsureTrustedSynergy(); LanPeerSasHelper.AttachFinalizer(peerId, transport, onSasFinalized);
         try
         {
             if (startHeartbeatImmediately) ensureHeartbeat();
@@ -394,8 +395,8 @@ internal sealed class LanHubEngine : IDisposable
                 readCts.CancelAfter(LanPeerSasHelper.HasPendingSas(peerId) ? TimeSpan.FromSeconds(60) : IdleReadTimeout);
                 ControlEnvelope? env = await transport.ReceiveControlAsync(readCts.Token);
                 if (env is null) break;
-                if (allowSas && env.Type == "sas_commit") { if (!await HandleSasPairingAsync(transport, env, peerId, peerName, connCt)) break; }
-                else if (env.Type == "pairing_confirm") { if (!LanPeerSasHelper.TryAcceptRemotePairingConfirm(peerId, peerName, env, _trustStore, () => AppLocalState.SaveTrustStore(_trustStore))) { await LanPeerSasHelper.RejectLocalSasAsync(peerId, "sas_mismatch"); break; } EnsureTrustedOnlineState(peerId, peerName, myToken, connCts, transport); EnsureTrustedSynergy(); }
+                if (allowSas && env.Type == "sas_commit") { if (!await HandleSasPairingAsync(transport, env, peerId, peerName, onSasFinalized, connCt)) break; }
+                else if (env.Type == "pairing_confirm") { if (!LanPeerSasHelper.TryAcceptRemotePairingConfirm(peerId, peerName, env, _trustStore, () => AppLocalState.SaveTrustStore(_trustStore))) { await LanPeerSasHelper.RejectLocalSasAsync(peerId, "sas_mismatch"); break; } }
                 else if (env.Type == "pairing_reject") { LanPeerSasHelper.ClearPendingSas(peerId, transport); break; }
                 else if (env.Type == "unpair") { _trustStore.Revoke(peerId); AppLocalState.SaveTrustStore(_trustStore); WanAutoDialCoordinator.CloseWanSession(peerId); _synergyHub.ForceUnmountPeer(peerId); break; }
                 else if (env.Type == "ping")
