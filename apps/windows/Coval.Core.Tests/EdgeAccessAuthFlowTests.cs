@@ -8,7 +8,6 @@ public sealed class EdgeAccessAuthFlowTests
     [Fact]
     public void ComputeCodeChallengeS256_MatchesRfc7636TestVector()
     {
-        // RFC 7636 Appendix B test vector
         const string verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
         const string expected = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
         Assert.Equal(expected, EdgeAccessAuthFlow.ComputeCodeChallengeS256(verifier));
@@ -23,7 +22,7 @@ public sealed class EdgeAccessAuthFlowTests
     }
 
     [Fact]
-    public void BuildAuthorizeUrl_RejectsNonHttpsOrUntrustedRedirect()
+    public void BuildAuthorizeUrl_RejectsNonRootBaseOrUntrustedRedirect()
     {
         string verifier = EdgeAccessAuthFlow.GenerateCodeVerifier();
         string challenge = EdgeAccessAuthFlow.ComputeCodeChallengeS256(verifier);
@@ -33,7 +32,19 @@ public sealed class EdgeAccessAuthFlowTests
         Assert.Throws<ArgumentException>(() =>
             EdgeAccessAuthFlow.BuildAuthorizeUrl("https://user:pass@edge.example.com", EdgeAccessAuthFlow.AndroidAppLinkRedirectUri, "s1", challenge));
         Assert.Throws<ArgumentException>(() =>
-            EdgeAccessAuthFlow.BuildAuthorizeUrl("https://edge.example.com", "https://evil.example.com/cb", "s1", challenge));
+            EdgeAccessAuthFlow.BuildAuthorizeUrl("https://edge.example.com/subpath", EdgeAccessAuthFlow.AndroidAppLinkRedirectUri, "s1", challenge));
+        Assert.Throws<ArgumentException>(() =>
+            EdgeAccessAuthFlow.BuildAuthorizeUrl("https://edge.example.com/?a=1", EdgeAccessAuthFlow.AndroidAppLinkRedirectUri, "s1", challenge));
+        Assert.Throws<ArgumentException>(() =>
+            EdgeAccessAuthFlow.BuildAuthorizeUrl("https://edge.example.com/#frag", EdgeAccessAuthFlow.AndroidAppLinkRedirectUri, "s1", challenge));
+
+        Assert.False(EdgeAccessAuthFlow.IsAllowedRedirectUri("https://evil.example.com/cb"));
+        Assert.False(EdgeAccessAuthFlow.IsAllowedRedirectUri("coval://edge-enroll:8080"));
+        Assert.False(EdgeAccessAuthFlow.IsAllowedRedirectUri("coval://user@edge-enroll"));
+        Assert.False(EdgeAccessAuthFlow.IsAllowedRedirectUri("coval://edge-enroll?foo=bar"));
+        Assert.False(EdgeAccessAuthFlow.IsAllowedRedirectUri("coval://edge-enroll#frag"));
+        Assert.False(EdgeAccessAuthFlow.IsAllowedRedirectUri("http://127.0.0.1:43821/a/../cb"));
+        Assert.False(EdgeAccessAuthFlow.IsAllowedRedirectUri("http://user@127.0.0.1:43821/cb"));
     }
 
     [Fact]
@@ -86,7 +97,34 @@ public sealed class EdgeAccessAuthFlowTests
     }
 
     [Fact]
-    public void ValidateCallback_RejectsExpiredAndProviderErrorAndWrongRedirect()
+    public void ValidateCallback_RejectsMalformedEncodingDuplicateParamsFragmentAndUserInfo()
+    {
+        EdgeAccessAuthSession session = EdgeAccessAuthFlow.CreateSession(
+            "https://coval-edge.example.workers.dev",
+            EdgeAccessAuthFlow.AndroidAppLinkRedirectUri,
+            nowMonoMs: 1_000,
+            ttlMs: 60_000);
+
+        Assert.Equal(
+            EdgeAccessCallbackStatus.InvalidRedirectUri,
+            session.ValidateAndConsumeCallback($"coval://user@edge-enroll?state={session.State}&code=abc", 2_000).Status);
+        Assert.Equal(
+            EdgeAccessCallbackStatus.InvalidRedirectUri,
+            session.ValidateAndConsumeCallback($"coval://edge-enroll?state={session.State}&code=abc#frag", 2_000).Status);
+        Assert.Equal(
+            EdgeAccessCallbackStatus.InvalidRedirectUri,
+            session.ValidateAndConsumeCallback($"coval://edge-enroll?state={session.State}&code=%ZZ", 2_000).Status);
+        Assert.Equal(
+            EdgeAccessCallbackStatus.InvalidRedirectUri,
+            session.ValidateAndConsumeCallback($"coval://edge-enroll?state=evil&state={session.State}&code=abc", 2_000).Status);
+        Assert.Equal(
+            EdgeAccessCallbackStatus.InvalidRedirectUri,
+            session.ValidateAndConsumeCallback($"coval://edge-enroll?state={session.State}&code=a&code=b", 2_000).Status);
+        Assert.False(session.IsConsumed);
+    }
+
+    [Fact]
+    public void ValidateCallback_RejectsExpiredAndProviderErrorAndReplayAfterError()
     {
         EdgeAccessAuthSession expiredSession = EdgeAccessAuthFlow.CreateSession(
             "https://coval-edge.example.workers.dev",
@@ -103,11 +141,6 @@ public sealed class EdgeAccessAuthFlowTests
             EdgeAccessAuthFlow.AndroidAppLinkRedirectUri,
             nowMonoMs: 1_000,
             ttlMs: 60_000);
-        EdgeAccessCallbackResult wrongRedirect = errSession.ValidateAndConsumeCallback(
-            $"http://127.0.0.1:8080/cb?state={Uri.EscapeDataString(errSession.State)}&code=abc",
-            nowMonoMs: 2_000);
-        Assert.Equal(EdgeAccessCallbackStatus.InvalidRedirectUri, wrongRedirect.Status);
-
         EdgeAccessCallbackResult providerErr = errSession.ValidateAndConsumeCallback(
             $"coval://edge-enroll?state={Uri.EscapeDataString(errSession.State)}&error=access_denied&error_description=User+cancelled",
             nowMonoMs: 2_500);
@@ -115,5 +148,10 @@ public sealed class EdgeAccessAuthFlowTests
         Assert.Equal("access_denied", providerErr.ErrorCode);
         Assert.Equal("User cancelled", providerErr.ErrorDescription);
         Assert.True(errSession.IsConsumed);
+
+        EdgeAccessCallbackResult replay = errSession.ValidateAndConsumeCallback(
+            $"coval://edge-enroll?state={Uri.EscapeDataString(errSession.State)}&code=late-code",
+            nowMonoMs: 2_600);
+        Assert.Equal(EdgeAccessCallbackStatus.ReplayDetected, replay.Status);
     }
 }

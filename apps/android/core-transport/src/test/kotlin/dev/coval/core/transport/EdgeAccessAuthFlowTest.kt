@@ -24,40 +24,32 @@ class EdgeAccessAuthFlowTest {
     }
 
     @Test
-    fun buildAuthorizeUrl_rejectsNonHttpsOrUntrustedRedirect() {
+    fun buildAuthorizeUrl_rejectsNonRootBaseOrUntrustedRedirect() {
         val verifier = EdgeAccessAuthFlow.generateCodeVerifier()
         val challenge = EdgeAccessAuthFlow.computeCodeChallengeS256(verifier)
 
-        assertTrue(
-            runCatching {
-                EdgeAccessAuthFlow.buildAuthorizeUrl(
-                    "http://edge.example.com",
-                    EdgeAccessAuthFlow.ANDROID_APP_LINK_REDIRECT_URI,
-                    "s1",
-                    challenge,
-                )
-            }.isFailure
+        val badBases = listOf(
+            "http://edge.example.com",
+            "https://user:pass@edge.example.com",
+            "https://edge.example.com/subpath",
+            "https://edge.example.com/?a=1",
+            "https://edge.example.com/#frag",
         )
-        assertTrue(
-            runCatching {
-                EdgeAccessAuthFlow.buildAuthorizeUrl(
-                    "https://user:pass@edge.example.com",
-                    EdgeAccessAuthFlow.ANDROID_APP_LINK_REDIRECT_URI,
-                    "s1",
-                    challenge,
-                )
-            }.isFailure
-        )
-        assertTrue(
-            runCatching {
-                EdgeAccessAuthFlow.buildAuthorizeUrl(
-                    "https://edge.example.com",
-                    "https://evil.example.com/cb",
-                    "s1",
-                    challenge,
-                )
-            }.isFailure
-        )
+        for (base in badBases) {
+            assertTrue(
+                runCatching {
+                    EdgeAccessAuthFlow.buildAuthorizeUrl(base, EdgeAccessAuthFlow.ANDROID_APP_LINK_REDIRECT_URI, "s1", challenge)
+                }.isFailure
+            )
+        }
+
+        assertFalse(EdgeAccessAuthFlow.isAllowedRedirectUri("https://evil.example.com/cb"))
+        assertFalse(EdgeAccessAuthFlow.isAllowedRedirectUri("coval://edge-enroll:8080"))
+        assertFalse(EdgeAccessAuthFlow.isAllowedRedirectUri("coval://user@edge-enroll"))
+        assertFalse(EdgeAccessAuthFlow.isAllowedRedirectUri("coval://edge-enroll?foo=bar"))
+        assertFalse(EdgeAccessAuthFlow.isAllowedRedirectUri("coval://edge-enroll#frag"))
+        assertFalse(EdgeAccessAuthFlow.isAllowedRedirectUri("http://127.0.0.1:43821/a/../cb"))
+        assertFalse(EdgeAccessAuthFlow.isAllowedRedirectUri("http://user@127.0.0.1:43821/cb"))
     }
 
     @Test
@@ -113,7 +105,39 @@ class EdgeAccessAuthFlowTest {
     }
 
     @Test
-    fun validateCallback_rejectsExpiredWrongRedirectAndProviderError() {
+    fun validateCallback_rejectsMalformedEncodingDuplicateParamsFragmentAndUserInfo() {
+        val session = EdgeAccessAuthFlow.createSession(
+            edgeBaseUrl = "https://coval-edge.example.workers.dev",
+            redirectUri = EdgeAccessAuthFlow.ANDROID_APP_LINK_REDIRECT_URI,
+            nowMonoMs = 1_000L,
+            ttlMs = 60_000L,
+        )
+
+        assertEquals(
+            EdgeAccessCallbackStatus.INVALID_REDIRECT_URI,
+            session.validateAndConsumeCallback("coval://user@edge-enroll?state=${session.state}&code=abc", 2_000L).status
+        )
+        assertEquals(
+            EdgeAccessCallbackStatus.INVALID_REDIRECT_URI,
+            session.validateAndConsumeCallback("coval://edge-enroll?state=${session.state}&code=abc#frag", 2_000L).status
+        )
+        assertEquals(
+            EdgeAccessCallbackStatus.INVALID_REDIRECT_URI,
+            session.validateAndConsumeCallback("coval://edge-enroll?state=${session.state}&code=%ZZ", 2_000L).status
+        )
+        assertEquals(
+            EdgeAccessCallbackStatus.INVALID_REDIRECT_URI,
+            session.validateAndConsumeCallback("coval://edge-enroll?state=evil&state=${session.state}&code=abc", 2_000L).status
+        )
+        assertEquals(
+            EdgeAccessCallbackStatus.INVALID_REDIRECT_URI,
+            session.validateAndConsumeCallback("coval://edge-enroll?state=${session.state}&code=a&code=b", 2_000L).status
+        )
+        assertFalse(session.isConsumed)
+    }
+
+    @Test
+    fun validateCallback_rejectsExpiredProviderErrorAndReplayAfterError() {
         val expiredSession = EdgeAccessAuthFlow.createSession(
             edgeBaseUrl = "https://coval-edge.example.workers.dev",
             redirectUri = EdgeAccessAuthFlow.ANDROID_APP_LINK_REDIRECT_URI,
@@ -132,12 +156,6 @@ class EdgeAccessAuthFlowTest {
             nowMonoMs = 1_000L,
             ttlMs = 60_000L,
         )
-        val wrongRedirect = errSession.validateAndConsumeCallback(
-            "http://127.0.0.1:8080/cb?state=${errSession.state}&code=abc",
-            nowMonoMs = 2_000L,
-        )
-        assertEquals(EdgeAccessCallbackStatus.INVALID_REDIRECT_URI, wrongRedirect.status)
-
         val providerErr = errSession.validateAndConsumeCallback(
             "coval://edge-enroll?state=${errSession.state}&error=access_denied&error_description=User+cancelled",
             nowMonoMs = 2_500L,
@@ -146,5 +164,11 @@ class EdgeAccessAuthFlowTest {
         assertEquals("access_denied", providerErr.errorCode)
         assertEquals("User cancelled", providerErr.errorDescription)
         assertTrue(errSession.isConsumed)
+
+        val replay = errSession.validateAndConsumeCallback(
+            "coval://edge-enroll?state=${errSession.state}&code=late-code",
+            nowMonoMs = 2_600L,
+        )
+        assertEquals(EdgeAccessCallbackStatus.REPLAY_DETECTED, replay.status)
     }
 }

@@ -44,6 +44,7 @@ object EdgeAccessAuthFlow {
     private const val MAX_VERIFIER_LENGTH = 128
     private const val MAX_AUTH_CODE_LENGTH = 2048
 
+    private val uniqueQueryKeys = setOf("state", "code", "error", "error_description")
     private val secureRandom = SecureRandom()
 
     fun buildWindowsLoopbackRedirectUri(port: Int): String {
@@ -96,8 +97,11 @@ object EdgeAccessAuthFlow {
         require(
             baseUri.scheme.equals("https", ignoreCase = true) &&
                 !baseUri.host.isNullOrBlank() &&
-                baseUri.userInfo.isNullOrEmpty()
-        ) { "Edge base URL must be a valid HTTPS origin without userinfo." }
+                baseUri.userInfo.isNullOrEmpty() &&
+                baseUri.rawQuery.isNullOrEmpty() &&
+                baseUri.rawFragment.isNullOrEmpty() &&
+                (baseUri.rawPath.isNullOrEmpty() || baseUri.rawPath == "/")
+        ) { "Edge base URL must be a valid HTTPS root origin without userinfo, path, query, or fragment." }
         require(isAllowedRedirectUri(redirectUri)) {
             "Redirect URI must be coval://edge-enroll or http://127.0.0.1:<port>/cb."
         }
@@ -146,17 +150,22 @@ object EdgeAccessAuthFlow {
     fun isAllowedRedirectUri(redirectUri: String?): Boolean {
         if (redirectUri.isNullOrBlank()) return false
         val uri = runCatching { URI(redirectUri) }.getOrNull() ?: return false
-        val path = uri.path.orEmpty()
+        if (!uri.userInfo.isNullOrEmpty() || !uri.rawQuery.isNullOrEmpty() || !uri.rawFragment.isNullOrEmpty()) {
+            return false
+        }
+        val rawPath = uri.rawPath.orEmpty()
+        if (rawPath.contains("..")) return false
         if (uri.scheme.equals("coval", ignoreCase = true) &&
             uri.host.equals("edge-enroll", ignoreCase = true) &&
-            (path.isEmpty() || path == "/")
+            uri.port == -1 &&
+            (rawPath.isEmpty() || rawPath == "/")
         ) {
             return true
         }
         if (uri.scheme.equals("http", ignoreCase = true) &&
             uri.host.equals("127.0.0.1", ignoreCase = true) &&
             uri.port in 1..65535 &&
-            path == "/cb"
+            rawPath == "/cb"
         ) {
             return true
         }
@@ -169,28 +178,37 @@ object EdgeAccessAuthFlow {
         return MessageDigest.isEqual(ba, bb)
     }
 
-    internal fun parseQuery(rawQuery: String?): Map<String, String> {
+    internal fun parseQueryOrNull(rawQuery: String?): Map<String, String>? {
         if (rawQuery.isNullOrEmpty()) return emptyMap()
         val map = LinkedHashMap<String, String>()
         for (part in rawQuery.split('&')) {
             if (part.isEmpty()) continue
             val eq = part.indexOf('=')
-            if (eq < 0) {
-                map[URLDecoder.decode(part, StandardCharsets.UTF_8.name())] = ""
-            } else {
-                val key = URLDecoder.decode(part.substring(0, eq), StandardCharsets.UTF_8.name())
-                val value = URLDecoder.decode(part.substring(eq + 1), StandardCharsets.UTF_8.name())
-                map[key] = value
+            val key = try {
+                URLDecoder.decode(if (eq < 0) part else part.substring(0, eq), StandardCharsets.UTF_8.name())
+            } catch (_: IllegalArgumentException) {
+                return null
             }
+            val value = try {
+                if (eq < 0) "" else URLDecoder.decode(part.substring(eq + 1), StandardCharsets.UTF_8.name())
+            } catch (_: IllegalArgumentException) {
+                return null
+            }
+            if (key in uniqueQueryKeys && map.containsKey(key)) return null
+            map[key] = value
         }
         return map
     }
 
-    internal fun matchesRedirectTarget(expected: URI, actual: URI): Boolean =
-        expected.scheme.equals(actual.scheme, ignoreCase = true) &&
+    internal fun matchesRedirectTarget(expected: URI, actual: URI): Boolean {
+        if (!actual.userInfo.isNullOrEmpty() || !actual.rawFragment.isNullOrEmpty()) return false
+        val actualPath = actual.rawPath.orEmpty()
+        if (actualPath.contains("..")) return false
+        return expected.scheme.equals(actual.scheme, ignoreCase = true) &&
             expected.host.equals(actual.host, ignoreCase = true) &&
             expected.port == actual.port &&
-            expected.path.orEmpty() == actual.path.orEmpty()
+            expected.rawPath.orEmpty() == actualPath
+    }
 
     internal fun isValidAuthCode(code: String?): Boolean =
         !code.isNullOrBlank() && code.length <= MAX_AUTH_CODE_LENGTH
@@ -230,7 +248,8 @@ class EdgeAccessAuthSession internal constructor(
             return EdgeAccessCallbackResult(EdgeAccessCallbackStatus.INVALID_REDIRECT_URI)
         }
 
-        val query = EdgeAccessAuthFlow.parseQuery(actualUri.rawQuery)
+        val query = EdgeAccessAuthFlow.parseQueryOrNull(actualUri.rawQuery)
+            ?: return EdgeAccessCallbackResult(EdgeAccessCallbackStatus.INVALID_REDIRECT_URI)
         val actualState = query["state"]
         if (actualState == null || !EdgeAccessAuthFlow.fixedTimeEqualsUtf8(state, actualState)) {
             return EdgeAccessCallbackResult(EdgeAccessCallbackStatus.STATE_MISMATCH)
@@ -238,7 +257,9 @@ class EdgeAccessAuthSession internal constructor(
 
         val errorCode = query["error"]
         if (!errorCode.isNullOrBlank()) {
-            consumed.set(true)
+            if (!consumed.compareAndSet(false, true)) {
+                return EdgeAccessCallbackResult(EdgeAccessCallbackStatus.REPLAY_DETECTED)
+            }
             return EdgeAccessCallbackResult(
                 status = EdgeAccessCallbackStatus.PROVIDER_ERROR,
                 errorCode = errorCode,

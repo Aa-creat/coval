@@ -40,6 +40,9 @@ public static class EdgeAccessAuthFlow
     private const int MaxVerifierLength = 128;
     private const int MaxAuthCodeLength = 2048;
 
+    private static readonly HashSet<string> UniqueQueryKeys = new(StringComparer.Ordinal)
+        { "state", "code", "error", "error_description" };
+
     public static string BuildWindowsLoopbackRedirectUri(int port)
     {
         if (port is < 1 or > 65535)
@@ -97,12 +100,17 @@ public static class EdgeAccessAuthFlow
         string codeChallenge,
         string? deviceId = null)
     {
-        if (!Uri.TryCreate(edgeBaseUrl, UriKind.Absolute, out Uri? baseUri) ||
+        if (string.IsNullOrWhiteSpace(edgeBaseUrl) ||
+            !Uri.TryCreate(edgeBaseUrl, UriKind.Absolute, out Uri? baseUri) ||
             !string.Equals(baseUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
             string.IsNullOrWhiteSpace(baseUri.Host) ||
-            !string.IsNullOrEmpty(baseUri.UserInfo))
+            !string.IsNullOrEmpty(baseUri.UserInfo) ||
+            !string.IsNullOrEmpty(baseUri.Query) ||
+            !string.IsNullOrEmpty(baseUri.Fragment) ||
+            !(string.IsNullOrEmpty(baseUri.AbsolutePath) || baseUri.AbsolutePath == "/") ||
+            !IsRawRootPath(edgeBaseUrl))
         {
-            throw new ArgumentException("Edge base URL must be a valid HTTPS origin without userinfo.", nameof(edgeBaseUrl));
+            throw new ArgumentException("Edge base URL must be a valid HTTPS root origin without userinfo, path, query, or fragment.", nameof(edgeBaseUrl));
         }
 
         if (!IsAllowedRedirectUri(redirectUri))
@@ -154,18 +162,26 @@ public static class EdgeAccessAuthFlow
 
     public static bool IsAllowedRedirectUri(string? redirectUri)
     {
-        if (string.IsNullOrWhiteSpace(redirectUri) || !Uri.TryCreate(redirectUri, UriKind.Absolute, out Uri? uri))
+        if (string.IsNullOrWhiteSpace(redirectUri) ||
+            !Uri.TryCreate(redirectUri, UriKind.Absolute, out Uri? uri) ||
+            !string.IsNullOrEmpty(uri.UserInfo) ||
+            !string.IsNullOrEmpty(uri.Query) ||
+            !string.IsNullOrEmpty(uri.Fragment))
             return false;
+
+        string rawPath = ExtractRawPath(redirectUri);
+        if (rawPath.Contains("..", StringComparison.Ordinal)) return false;
 
         if (string.Equals(uri.Scheme, "coval", StringComparison.OrdinalIgnoreCase) &&
             string.Equals(uri.Host, "edge-enroll", StringComparison.OrdinalIgnoreCase) &&
-            (string.IsNullOrEmpty(uri.AbsolutePath) || uri.AbsolutePath == "/"))
+            uri.Port == -1 &&
+            (string.IsNullOrEmpty(rawPath) || rawPath == "/"))
             return true;
 
         if (string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(uri.Host, "127.0.0.1", StringComparison.OrdinalIgnoreCase) &&
             uri.Port is >= 1 and <= 65535 &&
-            string.Equals(uri.AbsolutePath, "/cb", StringComparison.Ordinal))
+            string.Equals(rawPath, "/cb", StringComparison.Ordinal))
             return true;
 
         return false;
@@ -178,40 +194,84 @@ public static class EdgeAccessAuthFlow
         return ba.Length == bb.Length && CryptographicOperations.FixedTimeEquals(ba, bb);
     }
 
-    internal static Dictionary<string, string> ParseQueryString(string query)
+    internal static bool TryParseQueryString(string query, out Dictionary<string, string> map)
     {
-        var map = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (string.IsNullOrEmpty(query)) return map;
+        map = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (string.IsNullOrEmpty(query)) return true;
         string trimmed = query[0] == '?' ? query[1..] : query;
         foreach (string part in trimmed.Split('&', StringSplitOptions.RemoveEmptyEntries))
         {
             int eq = part.IndexOf('=');
-            if (eq < 0)
-            {
-                string keyOnly = Uri.UnescapeDataString(part.Replace('+', ' '));
-                map[keyOnly] = string.Empty;
-            }
-            else
-            {
-                string key = Uri.UnescapeDataString(part[..eq].Replace('+', ' '));
-                string val = Uri.UnescapeDataString(part[(eq + 1)..].Replace('+', ' '));
-                map[key] = val;
-            }
+            string rawKey = eq < 0 ? part : part[..eq];
+            string rawVal = eq < 0 ? string.Empty : part[(eq + 1)..];
+            if (!TryUnescapeFormComponent(rawKey, out string key) || !TryUnescapeFormComponent(rawVal, out string val))
+                return false;
+            if (UniqueQueryKeys.Contains(key) && map.ContainsKey(key))
+                return false;
+            map[key] = val;
         }
-        return map;
+        return true;
     }
 
     internal static string ToBase64Url(byte[] bytes) =>
         Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
-    internal static bool MatchesRedirectTarget(Uri expected, Uri actual) =>
-        string.Equals(expected.Scheme, actual.Scheme, StringComparison.OrdinalIgnoreCase) &&
-        string.Equals(expected.Host, actual.Host, StringComparison.OrdinalIgnoreCase) &&
-        expected.Port == actual.Port &&
-        string.Equals(expected.AbsolutePath, actual.AbsolutePath, StringComparison.Ordinal);
+    internal static bool MatchesRedirectTarget(Uri expected, string expectedRaw, Uri actual, string actualRaw)
+    {
+        if (!string.IsNullOrEmpty(actual.UserInfo) || !string.IsNullOrEmpty(actual.Fragment))
+            return false;
+        string expectedPath = ExtractRawPath(expectedRaw);
+        string actualPath = ExtractRawPath(actualRaw);
+        if (actualPath.Contains("..", StringComparison.Ordinal))
+            return false;
+        return string.Equals(expected.Scheme, actual.Scheme, StringComparison.OrdinalIgnoreCase) &&
+               string.Equals(expected.Host, actual.Host, StringComparison.OrdinalIgnoreCase) &&
+               expected.Port == actual.Port &&
+               string.Equals(expectedPath, actualPath, StringComparison.Ordinal);
+    }
 
     internal static bool IsValidAuthCode(string? code) =>
         !string.IsNullOrWhiteSpace(code) && code.Length <= MaxAuthCodeLength;
+
+    private static bool IsRawRootPath(string rawUri)
+    {
+        string path = ExtractRawPath(rawUri);
+        return string.IsNullOrEmpty(path) || path == "/";
+    }
+
+    private static string ExtractRawPath(string rawUri)
+    {
+        int schemeEnd = rawUri.IndexOf("://", StringComparison.Ordinal);
+        if (schemeEnd < 0) return string.Empty;
+        int authorityStart = schemeEnd + 3;
+        int queryOrFrag = rawUri.IndexOfAny(['?', '#'], authorityStart);
+        int end = queryOrFrag < 0 ? rawUri.Length : queryOrFrag;
+        int pathStart = rawUri.IndexOf('/', authorityStart, end - authorityStart);
+        return pathStart < 0 ? string.Empty : rawUri[pathStart..end];
+    }
+
+    private static bool TryUnescapeFormComponent(string raw, out string decoded)
+    {
+        decoded = string.Empty;
+        for (int i = 0; i < raw.Length; i++)
+        {
+            if (raw[i] == '%')
+            {
+                if (i + 2 >= raw.Length || !Uri.IsHexDigit(raw[i + 1]) || !Uri.IsHexDigit(raw[i + 2]))
+                    return false;
+                i += 2;
+            }
+        }
+        try
+        {
+            decoded = Uri.UnescapeDataString(raw.Replace('+', ' '));
+            return true;
+        }
+        catch (UriFormatException)
+        {
+            return false;
+        }
+    }
 }
 
 public sealed class EdgeAccessAuthSession
@@ -260,12 +320,14 @@ public sealed class EdgeAccessAuthSession
 
         if (string.IsNullOrWhiteSpace(callbackUri) ||
             !Uri.TryCreate(callbackUri, UriKind.Absolute, out Uri? actualUri) ||
-            !EdgeAccessAuthFlow.MatchesRedirectTarget(_expectedRedirect, actualUri))
+            !EdgeAccessAuthFlow.MatchesRedirectTarget(_expectedRedirect, RedirectUri, actualUri, callbackUri))
         {
             return new EdgeAccessCallbackResult(EdgeAccessCallbackStatus.InvalidRedirectUri);
         }
 
-        Dictionary<string, string> query = EdgeAccessAuthFlow.ParseQueryString(actualUri.Query);
+        if (!EdgeAccessAuthFlow.TryParseQueryString(actualUri.Query, out Dictionary<string, string> query))
+            return new EdgeAccessCallbackResult(EdgeAccessCallbackStatus.InvalidRedirectUri);
+
         if (!query.TryGetValue("state", out string? actualState) ||
             !EdgeAccessAuthFlow.FixedTimeEqualsUtf8(State, actualState))
         {
@@ -274,7 +336,8 @@ public sealed class EdgeAccessAuthSession
 
         if (query.TryGetValue("error", out string? errorCode) && !string.IsNullOrWhiteSpace(errorCode))
         {
-            Interlocked.Exchange(ref _consumed, 1);
+            if (Interlocked.Exchange(ref _consumed, 1) != 0)
+                return new EdgeAccessCallbackResult(EdgeAccessCallbackStatus.ReplayDetected);
             query.TryGetValue("error_description", out string? desc);
             return new EdgeAccessCallbackResult(
                 EdgeAccessCallbackStatus.ProviderError,
