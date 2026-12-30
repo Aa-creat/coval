@@ -18,7 +18,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 
 data class CvmdVideoFrame(
     val peerId: String,
@@ -44,8 +43,7 @@ object CvmdMediaTransport {
     const val OWNER_ALL = "all"
 
     private class OutboundPeerSession(
-        val peerId: String,
-        val sessionSeq: Long
+        val peerId: String
     ) {
         val owners: MutableSet<String> = ConcurrentHashMap.newKeySet()
         val sendQueue = LinkedBlockingQueue<CvmdVideoFrame>(64)
@@ -66,8 +64,6 @@ object CvmdMediaTransport {
     val activeIncomingPeers: StateFlow<Set<String>> = _activeIncomingPeers.asStateFlow()
     private val outboundLock = Any()
     private val outboundSessions = ConcurrentHashMap<String, OutboundPeerSession>()
-    private val outboundSessionSeq = AtomicLong(0L)
-    @Volatile private var incomingPeerId: String? = null
 
     fun addFrameListener(listener: (CvmdVideoFrame) -> Unit) {
         frameListeners.addIfAbsent(listener)
@@ -87,7 +83,7 @@ object CvmdMediaTransport {
         audioListeners.remove(listener)
     }
 
-    fun getIncomingPeerId(): String? = incomingPeerId ?: _activeIncomingPeers.value.firstOrNull()
+    fun getIncomingPeerId(): String? = _activeIncomingPeers.value.lastOrNull()
 
     fun startOutbound(context: Context, peerId: String, owner: String = OWNER_SCREEN_CAST) {
         synchronized(outboundLock) {
@@ -114,7 +110,7 @@ object CvmdMediaTransport {
                 return
             }
             android.util.Log.i("CovalCvmd", "startOutbound connecting to $host:$port for peer=$peerId owner=$owner")
-            val session = OutboundPeerSession(peerId, outboundSessionSeq.incrementAndGet())
+            val session = OutboundPeerSession(peerId)
             session.owners.add(owner)
             session.running.set(true)
             outboundSessions[peerId] = session
@@ -234,7 +230,7 @@ object CvmdMediaTransport {
                 existing.owners.add(owner)
                 return existing.sendQueue
             }
-            val session = OutboundPeerSession(peerId, outboundSessionSeq.incrementAndGet())
+            val session = OutboundPeerSession(peerId)
             session.owners.add(owner)
             session.running.set(true)
             outboundSessions[peerId] = session
@@ -247,7 +243,6 @@ object CvmdMediaTransport {
     }
 
     fun handleIncomingStream(context: Context, peerId: String, input: InputStream) {
-        incomingPeerId = peerId
         _activeIncomingPeers.update { it + peerId }
         val peerName = AndroidTrustStore.loadAll(context).firstOrNull { it.deviceId == peerId }?.deviceName
             ?: peerId.take(8)
@@ -277,9 +272,6 @@ object CvmdMediaTransport {
             lastCsdByPeer.remove(peerId)
             lastIdrByPeer.remove(peerId)
             _activeIncomingPeers.update { it - peerId }
-            if (incomingPeerId == peerId) {
-                incomingPeerId = _activeIncomingPeers.value.firstOrNull()
-            }
         }
     }
 }
