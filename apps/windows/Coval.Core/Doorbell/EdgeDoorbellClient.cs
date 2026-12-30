@@ -34,7 +34,7 @@ public sealed record EdgeWakeResult(int StatusCode, bool Accepted, int? RetryAft
 
 public sealed record EdgeTurnCredentialsResponse(
     [property: JsonPropertyName("iceUrls")] string[] IceUrls,
-    [property: JsonPropertyName("ttlSec")] int TtlSec);
+    [property: JsonPropertyName("ttlSec")] int? TtlSec = null);
 
 [JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(EdgeTicketIssueRequest))]
@@ -49,6 +49,7 @@ internal sealed partial class EdgeJsonContext : JsonSerializerContext;
 /// </summary>
 public sealed class EdgeDoorbellClient : IDisposable
 {
+    private const int MaxTurnCacheEntries = 64;
     private sealed record CachedTurnEntry(string[] IceUrls, long ExpiresAtMonoMs);
     private static readonly ConcurrentDictionary<string, CachedTurnEntry> TurnCache = new(StringComparer.Ordinal);
 
@@ -64,6 +65,14 @@ public sealed class EdgeDoorbellClient : IDisposable
     }
 
     public static void ClearTurnCache() => TurnCache.Clear();
+
+    public static int ComputeTurnCacheTtlSec(int? rawTtlSec)
+    {
+        int ttl = rawTtlSec ?? 3600;
+        if (ttl <= 0) return 0;
+        int cacheSec = Math.Min(3000, ttl - 600);
+        return cacheSec > 0 ? cacheSec : 0;
+    }
 
     internal static bool IsWakeAccepted(int statusCode, string? responseBody)
     {
@@ -176,11 +185,15 @@ public sealed class EdgeDoorbellClient : IDisposable
     {
         EnsureHttps(baseUri);
         Uri normalizedBase = EnsureTrailingSlash(baseUri);
-        string cacheKey = BuildTurnCacheKey(normalizedBase, bearerToken);
+        string cacheKey = BuildTurnCacheKey(normalizedBase, bearerToken, _ownedCert);
         long nowMonoMs = Environment.TickCount64;
-        if (TurnCache.TryGetValue(cacheKey, out CachedTurnEntry? cached) && nowMonoMs < cached.ExpiresAtMonoMs)
+        if (TurnCache.TryGetValue(cacheKey, out CachedTurnEntry? cached))
         {
-            return (string[])cached.IceUrls.Clone();
+            if (nowMonoMs < cached.ExpiresAtMonoMs)
+            {
+                return (string[])cached.IceUrls.Clone();
+            }
+            TurnCache.TryRemove(cacheKey, out _);
         }
 
         Uri target = new(normalizedBase, "v1/turn-credentials");
@@ -194,22 +207,43 @@ public sealed class EdgeDoorbellClient : IDisposable
         string body = await res.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         EdgeTurnCredentialsResponse? parsed = JsonSerializer.Deserialize(body, EdgeJsonContext.Default.EdgeTurnCredentialsResponse);
         string[] urls = parsed?.IceUrls ?? [];
-        if (urls.Length > 0)
+        int cacheSec = ComputeTurnCacheTtlSec(parsed?.TtlSec);
+        if (urls.Length > 0 && cacheSec > 0)
         {
-            int rawTtl = parsed is { TtlSec: > 0 } ? parsed.TtlSec : 3600;
-            int cacheSec = Math.Clamp(rawTtl - 600, 60, 3000);
-            TurnCache[cacheKey] = new CachedTurnEntry((string[])urls.Clone(), Environment.TickCount64 + cacheSec * 1000L);
+            long writeNowMs = Environment.TickCount64;
+            PruneTurnCache(writeNowMs);
+            TurnCache[cacheKey] = new CachedTurnEntry((string[])urls.Clone(), writeNowMs + cacheSec * 1000L);
         }
         return urls;
     }
 
-    private static string BuildTurnCacheKey(Uri normalizedBase, string? bearerToken)
+    private static void PruneTurnCache(long nowMonoMs)
+    {
+        foreach (KeyValuePair<string, CachedTurnEntry> kv in TurnCache)
+        {
+            if (nowMonoMs >= kv.Value.ExpiresAtMonoMs)
+            {
+                TurnCache.TryRemove(kv.Key, out _);
+            }
+        }
+        if (TurnCache.Count < MaxTurnCacheEntries) return;
+        foreach (KeyValuePair<string, CachedTurnEntry> kv in TurnCache)
+        {
+            TurnCache.TryRemove(kv.Key, out _);
+            if (TurnCache.Count < MaxTurnCacheEntries) break;
+        }
+    }
+
+    private static string BuildTurnCacheKey(Uri normalizedBase, string? bearerToken, X509Certificate2? clientCert)
     {
         string trimmed = bearerToken?.Trim() ?? string.Empty;
         string tokenId = trimmed.Length == 0
             ? "anon"
             : Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(trimmed)));
-        return $"{normalizedBase.AbsoluteUri}|{tokenId}";
+        string certId = clientCert is null
+            ? "nocert"
+            : clientCert.GetCertHashString(HashAlgorithmName.SHA256);
+        return $"{normalizedBase.AbsoluteUri}|{tokenId}|{certId}";
     }
 
     public async Task<EdgeTicketIssueResponse?> IssueWakeTicketAsync(

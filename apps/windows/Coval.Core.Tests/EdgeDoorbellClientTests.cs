@@ -120,4 +120,32 @@ public sealed class EdgeDoorbellClientTests
         Assert.Equal(1, turnCalls);
         EdgeDoorbellClient.ClearTurnCache();
     }
+
+    [Fact]
+    public async Task EdgeDoorbellClient_SkipsTurnCache_WhenTtlWithinSafetyMargin()
+    {
+        EdgeDoorbellClient.ClearTurnCache();
+        Assert.Equal(0, EdgeDoorbellClient.ComputeTurnCacheTtlSec(60));
+        Assert.Equal(0, EdgeDoorbellClient.ComputeTurnCacheTtlSec(600));
+        Assert.Equal(50, EdgeDoorbellClient.ComputeTurnCacheTtlSec(650));
+        Assert.Equal(3000, EdgeDoorbellClient.ComputeTurnCacheTtlSec(86400));
+
+        int turnCalls = 0;
+        using var http = new HttpClient(new StubHandler(_ =>
+        {
+            turnCalls++;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"iceUrls":["turn:short.example.com:3478"],"ttlSec":60}""")
+            };
+        }));
+
+        var client = new EdgeDoorbellClient(http);
+        var baseUri = new Uri("https://edge-short-ttl.example.com");
+        _ = await client.FetchTurnIceUrlsAsync(baseUri, "tok-short");
+        _ = await client.FetchTurnIceUrlsAsync(baseUri, "tok-short");
+
+        Assert.Equal(2, turnCalls);
+        EdgeDoorbellClient.ClearTurnCache();
+    }
 }

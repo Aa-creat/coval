@@ -3,9 +3,11 @@ package dev.coval.core.transport
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class EdgeDoorbellClientTest {
     @Test
@@ -49,11 +51,27 @@ class EdgeDoorbellClientTest {
     }
 
     @Test
-    fun parsesTurnIceUrlsAndTtlSec() {
+    fun parsesTurnIceUrlsAndComputesSafeTtl() {
         val (urls, ttlSec) = EdgeDoorbellClient.parseTurnResponse(
-            """{"iceUrls":["turn:a.example.com:3478","turns:b.example.com:5349"],"ttlSec":1800}"""
+            """{"ttlSec": 1800, "extra": "ignored", "iceUrls": ["turn:a.example.com:3478", "turns:b.example.com:5349"]}"""
         )
         assertArrayEquals(arrayOf("turn:a.example.com:3478", "turns:b.example.com:5349"), urls)
         assertEquals(1800, ttlSec)
+
+        assertEquals(0L, EdgeDoorbellClient.computeTurnCacheTtlSec(60))
+        assertEquals(0L, EdgeDoorbellClient.computeTurnCacheTtlSec(600))
+        assertEquals(50L, EdgeDoorbellClient.computeTurnCacheTtlSec(650))
+        assertEquals(3000L, EdgeDoorbellClient.computeTurnCacheTtlSec(86400))
+    }
+
+    @Test
+    fun turnCacheKeyIncorporatesClientCertIdentity() {
+        val f1 = File.createTempFile("coval-cert-a-", ".pfx").apply { writeText("cert-a"); deleteOnExit() }
+        val f2 = File.createTempFile("coval-cert-b-", ".pfx").apply { writeText("cert-b"); deleteOnExit() }
+        val k1 = EdgeDoorbellClient.buildTurnCacheKey("https://edge.example.com/", "tok", f1)
+        val k2 = EdgeDoorbellClient.buildTurnCacheKey("https://edge.example.com/", "tok", f2)
+        val kNone = EdgeDoorbellClient.buildTurnCacheKey("https://edge.example.com/", "tok", null)
+        assertNotEquals(k1, k2)
+        assertNotEquals(k1, kNone)
     }
 }
