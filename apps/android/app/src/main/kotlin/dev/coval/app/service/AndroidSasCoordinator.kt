@@ -31,6 +31,7 @@ object AndroidSasCoordinator {
         val client: LanTlsClient,
         val isInbound: Boolean,
         val onFinalized: () -> Unit,
+        var localConfirmSending: Boolean = false,
         var localConfirmed: Boolean = false,
         var remoteConfirmed: Boolean = false,
         var finalized: Boolean = false,
@@ -82,35 +83,43 @@ object AndroidSasCoordinator {
     fun confirmLocal(context: Context, peerId: String, sasCode: String): Boolean {
         val entry = pendingSas[peerId] ?: return false
         var shouldSend = false
-        var shouldFinalize = false
         synchronized(entry) {
             if (entry.closed.get() || entry.sasCode != sasCode) return false
-            if (!entry.localConfirmed) {
-                entry.localConfirmed = true
+            if (entry.finalized) return true
+            if (!entry.localConfirmed && !entry.localConfirmSending) {
+                entry.localConfirmSending = true
                 shouldSend = true
             }
-            shouldFinalize = entry.localConfirmed && entry.remoteConfirmed && !entry.finalized
         }
+        LivePeerRegistry.clearSasPrompt()
+        LivePeerRegistry.updatePairingState("已确认，等待对方确认「${entry.peerName}」")
         if (shouldSend) {
+            val appCtx = context.applicationContext
             Thread({
-                runCatching {
+                val sendResult = runCatching {
                     entry.client.sendControlJson(
                         buildFrame("pairing_confirm", JSONObject().put("sasCode", sasCode))
                     )
-                }.onFailure {
+                }
+                if (sendResult.isFailure) {
+                    synchronized(entry) { entry.localConfirmSending = false }
                     clearPending(peerId, entry.client)
                     runCatching { entry.client.close() }
+                    return@Thread
+                }
+                var shouldFinalize = false
+                synchronized(entry) {
+                    entry.localConfirmSending = false
+                    if (entry.closed.get()) return@Thread
+                    entry.localConfirmed = true
+                    shouldFinalize = entry.remoteConfirmed && !entry.finalized
+                }
+                if (shouldFinalize) {
+                    finalizeMutualTrust(appCtx, entry)
                 }
             }, "coval-sas-confirm").apply { isDaemon = true; start() }
         }
-        return if (shouldFinalize) {
-            finalizeMutualTrust(context, entry)
-            true
-        } else {
-            LivePeerRegistry.clearSasPrompt()
-            LivePeerRegistry.updatePairingState("已确认，等待对方确认「${entry.peerName}」")
-            false
-        }
+        return false
     }
 
     /** Returns true if the remote SAS matched the pending session; false on mismatch or missing session. */

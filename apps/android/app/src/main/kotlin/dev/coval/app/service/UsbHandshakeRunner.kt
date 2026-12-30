@@ -288,7 +288,10 @@ object UsbHandshakeRunner {
                         AndroidSasCoordinator.PendingAndroidSas(
                             peerId, hostName, platform, host, port,
                             requireNotNull(derivedSas), derivedPairSecretHex,
-                            live, isInbound = false, onFinalized = { ensureTrustedSynergyRegistered() }
+                            live, isInbound = false, onFinalized = {
+                                live.setReadTimeout(if (platform == "android" || platform == "tablet") LinkHeartbeat.MOBILE_READ_TIMEOUT_MS else IDLE_READ_TIMEOUT_MS)
+                                ensureTrustedSynergyRegistered()
+                            }
                         )
                     )
                 }

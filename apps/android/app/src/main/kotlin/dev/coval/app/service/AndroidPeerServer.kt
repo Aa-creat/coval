@@ -308,6 +308,7 @@ class AndroidPeerServer(
                                     client = conn,
                                     isInbound = true,
                                     onFinalized = {
+                                        conn.setReadTimeout(if (isMobilePeer) LinkHeartbeat.MOBILE_READ_TIMEOUT_MS else 40_000)
                                         activeInboundClients[peerId] = conn
                                         ensureTrustedSynergyRegistered()
                                     }
