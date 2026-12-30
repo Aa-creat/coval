@@ -68,10 +68,9 @@ export class SignalBoxDO {
         this.slot.answerBlob = body.blob;
       }
 
-      if (!this.alarmArmed) {
-        this.alarmArmed = true;
-        await this.state.storage.setAlarm(Date.now() + SIGNAL_TTL_MS);
-      }
+      // Always refresh the 30s TTL alarm on offer or answer writes so answer does not expire prematurely.
+      this.alarmArmed = true;
+      await this.state.storage.setAlarm(Date.now() + SIGNAL_TTL_MS);
 
       return secureJson({ status: "stored", role: body.role }, 200);
     }
@@ -127,8 +126,22 @@ export class SignalBoxDO {
     }
   }
 
-  async webSocketClose(ws: WebSocket): Promise<void> {
-    try { ws.close(1000, "closed"); } catch { }
+  async webSocketClose(ws: WebSocket, code = 1000, reason = "closed"): Promise<void> {
+    try { ws.close(code, reason); } catch { }
+    for (const peer of this.state.getWebSockets()) {
+      if (peer !== ws) {
+        try { peer.close(1001, "peer_disconnected"); } catch { }
+      }
+    }
+  }
+
+  async webSocketError(ws: WebSocket, _error?: unknown): Promise<void> {
+    try { ws.close(1011, "socket_error"); } catch { }
+    for (const peer of this.state.getWebSockets()) {
+      if (peer !== ws) {
+        try { peer.close(1001, "peer_error"); } catch { }
+      }
+    }
   }
 
   async alarm(): Promise<void> {
