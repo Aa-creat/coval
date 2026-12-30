@@ -23,6 +23,7 @@ internal static class ScreenCastConsentAndIndicator
     private static readonly ScreenCastConsentGate ConsentGate = new(ScreenCastConsentGate.DefaultPromptTimeoutMs);
     private static readonly object UiLock = new();
     private static Window? _indicatorWindow;
+    private static Action? _suppressIndicatorStopOnClose;
     private static Action<string>? _trayTooltipUpdater;
 
     public static void SetTrayTooltipUpdater(Action<string>? updater)
@@ -34,7 +35,7 @@ internal static class ScreenCastConsentAndIndicator
         Phase2SynergyHub hub,
         string peerId,
         string? sessionId,
-        Action<Phase2SynergyHub, TrustedPeerRecord> onApprovedStart)
+        Func<Phase2SynergyHub, TrustedPeerRecord, bool> onApprovedStart)
     {
         TrustedPeerRecord? trustedPeer = hub.TrustStore.ListTrusted().FirstOrDefault(p => p.DeviceId == peerId);
         CastConsentBeginResult begin = ConsentGate.TryBeginPrompt(
@@ -72,16 +73,33 @@ internal static class ScreenCastConsentAndIndicator
             return;
         }
 
-        await SendCastRespSafeAsync(hub, peerId, finalResp).ConfigureAwait(false);
-        if (decision.accepted)
-        {
-            Phase3MediaUiHelper.LogDiag($"Cast consent approved for {trustedPeer.DisplayName} (sid={pending.SessionId})");
-            onApprovedStart(hub, trustedPeer);
-        }
-        else
+        if (!decision.accepted)
         {
             Phase3MediaUiHelper.LogDiag($"Cast consent denied for {trustedPeer.DisplayName} (err={decision.error})");
+            await SendCastRespSafeAsync(hub, peerId, finalResp).ConfigureAwait(false);
+            return;
         }
+
+        Phase3MediaUiHelper.LogDiag($"Cast consent approved for {trustedPeer.DisplayName} (sid={pending.SessionId})");
+        bool started = false;
+        try
+        {
+            started = onApprovedStart(hub, trustedPeer);
+        }
+        catch (Exception ex)
+        {
+            Phase3MediaUiHelper.LogDiag($"Cast start EX for {trustedPeer.DisplayName}: {ex.GetType().Name}: {ex.Message}");
+        }
+
+        if (!started)
+        {
+            HideSharingIndicator(hub.UiDispatcher);
+            RtcSignalPayload failResp = ScreenCastConsentGate.BuildResponse(pending.SessionId, accepted: false, error: "capture_failed");
+            await SendCastRespSafeAsync(hub, peerId, failResp).ConfigureAwait(false);
+            return;
+        }
+
+        await SendCastRespSafeAsync(hub, peerId, finalResp).ConfigureAwait(false);
     }
 
     public static void ShowSharingIndicator(Phase2SynergyHub hub, string peerName, Action onStopRequested)
@@ -121,6 +139,7 @@ internal static class ScreenCastConsentAndIndicator
                 Padding = new Thickness(12, 4, 12, 4)
             };
             bool stopTriggered = false;
+            bool programmaticClose = false;
             stopBtn.Click += (_, _) =>
             {
                 if (stopTriggered) return;
@@ -134,14 +153,25 @@ internal static class ScreenCastConsentAndIndicator
             ConfigureAlwaysOnTopWindow(win, width: 430, height: 56, centerTop: true);
             win.Closed += (_, _) =>
             {
-                lock (UiLock) { if (ReferenceEquals(_indicatorWindow, win)) _indicatorWindow = null; }
-                if (!stopTriggered)
+                lock (UiLock)
+                {
+                    if (ReferenceEquals(_indicatorWindow, win))
+                    {
+                        _indicatorWindow = null;
+                        _suppressIndicatorStopOnClose = null;
+                    }
+                }
+                if (!stopTriggered && !programmaticClose)
                 {
                     stopTriggered = true;
                     onStopRequested();
                 }
             };
-            lock (UiLock) { _indicatorWindow = win; }
+            lock (UiLock)
+            {
+                _indicatorWindow = win;
+                _suppressIndicatorStopOnClose = () => programmaticClose = true;
+            }
             win.Activate();
         });
     }
@@ -151,7 +181,7 @@ internal static class ScreenCastConsentAndIndicator
         UpdateTrayTooltip(DefaultTrayTooltip);
         if (dq is null)
         {
-            lock (UiLock) { _indicatorWindow = null; }
+            lock (UiLock) { _indicatorWindow = null; _suppressIndicatorStopOnClose = null; }
             return;
         }
         dq.TryEnqueue(CloseIndicatorOnUiThread);
@@ -161,6 +191,8 @@ internal static class ScreenCastConsentAndIndicator
     {
         "consent_timeout" => "对端未在时限内确认屏幕共享请求",
         "consent_busy" => "对端正在处理其他共享请求，请稍后重试",
+        "capture_failed" => "对端启动屏幕采集失败",
+        "ui_unavailable" => "对端界面不可用，无法确认屏幕共享请求",
         _ => "对端已拒绝屏幕共享请求"
     };
 
@@ -173,13 +205,17 @@ internal static class ScreenCastConsentAndIndicator
     private static void CloseIndicatorOnUiThread()
     {
         Window? existing;
+        Action? suppress;
         lock (UiLock)
         {
             existing = _indicatorWindow;
+            suppress = _suppressIndicatorStopOnClose;
             _indicatorWindow = null;
+            _suppressIndicatorStopOnClose = null;
         }
         if (existing is not null)
         {
+            suppress?.Invoke();
             try { existing.Close(); } catch (Exception ex) { Phase3MediaUiHelper.LogDiag($"Close indicator EX: {ex.Message}"); }
         }
     }
@@ -192,56 +228,70 @@ internal static class ScreenCastConsentAndIndicator
         var tcs = new TaskCompletionSource<(bool Accepted, string? Error)>(TaskCreationOptions.RunContinuationsAsynchronously);
         bool enqueued = dq.TryEnqueue(() =>
         {
-            var win = new Window { Title = "Coval 屏幕共享请求" };
-            var panel = new StackPanel { Spacing = 14, Padding = new Thickness(22, 18, 22, 18) };
-            panel.Children.Add(new TextBlock
+            Window? win = null;
+            DispatcherQueueTimer? timer = null;
+            try
             {
-                Text = "允许共享电脑屏幕与声音？",
-                FontSize = 18,
-                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
-            });
-            panel.Children.Add(new TextBlock
-            {
-                Text = $"「{peerName}」请求查看你的电脑主屏幕画面并收听系统声音。如非本人操作，请立即拒绝。",
-                TextWrapping = TextWrapping.Wrap,
-                Opacity = 0.88
-            });
-
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 10 };
-            var denyBtn = new Button { Content = "拒绝", MinWidth = 96, CornerRadius = new CornerRadius(8) };
-            var allowBtn = AppLocalState.CreatePrimaryButton("允许共享");
-            allowBtn.MinWidth = 108;
-
-            void Complete(bool accepted, string? err)
-            {
-                if (tcs.TrySetResult((accepted, err)))
+                win = new Window { Title = "Coval 屏幕共享请求" };
+                var panel = new StackPanel { Spacing = 14, Padding = new Thickness(22, 18, 22, 18) };
+                panel.Children.Add(new TextBlock
                 {
-                    try { win.Close(); } catch (Exception ex) { Phase3MediaUiHelper.LogDiag($"Close consent window EX: {ex.Message}"); }
+                    Text = "允许共享电脑屏幕与声音？",
+                    FontSize = 18,
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
+                });
+                panel.Children.Add(new TextBlock
+                {
+                    Text = $"「{peerName}」请求查看你的电脑主屏幕画面并收听系统声音。如非本人操作，请立即拒绝。",
+                    TextWrapping = TextWrapping.Wrap,
+                    Opacity = 0.88
+                });
+
+                var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 10 };
+                var denyBtn = new Button { Content = "拒绝", MinWidth = 96, CornerRadius = new CornerRadius(8) };
+                var allowBtn = AppLocalState.CreatePrimaryButton("允许共享");
+                allowBtn.MinWidth = 108;
+
+                Window capturedWin = win;
+                void Complete(bool accepted, string? err)
+                {
+                    if (tcs.TrySetResult((accepted, err)))
+                    {
+                        try { capturedWin.Close(); } catch (Exception ex) { Phase3MediaUiHelper.LogDiag($"Close consent window EX: {ex.Message}"); }
+                    }
                 }
+
+                denyBtn.Click += (_, _) => Complete(false, "user_denied");
+                allowBtn.Click += (_, _) => Complete(true, null);
+                actions.Children.Add(denyBtn);
+                actions.Children.Add(allowBtn);
+                panel.Children.Add(actions);
+
+                win.Content = panel;
+                ConfigureAlwaysOnTopWindow(win, width: 440, height: 210, centerTop: false);
+                win.Closed += (_, _) => tcs.TrySetResult((false, "user_denied"));
+
+                timer = dq.CreateTimer();
+                DispatcherQueueTimer capturedTimer = timer;
+                timer.Interval = timeout;
+                timer.IsRepeating = false;
+                timer.Tick += (_, _) =>
+                {
+                    capturedTimer.Stop();
+                    Complete(false, "consent_timeout");
+                };
+                timer.Start();
+                win.Closed += (_, _) => capturedTimer.Stop();
+
+                win.Activate();
             }
-
-            denyBtn.Click += (_, _) => Complete(false, "user_denied");
-            allowBtn.Click += (_, _) => Complete(true, null);
-            actions.Children.Add(denyBtn);
-            actions.Children.Add(allowBtn);
-            panel.Children.Add(actions);
-
-            win.Content = panel;
-            ConfigureAlwaysOnTopWindow(win, width: 440, height: 210, centerTop: false);
-            win.Closed += (_, _) => tcs.TrySetResult((false, "user_denied"));
-
-            var timer = dq.CreateTimer();
-            timer.Interval = timeout;
-            timer.IsRepeating = false;
-            timer.Tick += (_, _) =>
+            catch (Exception ex)
             {
-                timer.Stop();
-                Complete(false, "consent_timeout");
-            };
-            timer.Start();
-            win.Closed += (_, _) => timer.Stop();
-
-            win.Activate();
+                Phase3MediaUiHelper.LogDiag($"Show consent window EX: {ex.GetType().Name}: {ex.Message}");
+                try { timer?.Stop(); } catch { }
+                try { win?.Close(); } catch { }
+                tcs.TrySetResult((false, "ui_unavailable"));
+            }
         });
 
         if (!enqueued)

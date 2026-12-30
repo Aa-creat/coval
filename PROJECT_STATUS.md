@@ -82,7 +82,7 @@
 
 - **2026-12-30（`#115` P0-4 Windows `cast_request` 显式前台授权弹窗与常驻共享指示器 — `fix/audit-p0-windows-cast-consent`）**：
   - **协议契约补齐**：[spec/protocol.md](spec/protocol.md) §5 增补 `cast_request` / `cast_resp` 显式授权控制信令契约，明确双端严禁静默开启抓屏或系统内录。
-  - **默认拒绝门禁与常驻指示器**：新增 [ScreenCastConsentGate.cs](apps/windows/Coval.Core/Media/ScreenCastConsentGate.cs)（单调时钟 30s 超时防挂死、未信任对端直接拒收、防并发弹窗洪泛 `consent_busy`）与 [ScreenCastConsentAndIndicator.cs](apps/windows/Coval.App/ScreenCastConsentAndIndicator.cs)（前台置顶授权弹窗，支持托盘后台驻留时独立唤起、关闭/超时默认拒绝并回发 `cast_resp`；共享期间置顶显示“正在共享电脑屏幕与声音 + 一键停止”指示条并联动 [WindowsTrayHost.cs](apps/windows/Coval.App/WindowsTrayHost.cs) 托盘悬浮提示）；[Phase3MediaUiHelper.cs](apps/windows/Coval.App/Phase3MediaUiHelper.cs) 彻底移除 `cast_request` 静默推流路径并处理 `cast_resp`。
+  - **默认拒绝门禁与常驻指示器**：新增 [ScreenCastConsentGate.cs](apps/windows/Coval.Core/Media/ScreenCastConsentGate.cs)（单调时钟 30s 超时防挂死、未信任对端直接拒收、防并发弹窗洪泛 `consent_busy`）与 [ScreenCastConsentAndIndicator.cs](apps/windows/Coval.App/ScreenCastConsentAndIndicator.cs)（前台置顶授权弹窗，支持托盘后台驻留时独立唤起、UI 异常 `try/catch` 兜底回发 `ui_unavailable`、关闭/超时默认拒绝并回发 `cast_resp`；同意后先尝试启动采编并捕获失败回发 `capture_failed`，启动成功再回发 `accepted=true`；共享期间置顶显示“正在共享电脑屏幕与声音 + 一键停止”指示条并区分程序化关闭与用户手动关闭，同步联动 [WindowsTrayHost.cs](apps/windows/Coval.App/WindowsTrayHost.cs) 托盘悬浮提示）；[Phase3MediaUiHelper.cs](apps/windows/Coval.App/Phase3MediaUiHelper.cs) 彻底移除 `cast_request` 静默推流路径并处理 `cast_resp`。
   - **测试覆盖**：新增 [Phase3CastConsentTests.cs](apps/windows/Coval.Core.Tests/Phase3CastConsentTests.cs) 覆盖未信任拦截、显式同意/拒绝、并发 `consent_busy` 与单调时钟超时恢复。
 
 - **2026-12-30（`#115` P0-3 Windows 虚拟摄像头生命周期与 COM 注册路径防提权加固 — `fix/audit-p0-virtualcam-lifecycle-lpe`）**：
