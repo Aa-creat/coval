@@ -140,18 +140,42 @@ public sealed class RtcPeerSession : IDisposable
         return TrySendControl(payload);
     }
 
+    public const int MaxNativeMessageBytes = 1024 * 1024;
+
     public static unsafe byte[]? CopyNativeMessagePayload(nint msgPtr, int size)
     {
-        if (msgPtr == 0 || size == 0) return null;
+        if (msgPtr == 0 || size == 0 || size == int.MinValue) return null;
         if (size > 0)
         {
+            if (size > MaxNativeMessageBytes) return null;
             byte[] copy = new byte[size];
             new ReadOnlySpan<byte>((void*)msgPtr, size).CopyTo(copy);
             return copy;
         }
-        // libdatachannel passes size < 0 for null-terminated UTF-8 text frames.
-        string? text = Marshal.PtrToStringUTF8(msgPtr);
-        return string.IsNullOrEmpty(text) ? null : Encoding.UTF8.GetBytes(text);
+
+        // libdatachannel rtcMessageCallbackFunc passes size < 0 for null-terminated UTF-8 text frames:
+        // size < -1 conveys -(strlen + 1); size == -1 requires bounded NUL scan. Copy raw bytes directly.
+        byte* ptr = (byte*)msgPtr;
+        int len;
+        if (size < -1)
+        {
+            int maxLen = (-size) - 1;
+            if (maxLen <= 0 || maxLen > MaxNativeMessageBytes) return null;
+            ReadOnlySpan<byte> bounded = new(ptr, maxLen);
+            int nul = bounded.IndexOf((byte)0);
+            len = nul >= 0 ? nul : maxLen;
+        }
+        else
+        {
+            len = 0;
+            while (len < MaxNativeMessageBytes && ptr[len] != 0) len++;
+            if (len >= MaxNativeMessageBytes && ptr[len] != 0) return null;
+        }
+
+        if (len <= 0) return null;
+        byte[] textBytes = new byte[len];
+        new ReadOnlySpan<byte>(ptr, len).CopyTo(textBytes);
+        return textBytes;
     }
 
     public bool TrySendVideoWithBackoff(ReadOnlySpan<byte> packet, WanBackoffScheduler scheduler)
@@ -353,10 +377,10 @@ public sealed class RtcPeerSession : IDisposable
         try
         {
             if (msgPtr == 0 || size == 0 || !ChannelTable.TryGetValue(dc, out RtcPeerSession? sess)) return;
-            byte[]? copy = CopyNativeMessagePayload(msgPtr, size);
-            if (copy is null || copy.Length == 0) return;
             string ch = dc == Volatile.Read(ref sess._videoDcId) ? "video-main" : dc == Volatile.Read(ref sess._audioDcId) ? "audio-main" : "media-ctrl";
             if (size < 0 && ch != "media-ctrl") return;
+            byte[]? copy = CopyNativeMessagePayload(msgPtr, size);
+            if (copy is null || copy.Length == 0) return;
             sess.BinaryMessageReceived?.Invoke(ch, copy);
         }
         catch { }

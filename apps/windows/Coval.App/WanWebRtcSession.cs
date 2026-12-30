@@ -255,7 +255,11 @@ internal sealed class WanWebRtcSession : IDisposable
                 await Task.Delay(25, ct).ConfigureAwait(false);
             }
             // Pace during media congestion, then send atomic control frames directly so >32 KiB envelopes are never dropped.
-            _ = _rtc.TrySendControl(utf8);
+            if (!_rtc.TrySendControl(utf8))
+            {
+                System.Diagnostics.Trace.TraceWarning(
+                    $"[WanWebRtcSession] TrySendControl failed: peer={_peerId}, type={env.Type}, payloadBytes={utf8.Length}, ctrlOpen={_rtc.IsControlOpen}");
+            }
         }
         finally
         {
