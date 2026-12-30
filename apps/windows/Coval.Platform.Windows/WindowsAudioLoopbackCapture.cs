@@ -113,6 +113,8 @@ public sealed unsafe partial class WindowsAudioLoopbackCapture : IDisposable
             int outOffset = 0;
             double resampleStep = (double)srcRate / TargetSampleRate;
             double resamplePos = 0.0;
+            short prevL = 0, prevR = 0;
+            bool hasPrev = false;
 
             while (!ct.IsCancellationRequested && _running)
             {
@@ -136,29 +138,52 @@ public sealed unsafe partial class WindowsAudioLoopbackCapture : IDisposable
                     {
                         bool silent = (flags & AudclntBufferflagsSilent) != 0 || pData == null;
                         int frames = (int)numFrames;
-                        while (resamplePos < frames)
+                        if (frames > 0)
                         {
-                            int srcIdx = (int)resamplePos;
-                            short l = 0, r = 0;
-                            if (!silent)
+                            // Delay interpolation by 1 source frame (stop at frames - 1) so resamplePos -= frames
+                            // enters the next packet in [-1, 0), bridging prevL/prevR -> frame[0] with zero ZOH step.
+                            while (resamplePos < frames - 1)
                             {
-                                ReadStereoSample(pData, srcIdx, srcCh, isFloat, pMix->BitsPerSample, out l, out r);
+                                short l = 0, r = 0;
+                                if (!silent || (hasPrev && resamplePos < 0.0))
+                                {
+                                    int idx0 = (int)Math.Floor(resamplePos);
+                                    double frac = resamplePos - idx0;
+                                    short l0, r0, l1, r1;
+                                    if (idx0 < 0)
+                                    {
+                                        l0 = hasPrev ? prevL : (short)0;
+                                        r0 = hasPrev ? prevR : (short)0;
+                                        if (silent) { l1 = 0; r1 = 0; }
+                                        else ReadStereoSample(pData, 0, srcCh, isFloat, pMix->BitsPerSample, out l1, out r1);
+                                    }
+                                    else
+                                    {
+                                        ReadStereoSample(pData, idx0, srcCh, isFloat, pMix->BitsPerSample, out l0, out r0);
+                                        ReadStereoSample(pData, idx0 + 1, srcCh, isFloat, pMix->BitsPerSample, out l1, out r1);
+                                    }
+                                    l = (short)Math.Clamp((int)Math.Round(l0 + (l1 - l0) * frac), short.MinValue, short.MaxValue);
+                                    r = (short)Math.Clamp((int)Math.Round(r0 + (r1 - r0) * frac), short.MinValue, short.MaxValue);
+                                }
+                                outAccum[outOffset++] = (byte)(l & 0xFF);
+                                outAccum[outOffset++] = (byte)((l >> 8) & 0xFF);
+                                outAccum[outOffset++] = (byte)(r & 0xFF);
+                                outAccum[outOffset++] = (byte)((r >> 8) & 0xFF);
+                                if (outOffset >= ChunkBytes)
+                                {
+                                    byte[] copy = new byte[ChunkBytes];
+                                    Buffer.BlockCopy(outAccum, 0, copy, 0, ChunkBytes);
+                                    long monoUs = Stopwatch.GetTimestamp() * 1_000_000L / Stopwatch.Frequency;
+                                    _onPcmChunk(copy, TargetSampleRate, TargetChannels, monoUs);
+                                    outOffset = 0;
+                                }
+                                resamplePos += resampleStep;
                             }
-                            outAccum[outOffset++] = (byte)(l & 0xFF);
-                            outAccum[outOffset++] = (byte)((l >> 8) & 0xFF);
-                            outAccum[outOffset++] = (byte)(r & 0xFF);
-                            outAccum[outOffset++] = (byte)((r >> 8) & 0xFF);
-                            if (outOffset >= ChunkBytes)
-                            {
-                                byte[] copy = new byte[ChunkBytes];
-                                Buffer.BlockCopy(outAccum, 0, copy, 0, ChunkBytes);
-                                long monoUs = Stopwatch.GetTimestamp() * 1_000_000L / Stopwatch.Frequency;
-                                _onPcmChunk(copy, TargetSampleRate, TargetChannels, monoUs);
-                                outOffset = 0;
-                            }
-                            resamplePos += resampleStep;
+                            if (silent) { prevL = 0; prevR = 0; }
+                            else ReadStereoSample(pData, frames - 1, srcCh, isFloat, pMix->BitsPerSample, out prevL, out prevR);
+                            hasPrev = true;
+                            resamplePos -= frames;
                         }
-                        resamplePos -= frames;
                     }
                     finally
                     {

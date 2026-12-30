@@ -38,9 +38,32 @@ bool DxgiDesktopCapture::Init(int* outSrcW, int* outSrcH) {
 
     ComPtr<IDXGIDevice> dxgiDev;
     ComPtr<IDXGIAdapter> adapter;
-    ComPtr<IDXGIOutput> output;
-    if (FAILED(_device.As(&dxgiDev)) || FAILED(dxgiDev->GetAdapter(&adapter)) ||
-        FAILED(adapter->EnumOutputs(0, &output)) || FAILED(output.As(&_output1))) {
+    if (FAILED(_device.As(&dxgiDev)) || FAILED(dxgiDev->GetAdapter(&adapter))) {
+        Reset();
+        return false;
+    }
+
+    // Prefer the Windows primary monitor so capture matches MOUSEEVENTF_ABSOLUTE primary-monitor input coordinates.
+    ComPtr<IDXGIOutput> selectedOutput;
+    ComPtr<IDXGIOutput> fallbackOutput;
+    for (UINT idx = 0;; ++idx) {
+        ComPtr<IDXGIOutput> candidate;
+        if (FAILED(adapter->EnumOutputs(idx, &candidate)) || !candidate) break;
+        DXGI_OUTPUT_DESC od{};
+        if (FAILED(candidate->GetDesc(&od)) || !od.AttachedToDesktop) continue;
+        if (!fallbackOutput) fallbackOutput = candidate;
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (od.Monitor && GetMonitorInfoW(od.Monitor, &mi) && (mi.dwFlags & MONITORINFOF_PRIMARY)) {
+            selectedOutput = candidate;
+            break;
+        }
+        if (!selectedOutput && od.DesktopCoordinates.left == 0 && od.DesktopCoordinates.top == 0) {
+            selectedOutput = candidate;
+        }
+    }
+    if (!selectedOutput) selectedOutput = fallbackOutput;
+    if (!selectedOutput || FAILED(selectedOutput.As(&_output1))) {
         Reset();
         return false;
     }
