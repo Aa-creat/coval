@@ -399,8 +399,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
         catch { return default; } finally { pending.TryRemove(reqId, out _); }
     }
 
-    public Task<VfsStatResultPayload?> RequestRemoteVfsStatAsync(string peerId, string posixPath) =>
-        SendVfsRpcAsync(peerId, "vstq", "vfs_stat", JsonSerializer.SerializeToElement(new VfsStatRequestPayload(ClipboardGuard.NormalizeSafePosixPath(posixPath)), Phase2JsonContext.Default.VfsStatRequestPayload), _pendingVfsStat);
+    public Task<VfsStatResultPayload?> RequestRemoteVfsStatAsync(string peerId, string posixPath) => SendVfsRpcAsync(peerId, "vstq", "vfs_stat", JsonSerializer.SerializeToElement(new VfsStatRequestPayload(ClipboardGuard.NormalizeSafePosixPath(posixPath)), Phase2JsonContext.Default.VfsStatRequestPayload), _pendingVfsStat);
 
     public async Task<VfsReadResultPayload?> RequestRemoteVfsReadAsync(string peerId, string posixPath, long offset, int length, bool skipCvdt = false)
     {
@@ -408,15 +407,13 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
         return await SendVfsRpcAsync(peerId, "vfrq", "vfs_read", JsonSerializer.SerializeToElement(new VfsReadRequestPayload(ClipboardGuard.NormalizeSafePosixPath(posixPath), offset, length), Phase2JsonContext.Default.VfsReadRequestPayload), _pendingVfsRead).ConfigureAwait(false);
     }
 
-    private async Task<bool> RequestRemoteVfsMutateAsync(string peerId, VfsMutateRequestPayload req) =>
-        (await SendVfsRpcAsync(peerId, "vfmq", "vfs_mutate", JsonSerializer.SerializeToElement(req, Phase2JsonContext.Default.VfsMutateRequestPayload), _pendingVfsMutate).ConfigureAwait(false))?.Ok == true;
+    private async Task<bool> RequestRemoteVfsMutateAsync(string peerId, VfsMutateRequestPayload req) => (await SendVfsRpcAsync(peerId, "vfmq", "vfs_mutate", JsonSerializer.SerializeToElement(req, Phase2JsonContext.Default.VfsMutateRequestPayload), _pendingVfsMutate).ConfigureAwait(false))?.Ok == true;
 
     public string GetSynergyFeedSignature() { lock (_clipLock) { PruneExpiredClipboardsLocked(); return _feedVersion.ToString(); } }
 
     public ScrollViewer BuildFeaturesView(IReadOnlyList<TrustedPeerRecord> trustedPeers, Func<string, bool> isOnline)
     {
-        List<DeviceClipboardState> items;
-        List<RemoteNotificationItem> notifs;
+        List<DeviceClipboardState> items; List<RemoteNotificationItem> notifs;
         lock (_clipLock) { PruneExpiredClipboardsLocked(); items = [.. _clipItems]; notifs = [.. _notifications]; }
         return SynergyHubViewBuilder.Build(this, trustedPeers, isOnline, items, notifs);
     }
@@ -441,11 +438,8 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
         if (changed) _feedVersion++;
     }
 
-    public ValueTask SendMediaSignalAsync(string peerId, RtcSignalPayload signal) =>
-        new(TrySendPeerControlAsync(peerId, MediaHub.BuildSignalEnvelope(signal, MonotonicClock.NowMs()), CancellationToken.None));
-
-    public ValueTask SendInputEventAsync(string peerId, InputEventPayload input) =>
-        new(TrySendPeerControlAsync(peerId, MediaHub.BuildInputEnvelope(input, MonotonicClock.NowMs()), CancellationToken.None));
+    public ValueTask SendMediaSignalAsync(string peerId, RtcSignalPayload signal) => new(TrySendPeerControlAsync(peerId, MediaHub.BuildSignalEnvelope(signal, MonotonicClock.NowMs()), CancellationToken.None));
+    public ValueTask SendInputEventAsync(string peerId, InputEventPayload input) => new(TrySendPeerControlAsync(peerId, MediaHub.BuildInputEnvelope(input, MonotonicClock.NowMs()), CancellationToken.None));
 
     public void Dispose() { Phase3MediaUiHelper.DetachRuntime(); foreach (var cts in _pendingUnmounts.Values) { try { cts.Cancel(); cts.Dispose(); } catch { } } _pendingUnmounts.Clear(); if (_clipboardHooked) { Clipboard.ContentChanged -= OnLocalClipboardChanged; Clipboard.HistoryChanged -= OnLocalClipboardHistoryChanged; _clipboardHooked = false; } _winFspHost.Dispose(); _cvdtPool.Dispose(); }
 }
