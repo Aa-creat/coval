@@ -169,7 +169,7 @@ public sealed class RtcPeerSession : IDisposable
         {
             len = 0;
             while (len < MaxNativeMessageBytes && ptr[len] != 0) len++;
-            if (len >= MaxNativeMessageBytes && ptr[len] != 0) return null;
+            if (len >= MaxNativeMessageBytes) return null;
         }
 
         if (len <= 0) return null;
