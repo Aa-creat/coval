@@ -5,9 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.inputmethodservice.InputMethodService
-import android.os.Build
 import android.os.SystemClock
 import android.view.KeyEvent
+import androidx.core.content.ContextCompat
 import dev.coval.app.service.AndroidSynergyHub
 
 /**
@@ -30,12 +30,7 @@ class BridgeInputMethodService : InputMethodService() {
         super.onCreate()
         activeInstance = this
         val filter = IntentFilter(ACTION_IME_IPC)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(ipcReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("UnspecifiedRegisterReceiverFlag")
-            registerReceiver(ipcReceiver, filter)
-        }
+        ContextCompat.registerReceiver(this, ipcReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
     override fun onDestroy() {

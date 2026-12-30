@@ -156,7 +156,11 @@ std::string ExtractIpLiteral(const struct sockaddr* addr) {
         }
     } else if (addr->sa_family == AF_INET6) {
         const auto* sin6 = reinterpret_cast<const struct sockaddr_in6*>(addr);
-        if (inet_ntop(AF_INET6, &sin6->sin6_addr, buf, sizeof(buf))) {
+        if (IN6_IS_ADDR_V4MAPPED(&sin6->sin6_addr)) {
+            if (inet_ntop(AF_INET, sin6->sin6_addr.s6_addr + 12, buf, sizeof(buf))) {
+                return std::string(buf);
+            }
+        } else if (inet_ntop(AF_INET6, &sin6->sin6_addr, buf, sizeof(buf))) {
             return std::string(buf);
         }
     }

@@ -149,7 +149,8 @@ internal object AndroidLocalVfsHandler {
                         if (isProtectedSystemPath(safePath)) {
                             errMsg = "禁止删除根目录或系统受保护目录"
                         } else {
-                            ok = if (target.isDirectory) target.deleteRecursively() else target.delete()
+                            val rootPrefix = runCatching { Environment.getExternalStorageDirectory().canonicalPath + File.separator }.getOrDefault("")
+                            ok = rootPrefix.isNotEmpty() && deleteSafeWithinRoot(rootPrefix, target)
                         }
                     }
                     "rename" -> {
@@ -174,7 +175,7 @@ internal object AndroidLocalVfsHandler {
                             } else {
                                 target.parentFile?.mkdirs()
                                 RandomAccessFile(target, "rw").use { raf ->
-                                    if (offset == 0L) raf.setLength(0L)
+                                    if (offset == 0L && reqPayload?.optBoolean("truncate", false) == true) raf.setLength(0L)
                                     raf.seek(offset)
                                     raf.write(data)
                                 }
