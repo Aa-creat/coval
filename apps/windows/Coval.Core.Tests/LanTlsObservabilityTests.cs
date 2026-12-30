@@ -41,10 +41,24 @@ public sealed class LanTlsObservabilityTests
             expectedRemoteDeviceId: serverIdentity.DeviceId);
         await using LanTlsSessionTransport server = await acceptTask;
 
+        TlsCipherSuite expectedSuite = client.NegotiatedCipherSuite;
+        string expectedSummary = client.NegotiatedTlsSummary;
+
         Assert.Equal(SslProtocols.Tls13, client.NegotiatedProtocol);
         Assert.Equal(SslProtocols.Tls13, server.NegotiatedProtocol);
-        Assert.Equal(client.NegotiatedCipherSuite, server.NegotiatedCipherSuite);
-        Assert.StartsWith("Tls13/", client.NegotiatedTlsSummary, StringComparison.Ordinal);
-        Assert.Equal(client.NegotiatedTlsSummary, server.NegotiatedTlsSummary);
+        Assert.Equal(expectedSuite, server.NegotiatedCipherSuite);
+        Assert.StartsWith("Tls13/", expectedSummary, StringComparison.Ordinal);
+        Assert.Equal(expectedSummary, server.NegotiatedTlsSummary);
+
+        // Cached TLS metadata must remain readable without throwing ObjectDisposedException after disposal.
+        await client.DisposeAsync();
+        await server.DisposeAsync();
+
+        Assert.Equal(SslProtocols.Tls13, client.NegotiatedProtocol);
+        Assert.Equal(SslProtocols.Tls13, server.NegotiatedProtocol);
+        Assert.Equal(expectedSuite, client.NegotiatedCipherSuite);
+        Assert.Equal(expectedSuite, server.NegotiatedCipherSuite);
+        Assert.Equal(expectedSummary, client.NegotiatedTlsSummary);
+        Assert.Equal(expectedSummary, server.NegotiatedTlsSummary);
     }
 }

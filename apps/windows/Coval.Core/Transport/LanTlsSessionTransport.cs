@@ -26,9 +26,9 @@ public sealed class LanTlsSessionTransport : ISessionTransport
     public Stream RawStream => _sslStream;
     public bool IsMediaStreamingActive { get; set; }
     public bool IsConnected => _tcpClient.Connected && _sslStream.IsAuthenticated;
-    public SslProtocols NegotiatedProtocol => _sslStream.SslProtocol;
-    public TlsCipherSuite NegotiatedCipherSuite => _sslStream.NegotiatedCipherSuite;
-    public string NegotiatedTlsSummary => FormatNegotiatedTlsSummary(_sslStream.SslProtocol, _sslStream.NegotiatedCipherSuite);
+    public SslProtocols NegotiatedProtocol { get; }
+    public TlsCipherSuite NegotiatedCipherSuite { get; }
+    public string NegotiatedTlsSummary { get; }
 
     public static string FormatNegotiatedTlsSummary(SslProtocols protocol, TlsCipherSuite cipherSuite) =>
         $"{protocol}/{cipherSuite}";
@@ -45,6 +45,9 @@ public sealed class LanTlsSessionTransport : ISessionTransport
         LinkKind = linkKind;
         RemoteSpkiFingerprint = remoteSpkiFp;
         PeerDeviceId = Convert.ToHexStringLower(remoteSpkiFp);
+        NegotiatedProtocol = sslStream.SslProtocol;
+        NegotiatedCipherSuite = sslStream.NegotiatedCipherSuite;
+        NegotiatedTlsSummary = FormatNegotiatedTlsSummary(NegotiatedProtocol, NegotiatedCipherSuite);
     }
 
     public static async Task<LanTlsSessionTransport> ConnectAsync(
