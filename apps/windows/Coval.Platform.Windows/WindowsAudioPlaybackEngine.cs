@@ -19,6 +19,7 @@ public sealed unsafe partial class WindowsAudioPlaybackEngine : IDisposable
     private int _sampleRate;
     private int _channels;
     private AudioDriftResampler? _resampler;
+    private short[] _resampleScratch = [];
     private GCHandle[] _bufHandles = [];
     private byte[][] _buffers = [];
     private WaveHdr* _headers;
@@ -32,11 +33,31 @@ public sealed unsafe partial class WindowsAudioPlaybackEngine : IDisposable
         set => _muted = value;
     }
 
+    public static int AlignPcm16ByteLength(int byteLength, int channels)
+    {
+        if (byteLength <= 0 || channels < 1 || channels > 2) return 0;
+        int frameBytes = channels * sizeof(short);
+        return (byteLength / frameBytes) * frameBytes;
+    }
+
+    public static int ComputeResampleBufferSamples(int inputSamples, int channels, double ratio)
+    {
+        if (inputSamples <= 0 || channels < 1 || channels > 2) return 0;
+        int inputFrames = inputSamples / channels;
+        if (inputFrames <= 0) return 0;
+        double clampedRatio = double.IsFinite(ratio) ? Math.Clamp(ratio, 0.5, 2.0) : 1.0;
+        int maxFrames = (int)Math.Ceiling(inputFrames / clampedRatio) + 8;
+        return maxFrames * channels;
+    }
+
     public void EnqueuePcm16(ReadOnlySpan<byte> pcmBytes, int sampleRate, int channels)
     {
-        if (_disposed || _muted || pcmBytes.Length < 4) return;
+        if (_disposed || _muted) return;
         int sr = Math.Clamp(sampleRate <= 0 ? 48_000 : sampleRate, 8_000, 96_000);
         int ch = Math.Clamp(channels <= 0 ? 2 : channels, 1, 2);
+        int alignedBytes = AlignPcm16ByteLength(pcmBytes.Length, ch);
+        if (alignedBytes < ch * sizeof(short)) return;
+        pcmBytes = pcmBytes[..alignedBytes];
 
         lock (_lock)
         {
@@ -55,9 +76,10 @@ public sealed unsafe partial class WindowsAudioPlaybackEngine : IDisposable
             };
 
             ReadOnlySpan<short> inSamples = MemoryMarshal.Cast<byte, short>(pcmBytes);
-            int maxOutSamples = inSamples.Length + ch * 8;
-            short[] resampled = new short[maxOutSamples];
-            int outSamples = _resampler!.Resample(inSamples, ratio, resampled);
+            int maxOutSamples = ComputeResampleBufferSamples(inSamples.Length, ch, ratio);
+            if (_resampleScratch.Length < maxOutSamples) _resampleScratch = new short[maxOutSamples];
+            short[] resampled = _resampleScratch;
+            int outSamples = _resampler!.Resample(inSamples, ratio, resampled.AsSpan(0, maxOutSamples));
             if (outSamples <= 0) return;
 
             int outBytes = outSamples * sizeof(short);
@@ -186,6 +208,7 @@ public sealed unsafe partial class WindowsAudioPlaybackEngine : IDisposable
         }
         _bufHandles = [];
         _buffers = [];
+        _resampleScratch = [];
         _resampler = null;
     }
 
