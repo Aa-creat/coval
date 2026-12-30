@@ -129,12 +129,13 @@ jobs:
         run: |
           cmake -S apps/windows/native -B apps/windows/build-native -A x64
           cmake --build apps/windows/build-native --config Release
-          $screenEncSrc = "apps/windows/build-native/Release/Coval.ScreenEnc.dll"
-          if (-not (Test-Path $screenEncSrc)) {
-            Write-Error "Missing required native DLL after CMake build: $screenEncSrc"
-            exit 1
+          foreach ($dll in @("Coval.ScreenEnc.dll", "Coval.ShellExt.dll", "Coval.VirtualCamSource.dll")) {
+            $src = "apps/windows/build-native/$dll"
+            if (-not (Test-Path $src)) {
+              Write-Error "Missing required native /MT DLL after CMake build: $src"
+              exit 1
+            }
           }
-          Copy-Item $screenEncSrc apps/windows/build-native/Coval.ScreenEnc.dll -Force
 
       - name: Run Windows unit tests
         shell: pwsh
@@ -153,7 +154,7 @@ jobs:
         run: |
           $pubDir = "apps/windows/Coval.App/bin/x64/Release/net10.0-windows10.0.22621.0/win-x64/publish"
           foreach ($dll in @("Coval.ScreenEnc.dll", "Coval.ShellExt.dll", "Coval.VirtualCamSource.dll")) {
-            $src = "apps/windows/build-native/Release/$dll"
+            $src = "apps/windows/build-native/$dll"
             if (-not (Test-Path $src)) {
               Write-Error "Missing required native /MT DLL: $src"
               exit 1
