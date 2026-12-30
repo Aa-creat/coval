@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net.Sockets;
 using System.Text;
 
@@ -48,7 +49,26 @@ public sealed class AdbUsbWakeClient
 
         using var proc = Process.Start(psi);
         if (proc is null) return false;
-        await proc.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+
+        // Drain redirected stdout/stderr concurrently to avoid child-process pipe buffer deadlock.
+        Task<string> stdoutTask = proc.StandardOutput.ReadToEndAsync(cancellationToken);
+        Task<string> stderrTask = proc.StandardError.ReadToEndAsync(cancellationToken);
+        try
+        {
+            await Task.WhenAll(stdoutTask, stderrTask, proc.WaitForExitAsync(cancellationToken)).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            try
+            {
+                if (!proc.HasExited) proc.Kill(entireProcessTree: true);
+            }
+            catch
+            {
+                // Ignore race if process exited concurrently.
+            }
+            throw;
+        }
         return proc.ExitCode == 0 && await IsAdbServerListeningAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -68,6 +88,17 @@ public sealed class AdbUsbWakeClient
         return list;
     }
 
+    public static int ParseHexLength(string hex)
+    {
+        if (string.IsNullOrEmpty(hex) || hex.Length != 4
+            || !int.TryParse(hex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out int len)
+            || len < 0)
+        {
+            throw new IOException($"Invalid ADB smart-socket length prefix: '{hex}'.");
+        }
+        return len;
+    }
+
     public static async Task<string> QuerySmartSocketAsync(string command, CancellationToken cancellationToken = default)
     {
         using var tcp = new TcpClient { NoDelay = true };
@@ -82,23 +113,53 @@ public sealed class AdbUsbWakeClient
         if (status != "OKAY")
         {
             string failLenHex = await ReadAsciiExactAsync(stream, 4, cancellationToken).ConfigureAwait(false);
-            int failLen = Convert.ToInt32(failLenHex, 16);
+            int failLen = ParseHexLength(failLenHex);
             string failMsg = failLen > 0 ? await ReadUtf8ExactAsync(stream, failLen, cancellationToken).ConfigureAwait(false) : "unknown";
             throw new IOException($"ADB smart-socket failed ({status}): {failMsg}");
         }
 
         string lenHex = await ReadAsciiExactAsync(stream, 4, cancellationToken).ConfigureAwait(false);
-        int payloadLen = Convert.ToInt32(lenHex, 16);
+        int payloadLen = ParseHexLength(lenHex);
         return payloadLen == 0
             ? string.Empty
             : await ReadUtf8ExactAsync(stream, payloadLen, cancellationToken).ConfigureAwait(false);
     }
 
-    public static string BuildReverseTunnelCommand(string serial, int localPort) =>
-        $"host-serial:{serial}:reverse:forward:tcp:{localPort};tcp:{localPort}";
+    public static string BuildReverseTunnelCommand(string serial, int localPort)
+    {
+        ValidateSerial(serial);
+        ValidatePort(localPort);
+        return $"host-serial:{serial}:reverse:forward:tcp:{localPort};tcp:{localPort}";
+    }
 
-    public static string BuildUsbWakeShellCommand(int localPort) =>
-        $"content call --uri content://{BootstrapAuthority} --method wake_usb --extra port:i:{localPort}";
+    public static string BuildUsbWakeShellCommand(int localPort)
+    {
+        ValidatePort(localPort);
+        return $"content call --uri content://{BootstrapAuthority} --method wake_usb --extra port:i:{localPort}";
+    }
+
+    private static void ValidateSerial(string serial)
+    {
+        if (string.IsNullOrWhiteSpace(serial))
+        {
+            throw new ArgumentException("ADB serial cannot be empty.", nameof(serial));
+        }
+        foreach (char c in serial)
+        {
+            if (c == ':' || char.IsWhiteSpace(c) || char.IsControl(c))
+            {
+                throw new ArgumentException("ADB serial contains illegal delimiter or control characters.", nameof(serial));
+            }
+        }
+    }
+
+    private static void ValidatePort(int localPort)
+    {
+        if (localPort < 1 || localPort > 65535)
+        {
+            throw new ArgumentOutOfRangeException(nameof(localPort), "Port must be between 1 and 65535.");
+        }
+    }
 
     private static async Task<string> ReadAsciiExactAsync(Stream stream, int count, CancellationToken ct)
     {
