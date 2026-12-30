@@ -118,6 +118,20 @@ class EdgeEnrollmentCodecTest {
         assertThrows(IllegalArgumentException::class.java) {
             EdgeEnrollmentCodec.derToIeeeP1363(der + byteArrayOf(0x00), 32)
         }
+        // Negative ASN.1 INTEGER (MSB set) rejected for r and s
+        assertThrows(IllegalArgumentException::class.java) {
+            EdgeEnrollmentCodec.derToIeeeP1363(byteArrayOf(0x30, 0x06, 0x02, 0x01, 0x80.toByte(), 0x02, 0x01, 0x01), 32)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            EdgeEnrollmentCodec.derToIeeeP1363(byteArrayOf(0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0xFF.toByte()), 32)
+        }
+        // Non-minimal leading 0x00 rejected for r and s
+        assertThrows(IllegalArgumentException::class.java) {
+            EdgeEnrollmentCodec.derToIeeeP1363(byteArrayOf(0x30, 0x07, 0x02, 0x02, 0x00, 0x01, 0x02, 0x01, 0x01), 32)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            EdgeEnrollmentCodec.derToIeeeP1363(byteArrayOf(0x30, 0x07, 0x02, 0x01, 0x01, 0x02, 0x02, 0x00, 0x7F), 32)
+        }
     }
 
     @Test

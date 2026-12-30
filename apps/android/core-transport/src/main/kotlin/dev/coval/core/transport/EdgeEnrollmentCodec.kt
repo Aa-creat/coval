@@ -246,12 +246,14 @@ object EdgeEnrollmentCodec {
         val rLen = der[offset++].toInt() and 0xFF
         require(rLen in 1..(componentLen + 1) && offset + rLen <= der.size) { "Invalid DER r integer length." }
         val rBytes = der.copyOfRange(offset, offset + rLen)
+        requireCanonicalPositiveAsn1Int(rBytes, componentLen)
         offset += rLen
 
         require(offset + 2 <= der.size && der[offset++] == 0x02.toByte()) { "Expected ASN.1 INTEGER for s." }
         val sLen = der[offset++].toInt() and 0xFF
         require(sLen in 1..(componentLen + 1) && offset + sLen <= der.size) { "Invalid DER s integer length." }
         val sBytes = der.copyOfRange(offset, offset + sLen)
+        requireCanonicalPositiveAsn1Int(sBytes, componentLen)
         offset += sLen
 
         require(offset == der.size) { "Unexpected trailing bytes after DER s integer." }
@@ -285,9 +287,18 @@ object EdgeEnrollmentCodec {
         return diff <= maxClockSkewMs.toULong()
     }
 
+    private fun requireCanonicalPositiveAsn1Int(bytes: ByteArray, componentLen: Int) {
+        require(bytes.isNotEmpty()) { "Empty ASN.1 INTEGER." }
+        require((bytes[0].toInt() and 0x80) == 0) { "Negative ASN.1 INTEGER is not allowed." }
+        require(!(bytes.size > 1 && bytes[0] == 0.toByte() && (bytes[1].toInt() and 0x80) == 0)) {
+            "Non-minimal leading zero in ASN.1 INTEGER."
+        }
+        val effectiveLen = if (bytes.size > 1 && bytes[0] == 0.toByte()) bytes.size - 1 else bytes.size
+        require(effectiveLen <= componentLen) { "ECDSA integer exceeds $componentLen bytes." }
+    }
+
     private fun copyFixedWidth(src: ByteArray, dst: ByteArray, dstOffset: Int, width: Int) {
-        var start = 0
-        while (start < src.size - 1 && src[start] == 0.toByte()) start++
+        val start = if (src.size > 1 && src[0] == 0.toByte()) 1 else 0
         val len = src.size - start
         require(len <= width) { "ECDSA integer exceeds $width bytes." }
         System.arraycopy(src, start, dst, dstOffset + (width - len), len)
