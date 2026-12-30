@@ -54,7 +54,7 @@ object MediaFgsTypePolicy {
         hasRecordAudioPermission: Boolean,
         hasMicExtra: Boolean,
         hasProjection: Boolean
-    ): Boolean = hasRecordAudioPermission && (hasMicExtra || hasProjection)
+    ): Boolean = hasRecordAudioPermission && hasMicExtra && hasProjection
 }
 
 class BootCompletedReceiver : BroadcastReceiver() {

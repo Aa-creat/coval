@@ -387,11 +387,10 @@ private fun readRemoteImageForThumb(peerId: String, entry: RemoteVfsEntry): Byte
             AndroidSynergyHub.requestRemoteVfsReadBlocking(peerId, entry.posixPath, 0L, 65_536)
                 ?.takeIf { it.ok && it.data.isNotEmpty() }?.data
         }
-        if (head != null) {
-            CovalSafThumbnailHelper.extractEmbeddedJpegFromExif(head)?.takeIf { it.isNotEmpty() }?.let { return@runCatching it }
-            out.write(head)
-            offset += head.size
-        }
+        if (head == null) return@runCatching null
+        CovalSafThumbnailHelper.extractEmbeddedJpegFromExif(head)?.takeIf { it.isNotEmpty() }?.let { return@runCatching it }
+        out.write(head)
+        offset += head.size
     }
     while (offset < limit) {
         val want = minOf(512 * 1024, (limit - offset).toInt())

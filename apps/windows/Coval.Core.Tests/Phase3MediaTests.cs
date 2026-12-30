@@ -62,24 +62,26 @@ public sealed class Phase3MediaTests
     {
         var reassembler = new MediaFrameReassembler();
 
-        // fragTotal == 0
+        // fragTotal == 0 (MediaFragmentHeader.ReadFrom throws InvalidDataException; Ingest must catch and ignore)
         byte[] zeroTotal = new byte[MediaFragmentHeader.SizeBytes + 4];
+        Assert.Throws<System.IO.InvalidDataException>(() => MediaFragmentHeader.ReadFrom(zeroTotal));
         ReassembleResult r0 = reassembler.Ingest(zeroTotal, nowMonoMs: 100, srttMs: 10.0);
         Assert.Null(r0.CompletedFrame);
         Assert.False(r0.RequestPli);
 
-        // fragIdx (2) >= fragTotal (2)
+        // fragIdx (2) >= fragTotal (2) in big-endian wire format
         byte[] outOfBoundsIdx = new byte[MediaFragmentHeader.SizeBytes + 4];
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(outOfBoundsIdx.AsSpan(5, 2), 2);
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(outOfBoundsIdx.AsSpan(7, 2), 2);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(outOfBoundsIdx.AsSpan(5, 2), 2);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(outOfBoundsIdx.AsSpan(7, 2), 2);
+        Assert.Throws<System.IO.InvalidDataException>(() => MediaFragmentHeader.ReadFrom(outOfBoundsIdx));
         ReassembleResult r1 = reassembler.Ingest(outOfBoundsIdx, nowMonoMs: 101, srttMs: 10.0);
         Assert.Null(r1.CompletedFrame);
         Assert.False(r1.RequestPli);
 
-        // fragTotal (513) > MaxFragmentsPerFrame (512)
+        // fragTotal (513) > MaxFragmentsPerFrame (512) in big-endian wire format
         byte[] excessiveTotal = new byte[MediaFragmentHeader.SizeBytes + 4];
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(excessiveTotal.AsSpan(5, 2), 0);
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(excessiveTotal.AsSpan(7, 2), 513);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(excessiveTotal.AsSpan(5, 2), 0);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(excessiveTotal.AsSpan(7, 2), 513);
         ReassembleResult r2 = reassembler.Ingest(excessiveTotal, nowMonoMs: 102, srttMs: 10.0);
         Assert.Null(r2.CompletedFrame);
         Assert.False(r2.RequestPli);

@@ -57,7 +57,14 @@ class MediaFgsPolicyTest {
     }
 
     @Test
-    fun `shouldStartAudioCapture requires RECORD_AUDIO even when mic extra is set`() {
+    fun `shouldStartAudioCapture requires RECORD_AUDIO mic extra and projection to match FGS microphone bit`() {
+        assertTrue(
+            MediaFgsTypePolicy.shouldStartAudioCapture(
+                hasRecordAudioPermission = true,
+                hasMicExtra = true,
+                hasProjection = true
+            )
+        )
         assertFalse(
             MediaFgsTypePolicy.shouldStartAudioCapture(
                 hasRecordAudioPermission = false,
@@ -65,14 +72,14 @@ class MediaFgsPolicyTest {
                 hasProjection = true
             )
         )
-        assertTrue(
+        assertFalse(
             MediaFgsTypePolicy.shouldStartAudioCapture(
                 hasRecordAudioPermission = true,
                 hasMicExtra = false,
                 hasProjection = true
             )
         )
-        assertTrue(
+        assertFalse(
             MediaFgsTypePolicy.shouldStartAudioCapture(
                 hasRecordAudioPermission = true,
                 hasMicExtra = true,
