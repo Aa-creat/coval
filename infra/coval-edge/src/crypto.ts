@@ -5,6 +5,10 @@ export interface WakeTicketPayload {
   expMs: number;
 }
 
+type TimingSafeSubtle = {
+  timingSafeEqual?: (a: ArrayBufferView | ArrayBuffer, b: ArrayBufferView | ArrayBuffer) => boolean;
+};
+
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder();
 const TICKET_AAD = TEXT_ENCODER.encode("coval-wake-ticket-v5");
@@ -77,6 +81,10 @@ export function base64UrlDecode(input: string): Uint8Array {
 export function constantTimeEqualBytes(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) {
     return false;
+  }
+  const subtle = crypto.subtle as unknown as TimingSafeSubtle;
+  if (typeof subtle.timingSafeEqual === "function") {
+    return subtle.timingSafeEqual(a, b);
   }
   let diff = 0;
   for (let i = 0; i < a.length; i++) {
