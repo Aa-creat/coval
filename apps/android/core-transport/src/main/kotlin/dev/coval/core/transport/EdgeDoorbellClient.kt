@@ -1,10 +1,13 @@
 package dev.coval.core.transport
 
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import java.io.File
-import java.io.FileInputStream
 import java.net.URL
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import javax.net.ssl.HttpsURLConnection
@@ -23,11 +26,28 @@ data class EdgeHealthOutcome(
     val errorMessage: String? = null
 )
 
+@Serializable
+private data class EdgeWakeResponseDto(
+    val status: String? = null,
+    val fcmDispatched: Boolean? = null
+)
+
+@Serializable
+private data class EdgeTurnCredentialsDto(
+    val iceUrls: List<String> = emptyList(),
+    val ttlSec: Int? = null
+)
+
 /**
  * Optional self-hosted Cloudflare Edge doorbell client (HTTPS-only, zero hardcoded endpoints).
  */
 object EdgeDoorbellClient {
+    private const val MAX_TURN_CACHE_ENTRIES = 64
+    private data class CachedTurnEntry(val iceUrls: Array<String>, val expiresAtNanos: Long)
+
+    private val json = Json { ignoreUnknownKeys = true }
     private val secureRandom = SecureRandom()
+    private val turnCache = ConcurrentHashMap<String, CachedTurnEntry>()
 
     /**
      * Optional platform hook for decrypting/migrating protected client PFX files
@@ -35,6 +55,33 @@ object EdgeDoorbellClient {
      */
     @Volatile
     var clientCertBytesLoader: ((File) -> ByteArray)? = null
+
+    fun clearTurnCache() {
+        turnCache.clear()
+    }
+
+    internal fun computeTurnCacheTtlSec(ttlSec: Int?): Long {
+        val ttl = ttlSec ?: 3600
+        if (ttl <= 0) return 0L
+        val cacheSec = minOf(3000, ttl - 600)
+        return if (cacheSec > 0) cacheSec.toLong() else 0L
+    }
+
+    internal fun isWakeAccepted(statusCode: Int, responseBody: String?): Boolean {
+        if (statusCode !in 200..299) return false
+        if (responseBody.isNullOrBlank()) return true
+        val parsed = runCatching {
+            json.decodeFromString(EdgeWakeResponseDto.serializer(), responseBody)
+        }.getOrNull()
+        return parsed?.fcmDispatched != false
+    }
+
+    internal fun parseTurnResponse(body: String): Pair<Array<String>, Int?> {
+        val parsed = runCatching {
+            json.decodeFromString(EdgeTurnCredentialsDto.serializer(), body)
+        }.getOrNull() ?: return emptyArray<String>() to null
+        return parsed.iceUrls.toTypedArray() to parsed.ttlSec
+    }
 
     fun resolveClientCertFile(filesDir: File): File? =
         File(filesDir, "edge-client.pfx").takeIf { it.exists() }
@@ -86,6 +133,15 @@ object EdgeDoorbellClient {
 
     fun fetchTurnIceUrls(baseUrl: String, bearerToken: String? = null, clientPfxFile: File? = null): Array<String> {
         val normalized = requireHttpsBaseUrl(baseUrl)
+        val cacheKey = buildTurnCacheKey(normalized, bearerToken, clientPfxFile)
+        val nowNanos = System.nanoTime()
+        turnCache[cacheKey]?.let { cached ->
+            if (cached.expiresAtNanos - nowNanos > 0L) {
+                return cached.iceUrls.copyOf()
+            }
+            turnCache.remove(cacheKey, cached)
+        }
+
         val conn = (URL("${normalized}v1/turn-credentials").openConnection() as HttpsURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 10_000
@@ -98,13 +154,50 @@ object EdgeDoorbellClient {
         return try {
             if (conn.responseCode !in 200..299) return emptyArray()
             val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val arrMatch = Regex("\"iceUrls\"\\s*:\\s*\\[([^\\]]*)\\]").find(body) ?: return emptyArray()
-            Regex("\"([^\"]+)\"").findAll(arrMatch.groupValues[1]).map { it.groupValues[1] }.toList().toTypedArray()
+            val (urls, ttlSec) = parseTurnResponse(body)
+            val cacheSec = computeTurnCacheTtlSec(ttlSec)
+            if (urls.isNotEmpty() && cacheSec > 0L) {
+                val writeNow = System.nanoTime()
+                pruneTurnCache(writeNow)
+                turnCache[cacheKey] = CachedTurnEntry(urls.copyOf(), writeNow + cacheSec * 1_000_000_000L)
+            }
+            urls
         } catch (_: Throwable) {
             emptyArray()
         } finally {
             conn.disconnect()
         }
+    }
+
+    private fun pruneTurnCache(nowNanos: Long) {
+        val it = turnCache.entries.iterator()
+        while (it.hasNext()) {
+            if (it.next().value.expiresAtNanos - nowNanos <= 0L) {
+                it.remove()
+            }
+        }
+        if (turnCache.size < MAX_TURN_CACHE_ENTRIES) return
+        val evictIt = turnCache.keys.iterator()
+        while (turnCache.size >= MAX_TURN_CACHE_ENTRIES && evictIt.hasNext()) {
+            turnCache.remove(evictIt.next())
+        }
+    }
+
+    internal fun buildTurnCacheKey(normalizedBaseUrl: String, bearerToken: String?, clientPfxFile: File?): String {
+        val trimmed = bearerToken?.trim().orEmpty()
+        val tokenId = if (trimmed.isEmpty()) {
+            "anon"
+        } else {
+            bytesToHex(MessageDigest.getInstance("SHA-256").digest(trimmed.toByteArray(Charsets.UTF_8)))
+        }
+        val certId = if (clientPfxFile != null && clientPfxFile.exists()) {
+            runCatching {
+                bytesToHex(MessageDigest.getInstance("SHA-256").digest(clientPfxFile.readBytes()))
+            }.getOrElse { clientPfxFile.absolutePath }
+        } else {
+            "nocert"
+        }
+        return "$normalizedBaseUrl|$tokenId|$certId"
     }
 
     fun sendWake(
@@ -146,8 +239,13 @@ object EdgeDoorbellClient {
         return try {
             conn.outputStream.use { it.write(bodyJson.toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
+            val responseBody = if (code in 200..299) {
+                runCatching { conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() } }.getOrNull()
+            } else {
+                null
+            }
             val retryAfter = conn.getHeaderField("Retry-After")?.toIntOrNull()
-            EdgeWakeOutcome(code, code in 200..299, retryAfter)
+            EdgeWakeOutcome(code, isWakeAccepted(code, responseBody), retryAfter)
         } finally {
             conn.disconnect()
         }

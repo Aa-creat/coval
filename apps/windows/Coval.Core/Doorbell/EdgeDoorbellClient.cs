@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -25,16 +26,21 @@ public sealed record EdgeWakeRequest(
     [property: JsonPropertyName("callerProofHex")] string CallerProofHex,
     [property: JsonPropertyName("e2eeDoorbellB64")] string E2eeDoorbellB64);
 
+public sealed record EdgeWakeResponse(
+    [property: JsonPropertyName("status")] string? Status = null,
+    [property: JsonPropertyName("fcmDispatched")] bool? FcmDispatched = null);
+
 public sealed record EdgeWakeResult(int StatusCode, bool Accepted, int? RetryAfterSec);
 
 public sealed record EdgeTurnCredentialsResponse(
     [property: JsonPropertyName("iceUrls")] string[] IceUrls,
-    [property: JsonPropertyName("ttlSec")] int TtlSec);
+    [property: JsonPropertyName("ttlSec")] int? TtlSec = null);
 
 [JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(EdgeTicketIssueRequest))]
 [JsonSerializable(typeof(EdgeTicketIssueResponse))]
 [JsonSerializable(typeof(EdgeWakeRequest))]
+[JsonSerializable(typeof(EdgeWakeResponse))]
 [JsonSerializable(typeof(EdgeTurnCredentialsResponse))]
 internal sealed partial class EdgeJsonContext : JsonSerializerContext;
 
@@ -43,6 +49,10 @@ internal sealed partial class EdgeJsonContext : JsonSerializerContext;
 /// </summary>
 public sealed class EdgeDoorbellClient : IDisposable
 {
+    private const int MaxTurnCacheEntries = 64;
+    private sealed record CachedTurnEntry(string[] IceUrls, long ExpiresAtMonoMs);
+    private static readonly ConcurrentDictionary<string, CachedTurnEntry> TurnCache = new(StringComparer.Ordinal);
+
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
     private readonly X509Certificate2? _ownedCert;
@@ -52,6 +62,31 @@ public sealed class EdgeDoorbellClient : IDisposable
         _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
         _ownsHttp = httpClient is null || ownsHttp;
         _ownedCert = ownedCert;
+    }
+
+    public static void ClearTurnCache() => TurnCache.Clear();
+
+    public static int ComputeTurnCacheTtlSec(int? rawTtlSec)
+    {
+        int ttl = rawTtlSec ?? 3600;
+        if (ttl <= 0) return 0;
+        int cacheSec = Math.Min(3000, ttl - 600);
+        return cacheSec > 0 ? cacheSec : 0;
+    }
+
+    internal static bool IsWakeAccepted(int statusCode, string? responseBody)
+    {
+        if (statusCode is < 200 or > 299) return false;
+        if (string.IsNullOrWhiteSpace(responseBody)) return true;
+        try
+        {
+            EdgeWakeResponse? parsed = JsonSerializer.Deserialize(responseBody, EdgeJsonContext.Default.EdgeWakeResponse);
+            if (parsed?.FcmDispatched == false) return false;
+        }
+        catch (JsonException)
+        {
+        }
+        return true;
     }
 
     /// <summary>
@@ -149,7 +184,19 @@ public sealed class EdgeDoorbellClient : IDisposable
     public async Task<string[]> FetchTurnIceUrlsAsync(Uri baseUri, string? bearerToken = null, CancellationToken cancellationToken = default)
     {
         EnsureHttps(baseUri);
-        Uri target = new(EnsureTrailingSlash(baseUri), "v1/turn-credentials");
+        Uri normalizedBase = EnsureTrailingSlash(baseUri);
+        string cacheKey = BuildTurnCacheKey(normalizedBase, bearerToken, _ownedCert);
+        long nowMonoMs = Environment.TickCount64;
+        if (TurnCache.TryGetValue(cacheKey, out CachedTurnEntry? cached))
+        {
+            if (nowMonoMs < cached.ExpiresAtMonoMs)
+            {
+                return (string[])cached.IceUrls.Clone();
+            }
+            TurnCache.TryRemove(cacheKey, out _);
+        }
+
+        Uri target = new(normalizedBase, "v1/turn-credentials");
         using var req = new HttpRequestMessage(HttpMethod.Get, target);
         if (!string.IsNullOrWhiteSpace(bearerToken))
         {
@@ -159,7 +206,44 @@ public sealed class EdgeDoorbellClient : IDisposable
         if (!res.IsSuccessStatusCode) return [];
         string body = await res.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         EdgeTurnCredentialsResponse? parsed = JsonSerializer.Deserialize(body, EdgeJsonContext.Default.EdgeTurnCredentialsResponse);
-        return parsed?.IceUrls ?? [];
+        string[] urls = parsed?.IceUrls ?? [];
+        int cacheSec = ComputeTurnCacheTtlSec(parsed?.TtlSec);
+        if (urls.Length > 0 && cacheSec > 0)
+        {
+            long writeNowMs = Environment.TickCount64;
+            PruneTurnCache(writeNowMs);
+            TurnCache[cacheKey] = new CachedTurnEntry((string[])urls.Clone(), writeNowMs + cacheSec * 1000L);
+        }
+        return urls;
+    }
+
+    private static void PruneTurnCache(long nowMonoMs)
+    {
+        foreach (KeyValuePair<string, CachedTurnEntry> kv in TurnCache)
+        {
+            if (nowMonoMs >= kv.Value.ExpiresAtMonoMs)
+            {
+                TurnCache.TryRemove(kv.Key, out _);
+            }
+        }
+        if (TurnCache.Count < MaxTurnCacheEntries) return;
+        foreach (KeyValuePair<string, CachedTurnEntry> kv in TurnCache)
+        {
+            TurnCache.TryRemove(kv.Key, out _);
+            if (TurnCache.Count < MaxTurnCacheEntries) break;
+        }
+    }
+
+    private static string BuildTurnCacheKey(Uri normalizedBase, string? bearerToken, X509Certificate2? clientCert)
+    {
+        string trimmed = bearerToken?.Trim() ?? string.Empty;
+        string tokenId = trimmed.Length == 0
+            ? "anon"
+            : Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(trimmed)));
+        string certId = clientCert is null
+            ? "nocert"
+            : clientCert.GetCertHashString(HashAlgorithmName.SHA256);
+        return $"{normalizedBase.AbsoluteUri}|{tokenId}|{certId}";
     }
 
     public async Task<EdgeTicketIssueResponse?> IssueWakeTicketAsync(
@@ -228,8 +312,12 @@ public sealed class EdgeDoorbellClient : IDisposable
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken.Trim());
         }
         using HttpResponseMessage res = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
+        int statusCode = (int)res.StatusCode;
+        string? body = res.IsSuccessStatusCode
+            ? await res.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false)
+            : null;
         int? retryAfter = res.Headers.RetryAfter?.Delta is TimeSpan ts ? (int)Math.Ceiling(ts.TotalSeconds) : null;
-        return new EdgeWakeResult((int)res.StatusCode, res.IsSuccessStatusCode, retryAfter);
+        return new EdgeWakeResult(statusCode, IsWakeAccepted(statusCode, body), retryAfter);
     }
 
     private static void EnsureHttps(Uri uri)
