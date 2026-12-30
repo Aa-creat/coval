@@ -47,12 +47,23 @@ class CovalAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    private fun resolveCoords(payload: JSONObject, coordSpace: String, sw: Float, sh: Float): Boolean {
+    private fun resolveCoords(
+        payload: JSONObject,
+        coordSpace: String,
+        sw: Float,
+        sh: Float,
+        allowLegacyDxDy: Boolean = true
+    ): Boolean {
+        val x = payload.optDouble("x", Double.NaN)
+        val y = payload.optDouble("y", Double.NaN)
+        if (!allowLegacyDxDy && coordSpace.isEmpty() && !x.isNaN() && !y.isNaN() && x == 0.0 && y == 0.0) {
+            return false
+        }
         val resolved = InputEventCodec.resolveAbsoluteNorm(
-            x = payload.optDouble("x", Double.NaN),
-            y = payload.optDouble("y", Double.NaN),
-            dx = payload.optDouble("dx", Double.NaN),
-            dy = payload.optDouble("dy", Double.NaN),
+            x = x,
+            y = y,
+            dx = if (allowLegacyDxDy) payload.optDouble("dx", Double.NaN) else Double.NaN,
+            dy = if (allowLegacyDxDy) payload.optDouble("dy", Double.NaN) else Double.NaN,
             coordSpace = coordSpace.ifEmpty { null }
         ) ?: return false
         lastX = resolved.first * sw
@@ -96,7 +107,7 @@ class CovalAccessibilityService : AccessibilityService() {
                 }
             }
             "mouse_wheel" -> {
-                resolveCoords(payload, coordSpace, sw, sh)
+                resolveCoords(payload, coordSpace, sw, sh, allowLegacyDxDy = false)
                 val dy = payload.optDouble("dy", 0.0).toFloat()
                 if (dy == 0f) return
                 val cx = if (lastX > 0f) lastX else sw * 0.5f
