@@ -34,10 +34,11 @@ public sealed class WindowsBleDoorbellClient : IDisposable
 
         public void Dispose(Action<string>? log = null)
         {
-            try { if (Session is not null) Session.MaintainConnection = false; } catch (Exception ex) { log?.Invoke($"BLE MaintainConnection=false failed: {ex.Message}"); }
-            try { Session?.Dispose(); } catch (Exception ex) { log?.Invoke($"BLE Session.Dispose failed: {ex.Message}"); }
-            try { Service?.Dispose(); } catch (Exception ex) { log?.Invoke($"BLE Service.Dispose failed: {ex.Message}"); }
-            try { Device.Dispose(); } catch (Exception ex) { log?.Invoke($"BLE Device.Dispose failed: {ex.Message}"); }
+            static void SafeLog(Action<string>? sink, string msg) { try { sink?.Invoke(msg); } catch (Exception) { /* Never let logger failures skip resource disposal. */ } }
+            try { if (Session is not null) Session.MaintainConnection = false; } catch (Exception ex) { SafeLog(log, $"BLE MaintainConnection=false failed: {ex.Message}"); }
+            try { Session?.Dispose(); } catch (Exception ex) { SafeLog(log, $"BLE Session.Dispose failed: {ex.Message}"); }
+            try { Service?.Dispose(); } catch (Exception ex) { SafeLog(log, $"BLE Service.Dispose failed: {ex.Message}"); }
+            try { Device.Dispose(); } catch (Exception ex) { SafeLog(log, $"BLE Device.Dispose failed: {ex.Message}"); }
         }
         void IDisposable.Dispose() => Dispose();
     }
@@ -63,11 +64,11 @@ public sealed class WindowsBleDoorbellClient : IDisposable
         if (!DiagEnabled) return;
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(_diagPath)!);
+            string? dir = Path.GetDirectoryName(_diagPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             File.AppendAllText(_diagPath, $"[{DateTime.Now:HH:mm:ss}] {msg}{Environment.NewLine}");
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        catch (Exception) { /* Diagnostic logging is best-effort and must never throw into callers or Dispose paths. */ }
     }
 
     public int ActiveLinkCount => _links.Count;
