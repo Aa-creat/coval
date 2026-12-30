@@ -213,7 +213,7 @@ internal static class Phase3MediaUiHelper
             if (_onRemoteSignal is not null) _attachedHub.MediaHub.RemoteSignalReceived -= _onRemoteSignal;
             _attachedHub = null;
         }
-        StopLocalScreenCast();
+        StopLocalScreenCast(dq);
         ScreenCastConsentAndIndicator.ResetAll(dq);
         _deadmanCts?.Cancel();
         _deadmanCts?.Dispose();
@@ -263,7 +263,7 @@ internal static class Phase3MediaUiHelper
         return true;
     }
 
-    private static void StopLocalScreenCast()
+    private static void StopLocalScreenCast(Microsoft.UI.Dispatching.DispatcherQueue? dispatcher = null)
     {
         WindowsScreenCastSender? prev;
         lock (SenderLock) { prev = _activeSender; _activeSender = null; }
@@ -272,7 +272,7 @@ internal static class Phase3MediaUiHelper
             prev.Dispose();
             _senderStatus = "已停止共享电脑屏幕";
         }
-        ScreenCastConsentAndIndicator.HideSharingIndicator(_attachedHub?.UiDispatcher);
+        ScreenCastConsentAndIndicator.HideSharingIndicator(dispatcher ?? _attachedHub?.UiDispatcher);
     }
 
     public static Border BuildGlobalCastCard(
