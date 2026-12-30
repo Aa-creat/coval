@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Coval.Core.Security;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -263,43 +264,6 @@ internal static class SynergyHubViewBuilder
         return new ScrollViewer { Content = root };
     }
 
-    private static ScrollViewer BuildFilesPage(Phase2SynergyHub hub, TrustedPeerRecord peer, string drive)
-    {
-        StackPanel root = AppLocalState.CreatePageContainer($"文件 · {peer.DisplayName}");
-        root.MaxWidth = 1040;
-        root.HorizontalAlignment = HorizontalAlignment.Center;
-        var navRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-        var backBtn = new Button { Content = "← 返回协同功能", CornerRadius = new CornerRadius(8) };
-        backBtn.Click += (_, _) => { _activePage = WinSecondaryPage.None; hub.TriggerUiRefresh(); };
-        Button openExplorerBtn = AppLocalState.CreatePrimaryButton($"在资源管理器打开 {drive}\\");
-        openExplorerBtn.Click += (_, _) => { try { Process.Start(new ProcessStartInfo($"{drive}\\") { UseShellExecute = true }); } catch { } };
-        navRow.Children.Add(backBtn);
-        navRow.Children.Add(openExplorerBtn);
-        root.Children.Add(navRow);
-
-        var grid = new Grid { ColumnSpacing = 12, RowSpacing = 12 };
-        for (int c = 0; c < 3; c++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        try
-        {
-            List<DirectoryInfo> dirs = new DirectoryInfo($"{drive}\\").EnumerateDirectories()
-                .Where(d => !d.Name.StartsWith('.') && !d.Name.StartsWith('$')).Take(36).ToList();
-            for (int i = 0; i < dirs.Count; i++)
-            {
-                if (i % 3 == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-                string path = dirs[i].FullName;
-                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-                row.Children.Add(new FontIcon { Glyph = "\uE8B7", FontSize = 18 });
-                row.Children.Add(new TextBlock { Text = dirs[i].Name, FontSize = 13, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
-                var btn = new Button { Content = row, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left, Padding = new Thickness(12, 10, 12, 10), CornerRadius = new CornerRadius(10) };
-                btn.Click += (_, _) => { try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { } };
-                Grid.SetRow(btn, i / 3); Grid.SetColumn(btn, i % 3); grid.Children.Add(btn);
-            }
-        }
-        catch { }
-        root.Children.Add(grid);
-        return new ScrollViewer { Content = root };
-    }
-
     private static ScrollViewer BuildAllPhotosPage(Phase2SynergyHub hub, TrustedPeerRecord peer, string drive)
     {
         StackPanel root = AppLocalState.CreatePageContainer($"相册 · {peer.DisplayName}");
@@ -357,7 +321,7 @@ internal static class SynergyHubViewBuilder
         return new ScrollViewer { Content = root };
     }
 
-    private static Border CreatePhotoTile(FileInfo f, double imgHeight)
+    private static Button CreatePhotoTile(FileInfo f, double imgHeight)
     {
         string path = f.FullName;
         string ext = f.Extension.TrimStart('.').ToUpperInvariant();
@@ -376,8 +340,18 @@ internal static class SynergyHubViewBuilder
         card.Children.Add(new Border { CornerRadius = new CornerRadius(10), Child = img });
         card.Children.Add(meta1);
         card.Children.Add(meta2);
-        var tile = new Border { Child = card, Padding = new Thickness(8), CornerRadius = new CornerRadius(12), HorizontalAlignment = HorizontalAlignment.Left, Background = AppLocalState.CardBackgroundBrush(), BorderBrush = AppLocalState.CardBorderBrush(), BorderThickness = new Thickness(1) };
-        tile.Tapped += (_, _) => { try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { } };
+        var tile = new Button
+        {
+            Content = card,
+            Padding = new Thickness(8),
+            CornerRadius = new CornerRadius(12),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Background = AppLocalState.CardBackgroundBrush(),
+            BorderBrush = AppLocalState.CardBorderBrush(),
+            BorderThickness = new Thickness(1)
+        };
+        AutomationProperties.SetName(tile, $"打开照片 {f.Name}");
+        tile.Click += (_, _) => { try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { } };
         SynergyOverlaysHelper.AttachFileDragOut(tile, path);
         return tile;
     }

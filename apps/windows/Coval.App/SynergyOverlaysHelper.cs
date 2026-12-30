@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
@@ -55,6 +56,7 @@ internal static class SynergyOverlaysHelper
             closeCol = 2;
         }
         var closeBtn = new Button { Content = new FontIcon { Glyph = "\uE711", FontSize = 13 }, Padding = new Thickness(8, 6, 8, 6), CornerRadius = new CornerRadius(8) };
+        AutomationProperties.SetName(closeBtn, "关闭浮层");
         closeBtn.Click += (_, _) => CloseActiveOverlay();
         Grid.SetColumn(closeBtn, closeCol);
         header.Children.Add(closeBtn);
@@ -69,13 +71,8 @@ internal static class SynergyOverlaysHelper
         Grid.SetRow(scroller, 1);
         container.Children.Add(scroller);
 
-        bool isLight = (xamlRoot.Content as FrameworkElement)?.ActualTheme == ElementTheme.Light;
-        var cardBg = isLight
-            ? new SolidColorBrush(Windows.UI.Color.FromArgb(250, 247, 248, 250))
-            : new SolidColorBrush(Windows.UI.Color.FromArgb(248, 32, 36, 44));
-        var cardBorder = isLight
-            ? new SolidColorBrush(Windows.UI.Color.FromArgb(46, 15, 23, 42))
-            : new SolidColorBrush(Windows.UI.Color.FromArgb(72, 148, 163, 184));
+        Brush cardBg = AppLocalState.TryThemeBrush("SolidBackgroundFillColorBaseBrush") ?? AppLocalState.CardBackgroundBrush();
+        Brush cardBorder = AppLocalState.CardBorderBrush();
 
         var card = new Border
         {
@@ -227,8 +224,8 @@ internal static class SynergyOverlaysHelper
             MinHeight = 136,
             Padding = new Thickness(14, 12, 14, 12),
             CornerRadius = new CornerRadius(14),
-            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(28, 128, 128, 128)),
-            BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(46, 128, 128, 128)),
+            Background = AppLocalState.CardBackgroundBrush(),
+            BorderBrush = AppLocalState.CardBorderBrush(),
             BorderThickness = new Thickness(1),
             Child = card
         };
@@ -260,17 +257,21 @@ internal static class SynergyOverlaysHelper
                 col.Children.Add(new TextBlock { Text = f.Name, FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis });
                 col.Children.Add(new TextBlock { Text = $"{FormatSize(f.Length)} · {ext}", FontSize = 11, Opacity = 0.72 });
                 col.Children.Add(new TextBlock { Text = $"{f.LastWriteTime:yyyy-MM-dd HH:mm:ss}", FontSize = 10, Opacity = 0.58 });
-                var card = new Border
+                var card = new Button
                 {
-                    Child = col,
+                    Content = col,
                     MinHeight = 132,
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    VerticalContentAlignment = VerticalAlignment.Top,
                     Padding = new Thickness(12, 10, 12, 10),
                     CornerRadius = new CornerRadius(12),
-                    Background = new SolidColorBrush(Windows.UI.Color.FromArgb(26, 128, 128, 128)),
-                    BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(40, 128, 128, 128)),
+                    Background = AppLocalState.CardBackgroundBrush(),
+                    BorderBrush = AppLocalState.CardBorderBrush(),
                     BorderThickness = new Thickness(1)
                 };
-                card.Tapped += (_, _) => { try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { } };
+                AutomationProperties.SetName(card, $"打开最近文件 {f.Name}");
+                card.Click += (_, _) => { try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { } };
                 AttachFileDragOut(card, path);
                 Grid.SetRow(card, i / cols);
                 Grid.SetColumn(card, i % cols);

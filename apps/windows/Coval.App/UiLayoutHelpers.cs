@@ -1,7 +1,6 @@
 using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Windows.ApplicationModel.DataTransfer;
 
 namespace Coval.App;
 
@@ -148,33 +147,4 @@ internal static partial class UiLayoutHelpers
         catch { }
     }
 
-    public static Grid BuildClipboardCardGrid(IReadOnlyList<DeviceClipboardState> items)
-    {
-        var cardGrid = new Grid { ColumnSpacing = 12, RowSpacing = 12 };
-        cardGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        cardGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        for (int i = 0; i < items.Count; i++)
-        {
-            if (i % 2 == 0) cardGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            DeviceClipboardState item = items[i];
-            var body = new StackPanel { Spacing = 8 };
-            body.Children.Add(new TextBlock { Text = item.Preview, FontSize = 14, TextWrapping = TextWrapping.Wrap, MaxLines = 4, TextTrimming = TextTrimming.CharacterEllipsis });
-            body.Children.Add(new TextBlock { Text = $"{item.DeviceName} · {item.TimeText}", FontSize = 12, Foreground = AppLocalState.SecondaryTextBrush(), TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1 });
-            var cardBtn = new Button
-            {
-                Content = body,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                VerticalAlignment = VerticalAlignment.Stretch,
-                Padding = new Thickness(14, 12, 14, 12),
-                CornerRadius = new CornerRadius(10)
-            };
-            string copyText = item.FullText;
-            cardBtn.Click += (_, _) => { try { var pkg = new DataPackage(); pkg.SetText(copyText); Clipboard.SetContent(pkg); } catch { } };
-            Grid.SetRow(cardBtn, i / 2);
-            Grid.SetColumn(cardBtn, i % 2);
-            cardGrid.Children.Add(cardBtn);
-        }
-        return cardGrid;
-    }
 }
