@@ -17,7 +17,7 @@ public sealed record RtcSignalPayload(
     [property: JsonPropertyName("useFront")] bool? UseFront = null);
 
 public sealed record InputEventPayload(
-    [property: JsonPropertyName("kind")] string Kind, // key_down | key_up | mouse_move | mouse_btn | wheel | heartbeat | release_all
+    [property: JsonPropertyName("kind")] string Kind, // key_down | key_up | mouse_move | mouse_abs | mouse_btn | mouse_wheel | heartbeat | release_all
     [property: JsonPropertyName("windowId")] string? WindowId = null,
     [property: JsonPropertyName("code")] int Code = 0,
     [property: JsonPropertyName("down")] bool Down = false,
@@ -27,6 +27,49 @@ public sealed record InputEventPayload(
     [property: JsonPropertyName("dy")] float Dy = 0f,
     [property: JsonPropertyName("seq")] long Seq = 0,
     [property: JsonPropertyName("coordSpace")] string? CoordSpace = null);
+
+public static class InputEventCodec
+{
+    public const int MouseButtonLeft = 1;
+    public const int MouseButtonRight = 2;
+    public const int MouseButtonMiddle = 3;
+    public const string CoordSpaceNorm = "norm";
+    public const string CoordSpaceU16 = "u16";
+
+    public static int NormalizeMouseButton(int code) => code switch
+    {
+        MouseButtonRight => MouseButtonRight,
+        MouseButtonMiddle => MouseButtonMiddle,
+        _ => MouseButtonLeft
+    };
+
+    public static bool HasExplicitAbsolutePosition(InputEventPayload evt) =>
+        !string.IsNullOrEmpty(evt.CoordSpace) || evt.X != 0f || evt.Y != 0f;
+
+    public static (float X, float Y) ResolveAbsoluteNorm(InputEventPayload evt)
+    {
+        float rx = evt.X;
+        float ry = evt.Y;
+        string? space = evt.CoordSpace;
+        if (string.IsNullOrEmpty(space) && rx == 0f && ry == 0f && (evt.Dx != 0f || evt.Dy != 0f))
+        {
+            rx = evt.Dx;
+            ry = evt.Dy;
+            space = (rx > 1f || ry > 1f) ? CoordSpaceU16 : CoordSpaceNorm;
+        }
+        bool isU16 = string.Equals(space, CoordSpaceU16, StringComparison.Ordinal)
+            || (string.IsNullOrEmpty(space) && (rx > 1f || ry > 1f));
+        float nx = isU16 ? rx / 65535f : rx;
+        float ny = isU16 ? ry / 65535f : ry;
+        return (Math.Clamp(nx, 0f, 1f), Math.Clamp(ny, 0f, 1f));
+    }
+
+    public static (int X, int Y) ResolveAbsoluteU16(InputEventPayload evt)
+    {
+        var (nx, ny) = ResolveAbsoluteNorm(evt);
+        return ((int)MathF.Round(nx * 65535f), (int)MathF.Round(ny * 65535f));
+    }
+}
 
 public sealed record ImeCommitPayload(
     [property: JsonPropertyName("castSessionId")] string CastSessionId,

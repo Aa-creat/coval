@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import dev.coval.app.media.AndroidScreenCastEngine
+import dev.coval.core.media.InputEventCodec
 import org.json.JSONObject
 import kotlin.math.hypot
 
@@ -46,15 +47,17 @@ class CovalAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    // Explicit coordSpace ("u16" vs "norm") avoids ambiguity at raw == 1.0.
-    // Fallback when coordSpace is omitted by older senders: values > 1.0 are u16 [0..65535], [0..1] are normalized.
-    private fun normalizeCoord(raw: Double, coordSpace: String = ""): Float {
-        val scaled = when (coordSpace) {
-            "u16" -> raw / 65535.0
-            "norm" -> raw
-            else -> if (raw > 1.0) raw / 65535.0 else raw
-        }
-        return scaled.toFloat().coerceIn(0f, 1f)
+    private fun resolveCoords(payload: JSONObject, coordSpace: String, sw: Float, sh: Float): Boolean {
+        val resolved = InputEventCodec.resolveAbsoluteNorm(
+            x = payload.optDouble("x", Double.NaN),
+            y = payload.optDouble("y", Double.NaN),
+            dx = payload.optDouble("dx", Double.NaN),
+            dy = payload.optDouble("dy", Double.NaN),
+            coordSpace = coordSpace.ifEmpty { null }
+        ) ?: return false
+        lastX = resolved.first * sw
+        lastY = resolved.second * sh
+        return true
     }
 
     private fun handleInput(payload: JSONObject) {
@@ -66,23 +69,13 @@ class CovalAccessibilityService : AccessibilityService() {
 
         when (kind) {
             "mouse_abs" -> {
-                val nx = payload.optDouble("x", Double.NaN)
-                val ny = payload.optDouble("y", Double.NaN)
-                if (!nx.isNaN() && !ny.isNaN()) {
-                    lastX = normalizeCoord(nx, coordSpace) * sw
-                    lastY = normalizeCoord(ny, coordSpace) * sh
-                }
+                resolveCoords(payload, coordSpace, sw, sh)
             }
             "mouse_btn" -> {
-                val code = payload.optInt("code", 1)
+                val button = InputEventCodec.normalizeMouseButton(payload.optInt("code", InputEventCodec.MOUSE_BUTTON_LEFT))
                 val down = payload.optBoolean("down", false)
-                val nx = payload.optDouble("x", Double.NaN)
-                val ny = payload.optDouble("y", Double.NaN)
-                if (!nx.isNaN() && !ny.isNaN()) {
-                    lastX = normalizeCoord(nx, coordSpace) * sw
-                    lastY = normalizeCoord(ny, coordSpace) * sh
-                }
-                if (code == 2) {
+                resolveCoords(payload, coordSpace, sw, sh)
+                if (button == InputEventCodec.MOUSE_BUTTON_RIGHT) {
                     if (!down) performGlobalAction(GLOBAL_ACTION_BACK)
                     return
                 }
@@ -103,6 +96,7 @@ class CovalAccessibilityService : AccessibilityService() {
                 }
             }
             "mouse_wheel" -> {
+                resolveCoords(payload, coordSpace, sw, sh)
                 val dy = payload.optDouble("dy", 0.0).toFloat()
                 if (dy == 0f) return
                 val cx = if (lastX > 0f) lastX else sw * 0.5f

@@ -86,16 +86,33 @@ public static partial class WindowsInputInjector
 
     public static uint ApplyEvent(InputEventPayload evt)
     {
-        return evt.Kind switch
+        switch (evt.Kind)
         {
-            "mouse_move" => SendMouseMove((int)MathF.Round(evt.Dx), (int)MathF.Round(evt.Dy), absolute: false),
-            "mouse_abs" => SendMouseMove((int)MathF.Round(evt.Dx), (int)MathF.Round(evt.Dy), absolute: true),
-            "mouse_btn" => SendMouseButton(evt.Code, evt.Down),
-            "mouse_wheel" => SendMouseWheel((int)MathF.Round(evt.Dy)),
-            "key_down" => SendKey(evt.Code, down: true),
-            "key_up" => SendKey(evt.Code, down: false),
-            _ => 0
-        };
+            case "mouse_move":
+                return SendMouseMove((int)MathF.Round(evt.Dx), (int)MathF.Round(evt.Dy), absolute: false);
+            case "mouse_abs":
+            {
+                var (ax, ay) = InputEventCodec.ResolveAbsoluteU16(evt);
+                return SendMouseMove(ax, ay, absolute: true);
+            }
+            case "mouse_btn":
+            {
+                if (InputEventCodec.HasExplicitAbsolutePosition(evt))
+                {
+                    var (ax, ay) = InputEventCodec.ResolveAbsoluteU16(evt);
+                    SendMouseMove(ax, ay, absolute: true);
+                }
+                return SendMouseButton(evt.Code, evt.Down);
+            }
+            case "mouse_wheel":
+                return SendMouseWheel((int)MathF.Round(evt.Dy));
+            case "key_down":
+                return SendKey(evt.Code, down: true);
+            case "key_up":
+                return SendKey(evt.Code, down: false);
+            default:
+                return 0;
+        }
     }
 
     public static uint ReleaseAll(ReadOnlySpan<int> pressedKeys, ReadOnlySpan<int> pressedButtons)
@@ -186,10 +203,10 @@ public static partial class WindowsInputInjector
 
     private static Input BuildMouseButtonInput(int button, bool down)
     {
-        uint flags = button switch
+        uint flags = InputEventCodec.NormalizeMouseButton(button) switch
         {
-            1 => down ? MouseEventfRightDown : MouseEventfRightUp,
-            2 => down ? MouseEventfMiddleDown : MouseEventfMiddleUp,
+            InputEventCodec.MouseButtonRight => down ? MouseEventfRightDown : MouseEventfRightUp,
+            InputEventCodec.MouseButtonMiddle => down ? MouseEventfMiddleDown : MouseEventfMiddleUp,
             _ => down ? MouseEventfLeftDown : MouseEventfLeftUp
         };
         return new Input

@@ -49,6 +49,19 @@
 1. **1:1 锁分辨率纯码率调节**：发送端锁死物理屏/虚拟屏原始像素分辨率（严禁模仿视频会议引擎自动降采样糊字），静止画面由 `MediaCodec` Surface 自动停帧（`0 fps`）。动态调节 `PARAMETER_KEY_VIDEO_BITRATE`（`1.5 Mbps .. 16 Mbps`）；当 `bufferedAmount > max(131072, bitrateBps * 0.06 / 8)` 时主动在编码入队前丢弃新 P 帧；接收端检测到 `FORWARD-TSN` 缺片或单帧组装超 `max(80ms, 2.5 * SRTT)` 时立即发送 `PLI_REQ(windowId)` 触发 `streamEpoch++` 与 `REQUEST_SYNC_FRAME`。
 2. **晶振频偏同步**：接收端使用滑动窗口 `min-RTT` 滤波器追踪双端单调时钟偏置 `offsetUs`，以 **WASAPI 硬件音频消费时钟为主时钟**，通过 `±0.3%` 无感线性/立方微重采样吸收双端 20–100 ppm 晶振漂移；解码线程开启 `CODECAPI_AVLowLatencyMode = TRUE` 并挂载 `AvSetMmThreadCharacteristicsW("Games")`。
 
+### 2.4 统一跨端输入事件契约（`input_event`）
+Windows 与 Android 双端发送器与注入器必须严格遵循以下单一 `InputEventPayload` 语义（兼容 Windows↔Android、Android↔Android、Windows↔Windows 全 N-to-N 拓扑）：
+
+| `kind` | 必填/有效字段 | 语义规范 |
+| :--- | :--- | :--- |
+| `mouse_abs` | `x`, `y`, `coordSpace` | 绝对定位坐标必须写入 `x` / `y`（严禁再写入 `dx` / `dy`）；`coordSpace` 显式标注 `"norm"`（`[0.0, 1.0]`，默认推荐）或 `"u16"`（`[0, 65535]`）。接收端在缺少 `coordSpace` 时兼容旧版回退（`x > 1 \|\| y > 1` 视为 `u16`，否则视为 `norm`；若 `x == 0 && y == 0 && (dx != 0 \|\| dy != 0)` 兼容旧版 `dx`/`dy`） |
+| `mouse_move` | `dx`, `dy` | 相对鼠标位移增量（像素） |
+| `mouse_btn` | `code`, `down`（可选 `x`, `y`, `coordSpace`） | 鼠标按键统一枚举：**`1` = 左键（Left）**、**`2` = 右键（Right / Android 系统返回）**、**`3` = 中键（Middle）**；携带坐标时接收端先定位再执行按/抬 |
+| `mouse_wheel` | `dy`（可选 `x`, `y`, `coordSpace`） | 纵向滚轮增量（标准 `WHEEL_DELTA = 120` 单位，正值向上滚动） |
+| `key_down` / `key_up` | `code`, `down` | 虚拟键码（如 `0x1B` = Esc/Back、`0x24` = Home） |
+| `heartbeat` | — | 按键或拖拽按住期间每 `250ms` 发送一次保活心跳；接收端 `800ms` 超时触发死人开关自动释放 |
+| `release_all` | — | 紧急释放所有按住的按键与鼠标按钮 |
+
 ---
 
 ## 3. 免提权双防 LPE 虚拟摄像头握手协议（`Coval.VirtualCamSource.dll`）
