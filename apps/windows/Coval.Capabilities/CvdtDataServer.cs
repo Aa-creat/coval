@@ -94,7 +94,7 @@ public sealed class CvdtDataServer
             // Guarantee zero FD leaks or locked local files when session drops.
             foreach (var kv in writeHandles)
             {
-                try { kv.Value.Flush(); kv.Value.Dispose(); } catch (Exception ex) { Trace.TraceWarning($"[CvdtDataServer] Write handle cleanup failed: {ex.Message}"); }
+                try { kv.Value.Flush(); kv.Value.Dispose(); } catch (Exception ex) { Trace.TraceWarning($"[CvdtDataServer] Write handle cleanup failed: {ex.GetType().Name} (0x{ex.HResult:X8})"); }
             }
             writeHandles.Clear();
             foreach (var kv in readPool)
@@ -294,9 +294,10 @@ public sealed class CvdtDataServer
             lock (fs) { fs.SetLength(newSize); }
             await SendChunkAsync(stream, writeLock, new DataChunkHeader(streamId, (ulong)newSize, 0, (ushort)DataChunkFlags.Fin, 0), ReadOnlyMemory<byte>.Empty, ct).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
-            Trace.TraceWarning($"[CvdtDataServer] Truncate failed: {ex.Message}");
+            Trace.TraceWarning($"[CvdtDataServer] Truncate failed: {ex.GetType().Name} (0x{ex.HResult:X8})");
             await SendErrorAsync(stream, writeLock, streamId, 0, 0, CovalFsError.Eio, ct).ConfigureAwait(false);
         }
         return true;
@@ -322,7 +323,7 @@ public sealed class CvdtDataServer
         string? physical = SingleSyncRootManager.ResolveWindowsPhysicalPath(ClipboardGuard.NormalizeSafePosixPath(Encoding.UTF8.GetString(pathBuf)));
         if (physical is not null && writeHandles.TryRemove(physical, out FileStream? fs))
         {
-            try { lock (fs) { fs.Flush(); } fs.Dispose(); } catch (Exception ex) { Trace.TraceWarning($"[CvdtDataServer] Flush-close dispose failed: {ex.Message}"); }
+            try { lock (fs) { fs.Flush(); } fs.Dispose(); } catch (Exception ex) { Trace.TraceWarning($"[CvdtDataServer] Flush-close dispose failed: {ex.GetType().Name} (0x{ex.HResult:X8})"); }
         }
         await SendChunkAsync(stream, writeLock, new DataChunkHeader(streamId, 0, 0, (ushort)DataChunkFlags.Fin, 0), ReadOnlyMemory<byte>.Empty, ct).ConfigureAwait(false);
         return true;
@@ -361,7 +362,7 @@ public sealed class CvdtDataServer
             {
                 if (writeHandles.TryRemove(key, out FileStream? old))
                 {
-                    try { lock (old) { old.Flush(); } old.Dispose(); } catch (Exception ex) { Trace.TraceWarning($"[CvdtDataServer] Old write handle cleanup failed: {ex.Message}"); }
+                    try { lock (old) { old.Flush(); } old.Dispose(); } catch (Exception ex) { Trace.TraceWarning($"[CvdtDataServer] Old write handle cleanup failed: {ex.GetType().Name} (0x{ex.HResult:X8})"); }
                 }
             }
         }
