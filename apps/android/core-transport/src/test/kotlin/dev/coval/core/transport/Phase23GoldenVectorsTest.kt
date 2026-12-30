@@ -1,21 +1,27 @@
 package dev.coval.core.transport
 
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.int
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.DataInputStream
 import java.io.File
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
+import java.security.GeneralSecurityException
+import java.util.Base64
 
 class Phase23GoldenVectorsTest {
+    private val strictJson = Json { ignoreUnknownKeys = false }
+
     private fun locateGoldenVectors(): File {
         var dir: File? = File(System.getProperty("user.dir") ?: ".").absoluteFile
         while (dir != null) {
@@ -94,22 +100,34 @@ class Phase23GoldenVectorsTest {
     }
 
     @Test
-    fun cvmdAndEdgeCryptoVectorsMatchExactly() {
+    fun cvmdAndEdgeCryptoVectorsMatchProductionCodecs() {
         val root = Json.parseToJsonElement(locateGoldenVectors().readText()).jsonObject
 
         val cvmd = root["cvmdWire"]!!.jsonObject
-        assertEquals("43564d44", cvmd["magicHex"]!!.jsonPrimitive.content)
+        assertEquals(cvmd["magicHex"]!!.jsonPrimitive.content, CvmdWireCodec.MAGIC_BYTES.toHexLower())
+        assertTrue(CvmdWireCodec.isCvmdMagic(CvmdWireCodec.MAGIC_BYTES))
+
         val vf = cvmd["videoFrame"]!!.jsonObject
+        val flags = vf["flags"]!!.jsonPrimitive.int
+        val width = vf["width"]!!.jsonPrimitive.int
+        val height = vf["height"]!!.jsonPrimitive.int
+        val captureUs = vf["captureMonoUs"]!!.jsonPrimitive.long
         val payload = vf["payloadHex"]!!.jsonPrimitive.content.hexToBytes()
-        val hdr = ByteBuffer.allocate(17).order(ByteOrder.BIG_ENDIAN)
-            .putInt(payload.size)
-            .put(vf["flags"]!!.jsonPrimitive.int.toByte())
-            .putShort(vf["width"]!!.jsonPrimitive.int.toShort())
-            .putShort(vf["height"]!!.jsonPrimitive.int.toShort())
-            .putLong(vf["captureMonoUs"]!!.jsonPrimitive.long)
-            .array()
-        assertEquals(vf["expectedHeaderHex"]!!.jsonPrimitive.content, hdr.toHexLower())
-        assertEquals(vf["expectedFrameHex"]!!.jsonPrimitive.content, (hdr + payload).toHexLower())
+
+        val encoded = CvmdWireCodec.encodeFrame(flags, width, height, captureUs, payload)
+        assertEquals(
+            vf["expectedHeaderHex"]!!.jsonPrimitive.content,
+            encoded.copyOfRange(0, CvmdWireCodec.FRAME_HEADER_BYTES).toHexLower()
+        )
+        assertEquals(vf["expectedFrameHex"]!!.jsonPrimitive.content, encoded.toHexLower())
+
+        val decoded = CvmdWireCodec.readFrame(DataInputStream(ByteArrayInputStream(encoded)))
+        assertNotNull(decoded)
+        assertEquals(flags, decoded!!.flags)
+        assertEquals(width, decoded.width)
+        assertEquals(height, decoded.height)
+        assertEquals(captureUs, decoded.captureMonoUs)
+        assertArrayEquals(payload, decoded.payload)
 
         val edge = root["edgeCrypto"]!!.jsonObject
         val pairKey = edge["pairKeyHex"]!!.jsonPrimitive.content.hexToBytes()
@@ -131,34 +149,75 @@ class Phase23GoldenVectorsTest {
         val sb = edge["signalBox"]!!.jsonObject
         val role = sb["role"]!!.jsonPrimitive.content
         val expectedPlain = sb["plaintextJson"]!!.jsonPrimitive.content
-        val decrypted = EdgeSignalBoxClient.decryptSignalBlobB64(
-            pairKey32 = pairKey,
-            blobB64 = sb["expectedBlobB64"]!!.jsonPrimitive.content,
-            rendezvousId = rvId,
-            role = role
-        )
+        val expectedBlob = sb["expectedBlobB64"]!!.jsonPrimitive.content
+        val decrypted = EdgeSignalBoxClient.decryptSignalBlobB64(pairKey, expectedBlob, rvId, role)
         assertEquals(expectedPlain, decrypted)
+
+        // Negative AAD and tampered ciphertext assertions
+        assertThrows(GeneralSecurityException::class.java) {
+            EdgeSignalBoxClient.decryptSignalBlobB64(pairKey, expectedBlob, rvId, "answer")
+        }
+        val tampered = Base64.getDecoder().decode(expectedBlob)
+        tampered[tampered.lastIndex] = (tampered[tampered.lastIndex].toInt() xor 0x01).toByte()
+        assertThrows(GeneralSecurityException::class.java) {
+            EdgeSignalBoxClient.decryptSignalBlobB64(pairKey, Base64.getEncoder().encodeToString(tampered), rvId, role)
+        }
 
         val freshBlob = EdgeSignalBoxClient.encryptSignalBlobB64(pairKey, expectedPlain, rvId, role)
         assertEquals(expectedPlain, EdgeSignalBoxClient.decryptSignalBlobB64(pairKey, freshBlob, rvId, role))
     }
 
     @Test
-    fun phase23ControlPayloadsSchemaFieldsMatchCanonicalVectors() {
+    fun phase23ControlPayloadsDeserializeStrictProductionDtos() {
         val root = Json.parseToJsonElement(locateGoldenVectors().readText()).jsonObject
         val p = root["phase23ControlPayloads"]!!.jsonObject
 
-        assertEquals("hello coval", p["clipboardPush"]!!.jsonObject["text"]!!.jsonPrimitive.content)
-        assertTrue(p["clipboardAck"]!!.jsonObject["applied"]!!.jsonPrimitive.boolean)
-        assertEquals("posted", p["notificationEvent"]!!.jsonObject["action"]!!.jsonPrimitive.content)
-        assertEquals("reply", p["notificationAction"]!!.jsonObject["action"]!!.jsonPrimitive.content)
-        assertEquals("/DCIM", p["vfsListRequest"]!!.jsonObject["path"]!!.jsonPrimitive.content)
-        assertEquals(1048576L, p["vfsStatResult"]!!.jsonObject["sizeBytes"]!!.jsonPrimitive.long)
-        assertEquals("vcam_start", p["rtcSignal"]!!.jsonObject["kind"]!!.jsonPrimitive.content)
-        assertEquals(99L, p["inputEvent"]!!.jsonObject["seq"]!!.jsonPrimitive.long)
-        assertEquals("你好Coval", p["imeCommit"]!!.jsonObject["text"]!!.jsonPrimitive.content)
-        assertEquals("ctrl", p["imeKey"]!!.jsonObject["mods"]!!.jsonArray[0].jsonPrimitive.content)
-        assertEquals("paste", p["imeAction"]!!.jsonObject["action"]!!.jsonPrimitive.content)
-        assertTrue(p["imeState"]!!.jsonObject["hideSoftInput"]!!.jsonPrimitive.boolean)
+        val clip = strictJson.decodeFromJsonElement<ClipboardPushPayload>(p["clipboardPush"]!!)
+        assertEquals("hello coval", clip.text)
+        assertEquals(7L, clip.clipSeq)
+        assertEquals("peer-a", clip.sourcePeerId)
+
+        val ack = strictJson.decodeFromJsonElement<ClipboardAckPayload>(p["clipboardAck"]!!)
+        assertTrue(ack.applied)
+        assertEquals(7L, ack.clipSeq)
+
+        val notif = strictJson.decodeFromJsonElement<NotificationEventPayload>(p["notificationEvent"]!!)
+        assertEquals("posted", notif.action)
+        assertTrue(notif.canReply)
+
+        val notifAct = strictJson.decodeFromJsonElement<NotificationActionPayload>(p["notificationAction"]!!)
+        assertEquals("reply", notifAct.action)
+        assertEquals("On my way", notifAct.replyText)
+
+        val listReq = strictJson.decodeFromJsonElement<VfsListRequestPayload>(p["vfsListRequest"]!!)
+        assertEquals("/DCIM", listReq.path)
+        assertEquals(256, listReq.limit)
+
+        val statRes = strictJson.decodeFromJsonElement<VfsStatResultPayload>(p["vfsStatResult"]!!)
+        assertEquals(1048576L, statRes.sizeBytes)
+        assertTrue(statRes.exists)
+
+        val commit = strictJson.decodeFromJsonElement<ImeCommitPayload>(p["imeCommit"]!!)
+        assertEquals("你好Coval", commit.text)
+
+        val key = strictJson.decodeFromJsonElement<ImeKeyPayload>(p["imeKey"]!!)
+        assertEquals("enter", key.key)
+        assertEquals(listOf("ctrl"), key.mods)
+
+        val action = strictJson.decodeFromJsonElement<ImeActionPayload>(p["imeAction"]!!)
+        assertEquals("paste", action.action)
+        assertEquals(7L, action.waitClipSeq)
+
+        val state = strictJson.decodeFromJsonElement<ImeStatePayload>(p["imeState"]!!)
+        assertTrue(state.focused)
+        assertTrue(state.hideSoftInput)
+
+        // Negative contract checks: missing required field and wrong field type must fail fast
+        assertThrows(SerializationException::class.java) {
+            strictJson.decodeFromString<ClipboardPushPayload>("""{"text":"x","isSensitive":false}""")
+        }
+        assertThrows(SerializationException::class.java) {
+            strictJson.decodeFromString<ImeCommitPayload>("""{"castSessionId":"cast-42","inputSeq":"not-a-long","text":"hi"}""")
+        }
     }
 }

@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using Coval.Core.Doorbell;
 using Coval.Core.Media;
@@ -134,12 +135,17 @@ public sealed class Phase23GoldenVectorsTests
         JsonElement sb = edge.GetProperty("signalBox");
         string role = sb.GetProperty("role").GetString()!;
         string expectedPlain = sb.GetProperty("plaintextJson").GetString()!;
-        string decrypted = EdgeSignalBoxClient.DecryptSignalBlobB64(
-            pairKey,
-            sb.GetProperty("expectedBlobB64").GetString()!,
-            rvId,
-            role);
+        string expectedBlob = sb.GetProperty("expectedBlobB64").GetString()!;
+        string decrypted = EdgeSignalBoxClient.DecryptSignalBlobB64(pairKey, expectedBlob, rvId, role);
         Assert.Equal(expectedPlain, decrypted);
+
+        // Negative AAD and tampered ciphertext assertions
+        Assert.ThrowsAny<CryptographicException>(() =>
+            EdgeSignalBoxClient.DecryptSignalBlobB64(pairKey, expectedBlob, rvId, "answer"));
+        byte[] tampered = Convert.FromBase64String(expectedBlob);
+        tampered[^1] ^= 0x01;
+        Assert.ThrowsAny<CryptographicException>(() =>
+            EdgeSignalBoxClient.DecryptSignalBlobB64(pairKey, Convert.ToBase64String(tampered), rvId, role));
 
         string freshBlob = EdgeSignalBoxClient.EncryptSignalBlobB64(pairKey, expectedPlain, rvId, role);
         Assert.Equal(expectedPlain, EdgeSignalBoxClient.DecryptSignalBlobB64(pairKey, freshBlob, rvId, role));

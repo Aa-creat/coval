@@ -5,7 +5,7 @@ import dev.coval.app.ScreenCastWindowActivity
 import dev.coval.app.security.AndroidIdentityStore
 import dev.coval.app.security.AndroidTrustStore
 import dev.coval.core.media.MediaFragmentFlags
-import dev.coval.core.transport.CvdtProtocol
+import dev.coval.core.transport.CvmdWireCodec
 import dev.coval.core.transport.LanTlsClient
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,8 +33,7 @@ data class CvmdVideoFrame(
  * over the already-authenticated LAN/USB port without needing extra firewall rules.
  */
 object CvmdMediaTransport {
-    private val MAGIC = byteArrayOf('C'.code.toByte(), 'V'.code.toByte(), 'M'.code.toByte(), 'D'.code.toByte())
-    private const val MAX_FRAME_BYTES = 4 * 1024 * 1024
+    private val MAGIC = CvmdWireCodec.MAGIC_BYTES
     const val FLAG_AUDIO_PCM = 0x80
     const val FLAG_VIRTUAL_CAM_NV12 = 0x40
     const val FLAG_VIRTUAL_MIC_PCM = 0x04
@@ -131,14 +130,7 @@ object CvmdMediaTransport {
                     while (senderRunning.get() && outboundSessionSeq.get() == mySession) {
                         val frame = sendQueue.take()
                         if (!senderRunning.get() || outboundSessionSeq.get() != mySession) break
-                        dos.writeInt(frame.payload.size)
-                        dos.writeByte(frame.flags)
-                        dos.writeShort(frame.width.coerceIn(0, 65535))
-                        dos.writeShort(frame.height.coerceIn(0, 65535))
-                        dos.writeLong(frame.captureMonoUs)
-                        if (frame.payload.isNotEmpty()) {
-                            dos.write(frame.payload)
-                        }
+                        CvmdWireCodec.writeFrame(dos, frame.flags, frame.width, frame.height, frame.captureMonoUs, frame.payload)
                         dos.flush()
                     }
                 } catch (t: Throwable) {
@@ -219,15 +211,9 @@ object CvmdMediaTransport {
         val dis = DataInputStream(input)
         try {
             while (true) {
-                val len = dis.readInt()
-                if (len < 0 || len > MAX_FRAME_BYTES) break
-                val flags = dis.readUnsignedByte()
-                val width = dis.readUnsignedShort()
-                val height = dis.readUnsignedShort()
-                val captureUs = dis.readLong()
-                val payload = if (len > 0) ByteArray(len) else ByteArray(0)
-                if (len > 0 && !CvdtProtocol.readExact(dis, payload)) break
-                val frame = CvmdVideoFrame(peerId, flags, width, height, captureUs, payload)
+                val wire = CvmdWireCodec.readFrame(dis) ?: break
+                val flags = wire.flags
+                val frame = CvmdVideoFrame(peerId, wire.flags, wire.width, wire.height, wire.captureMonoUs, wire.payload)
                 if (isAudioFrame(flags)) {
                     audioListeners.forEach { runCatching { it(frame) } }
                     continue

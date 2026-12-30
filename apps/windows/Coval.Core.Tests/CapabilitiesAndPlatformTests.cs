@@ -94,7 +94,7 @@ public sealed class CapabilitiesAndPlatformTests
 
         registry.Unregister("peer-1");
         Assert.False(registry.TryGet("peer-1", out _));
-        Assert.Equal(CvdtHandshakeStatus.ErrAuth, registry.ValidateHandshake("peer-1", CvdtProtocol.ProtoVersion, creds.SessionId16, creds.PoolToken32));
+        Assert.Equal(CvdtHandshakeStatus.ErrStaleSession, registry.ValidateHandshake("peer-1", CvdtProtocol.ProtoVersion, creds.SessionId16, creds.PoolToken32));
     }
 
     [Fact]
