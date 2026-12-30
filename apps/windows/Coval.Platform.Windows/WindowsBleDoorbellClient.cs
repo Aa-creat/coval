@@ -32,13 +32,15 @@ public sealed class WindowsBleDoorbellClient : IDisposable
         public GattCharacteristic? WakeChar { get; init; }
         public GattCharacteristic? P2pCredChar { get; init; }
 
-        public void Dispose()
+        public void Dispose(Action<string>? log = null)
         {
-            try { if (Session is not null) Session.MaintainConnection = false; } catch { }
-            try { Session?.Dispose(); } catch { }
-            try { Service?.Dispose(); } catch { }
-            try { Device.Dispose(); } catch { }
+            static void SafeLog(Action<string>? sink, string msg) { try { sink?.Invoke(msg); } catch (Exception) { /* Never let logger failures skip resource disposal. */ } }
+            try { if (Session is not null) Session.MaintainConnection = false; } catch (Exception ex) { SafeLog(log, $"BLE MaintainConnection=false failed: {ex.Message}"); }
+            try { Session?.Dispose(); } catch (Exception ex) { SafeLog(log, $"BLE Session.Dispose failed: {ex.Message}"); }
+            try { Service?.Dispose(); } catch (Exception ex) { SafeLog(log, $"BLE Service.Dispose failed: {ex.Message}"); }
+            try { Device.Dispose(); } catch (Exception ex) { SafeLog(log, $"BLE Device.Dispose failed: {ex.Message}"); }
         }
+        void IDisposable.Dispose() => Dispose();
     }
 
     private readonly Func<IReadOnlyCollection<string>> _getTrustedDeviceIds;
@@ -62,10 +64,11 @@ public sealed class WindowsBleDoorbellClient : IDisposable
         if (!DiagEnabled) return;
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(_diagPath)!);
+            string? dir = Path.GetDirectoryName(_diagPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             File.AppendAllText(_diagPath, $"[{DateTime.Now:HH:mm:ss}] {msg}{Environment.NewLine}");
         }
-        catch { }
+        catch (Exception) { /* Diagnostic logging is best-effort and must never throw into callers or Dispose paths. */ }
     }
 
     public int ActiveLinkCount => _links.Count;
@@ -112,7 +115,8 @@ public sealed class WindowsBleDoorbellClient : IDisposable
                 !string.Equals(link.MatchedPeerPrefix, targetPrefix, StringComparison.OrdinalIgnoreCase)) continue;
             byte[]? payload = BuildSignedFrame(BleDoorbellWireCodec.WakeMagic, ResolveTargetPeerId(link, targetDeviceId), out _);
             if (payload is null) continue;
-            try { await link.WakeChar.WriteValueAsync(payload.AsBuffer(), GattWriteOption.WriteWithoutResponse); } catch { }
+            try { await link.WakeChar.WriteValueAsync(payload.AsBuffer(), GattWriteOption.WriteWithoutResponse); }
+            catch (Exception ex) { LogDiag($"SendWakePulseAsync failed key={link.Key}: {ex.Message}"); }
         }
     }
 
@@ -144,7 +148,8 @@ public sealed class WindowsBleDoorbellClient : IDisposable
                     }
                 }
             }
-            catch { }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return null; }
+            catch (Exception ex) { LogDiag($"RequestDirectLinkCredentialsAsync failed key={link.Key}: {ex.Message}"); }
         }
         return null;
     }
@@ -212,7 +217,7 @@ public sealed class WindowsBleDoorbellClient : IDisposable
         try {
             if (pause && _watcher.Status == BluetoothLEAdvertisementWatcherStatus.Started) _watcher.Stop();
             else if (!pause && _watcher.Status is BluetoothLEAdvertisementWatcherStatus.Stopped or BluetoothLEAdvertisementWatcherStatus.Created) _watcher.Start();
-        } catch { }
+        } catch (Exception ex) { LogDiag($"UpdateWatcherPowerState failed: {ex.Message}"); }
     }
 
     private async Task PeriodicDiscoveryLoopAsync() {
@@ -222,7 +227,8 @@ public sealed class WindowsBleDoorbellClient : IDisposable
                 UpdateWatcherPowerState();
                 if (PowerAdaptivePolicy.ShouldKeepLocalStandbyListeners(_isDeepStandby?.Invoke() == true, _isLocalStandbyEnabled?.Invoke() == true) && _getTrustedDeviceIds().Count > 0 && _links.Count < _getTrustedDeviceIds().Count) await ConnectKnownPairedGattServicesAsync().ConfigureAwait(false);
             }
-        } catch { }
+        } catch (OperationCanceledException) { }
+        catch (Exception ex) { LogDiag($"PeriodicDiscoveryLoopAsync stopped: {ex.Message}"); }
     }
 
     private async Task ConnectKnownPairedGattServicesAsync()
@@ -279,7 +285,7 @@ public sealed class WindowsBleDoorbellClient : IDisposable
             session = await GattSession.FromDeviceIdAsync(dev.BluetoothDeviceId);
             if (session is not null) session.MaintainConnection = true;
         }
-        catch { }
+        catch (Exception ex) { LogDiag($"AttachDeviceAsync GattSession failed key={key}: {ex.Message}"); }
 
         GattDeviceServicesResult svcRes = await dev.GetGattServicesForUuidAsync(ServiceUuid, BluetoothCacheMode.Cached);
         if (svcRes.Status != GattCommunicationStatus.Success || svcRes.Services.Count == 0)
@@ -291,8 +297,8 @@ public sealed class WindowsBleDoorbellClient : IDisposable
         {
             RecordBackoff(key);
             LogDiag($"GetGattServicesForUuidAsync failed key={key} dev={dev.Name} status={svcRes.Status} count={svcRes.Services.Count}");
-            try { if (session is not null) session.MaintainConnection = false; } catch { }
-            try { session?.Dispose(); } catch { }
+            try { if (session is not null) session.MaintainConnection = false; } catch (Exception ex) { LogDiag($"BLE session detach failed: {ex.Message}"); }
+            try { session?.Dispose(); } catch (Exception ex) { LogDiag($"BLE session dispose failed: {ex.Message}"); }
             dev.Dispose();
             return;
         }
@@ -338,10 +344,10 @@ public sealed class WindowsBleDoorbellClient : IDisposable
             {
                 RecordBackoff(key);
                 LogDiag($"BLE GATT incomplete key={key} dev={dev.Name} wakeStatus={charRes.Status} p2pStatus={p2pRes.Status}; releasing");
-                try { if (session is not null) session.MaintainConnection = false; } catch { }
-                try { session?.Dispose(); } catch { }
-                try { svc.Dispose(); } catch { }
-                try { dev.Dispose(); } catch { }
+                try { if (session is not null) session.MaintainConnection = false; } catch (Exception ex) { LogDiag($"BLE incomplete detach failed: {ex.Message}"); }
+                try { session?.Dispose(); } catch (Exception ex) { LogDiag($"BLE incomplete session dispose failed: {ex.Message}"); }
+                try { svc.Dispose(); } catch (Exception ex) { LogDiag($"BLE incomplete service dispose failed: {ex.Message}"); }
+                try { dev.Dispose(); } catch (Exception ex) { LogDiag($"BLE incomplete device dispose failed: {ex.Message}"); }
                 return;
             }
             _retryAfterMs.TryRemove(key, out _);
@@ -362,7 +368,7 @@ public sealed class WindowsBleDoorbellClient : IDisposable
             {
                 if (d.ConnectionStatus == BluetoothConnectionStatus.Disconnected)
                 {
-                    if (_links.TryRemove(key, out ActiveBleLink? removed)) { removed.Dispose(); UpdateWatcherPowerState(); }
+                    if (_links.TryRemove(key, out ActiveBleLink? removed)) { removed.Dispose(LogDiag); UpdateWatcherPowerState(); }
                 }
             };
 
@@ -383,15 +389,15 @@ public sealed class WindowsBleDoorbellClient : IDisposable
             }
             else
             {
-                link.Dispose();
+                link.Dispose(LogDiag);
             }
         }
         catch (Exception ex)
         {
             LogDiag($"AttachDeviceWithServiceAsync failed key={key}: {ex.GetType().Name}: {ex.Message}");
-            try { session?.Dispose(); } catch { }
-            try { svc.Dispose(); } catch { }
-            try { dev.Dispose(); } catch { }
+            try { session?.Dispose(); } catch (Exception dEx) { LogDiag($"BLE cleanup session failed: {dEx.Message}"); }
+            try { svc.Dispose(); } catch (Exception dEx) { LogDiag($"BLE cleanup service failed: {dEx.Message}"); }
+            try { dev.Dispose(); } catch (Exception dEx) { LogDiag($"BLE cleanup device failed: {dEx.Message}"); }
         }
     }
 
@@ -429,9 +435,9 @@ public sealed class WindowsBleDoorbellClient : IDisposable
                 _watcher.Stop();
             }
         }
-        catch { }
+        catch (Exception ex) { LogDiag($"BLE watcher stop failed on Dispose: {ex.Message}"); }
         foreach (string key in _links.Keys.ToList())
-            if (_links.TryRemove(key, out ActiveBleLink? link)) link.Dispose();
+            if (_links.TryRemove(key, out ActiveBleLink? link)) link.Dispose(LogDiag);
         _cts.Dispose();
     }
 }
