@@ -21,6 +21,7 @@ add_compile_definitions(
 FetchContent_Declare(
     mbedtls
     URL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-4.3.0/mbedtls-4.3.0.tar.bz2
+    URL_HASH SHA256=1c87cba094cb40f097ebe0eba440a74939b71dab4e1d0d566bc90749ff381d18
 )
 FetchContent_MakeAvailable(mbedtls)
 
@@ -34,6 +35,7 @@ set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(
     opus
     URL https://github.com/xiph/opus/archive/refs/tags/v1.6.1.tar.gz
+    URL_HASH SHA256=bf0b97ec7a65890b8db90ef94c4d6c18de12584c3085031953a10986f5917745
 )
 FetchContent_MakeAvailable(opus)
 
@@ -50,8 +52,8 @@ set(PREFER_SYSTEM_LIB OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(
     libdatachannel
     GIT_REPOSITORY https://github.com/paullouisageneau/libdatachannel.git
-    GIT_TAG v0.25.0
-    GIT_SHALLOW TRUE
+    # Pinned to immutable commit SHA for upstream tag v0.25.0
+    GIT_TAG af4d275e6a61ba3da7ed83dec8d2edb63f51a2bc
 )
 FetchContent_MakeAvailable(libdatachannel)
 
