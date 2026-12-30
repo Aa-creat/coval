@@ -30,6 +30,7 @@ public sealed class MainHubWindow : Window
     private string _currentPageTag;
     private bool _isInitialized;
     private bool _isNarrowLayout;
+    private bool _suppressThemeRebuild;
     private bool _isWindowVisible = true;
     private bool _pendingUiRefresh;
     private ContentDialog? _activeAddDeviceDialog;
@@ -46,7 +47,6 @@ public sealed class MainHubWindow : Window
         _themeMode = saved.ThemeMode;
         _currentPageTag = saved.LastPageTag;
         _backdropHost = new TunableBackdropHost(this);
-        ApplyBackdrop(_backdropMode);
 
         int initW = Math.Max(680, saved.WindowWidth);
         AppWindow.Resize(new SizeInt32(initW, Math.Max(520, saved.WindowHeight)));
@@ -73,11 +73,12 @@ public sealed class MainHubWindow : Window
         _lanEngine.SasVerificationRequested += (peerId, peerName, sasCode) =>
             DispatcherQueue.TryEnqueue(() => ShowSasVerificationDialogAsync(peerId, peerName, sasCode));
         _trayHost = new WindowsTrayHost(
-            onShow: () => DispatcherQueue.TryEnqueue(() => { _isWindowVisible = true; _lanEngine.WakeFromUserActivity(); AppWindow.Show(); Activate(); if (_pendingUiRefresh) { _pendingUiRefresh = false; RefreshCurrentPageIfChanged(); } }),
+            onShow: () => DispatcherQueue.TryEnqueue(() => { _isWindowVisible = true; _lanEngine.WakeFromUserActivity(); AppWindow.Show(); Activate(); if (_contentFrame.Content is null) { _pendingUiRefresh = false; RenderCurrentPage(); } else if (_pendingUiRefresh) { _pendingUiRefresh = false; RefreshCurrentPageIfChanged(); } }),
             onExit: () => DispatcherQueue.TryEnqueue(() =>
             {
                 PersistCurrentSettings();
                 _trayHost.Dispose();
+                _backdropHost.Dispose();
                 _lanEngine.Dispose();
                 _synergyHub.Dispose();
                 Environment.Exit(0);
@@ -114,6 +115,7 @@ public sealed class MainHubWindow : Window
         _navView.SelectionChanged += OnNavSelectionChanged;
         _navView.PaneOpened += (_, _) => { UpdateResponsiveLayout(); PersistCurrentSettings(); };
         _navView.PaneClosed += (_, _) => { UpdateResponsiveLayout(); PersistCurrentSettings(); };
+        _navView.ActualThemeChanged += (_, _) => { AppLocalState.CurrentEffectiveTheme = _navView.ActualTheme; _navView.PaneHeader = AppLocalState.CreateSidebarBrandHeader(); if (_isInitialized && _isWindowVisible && !_suppressThemeRebuild) RenderCurrentPage(preserveScroll: true); };
         Content = _navView;
         ApplyTheme(_themeMode);
 
@@ -131,7 +133,8 @@ public sealed class MainHubWindow : Window
             }
             if (args.DidPositionChange || args.DidSizeChange) PersistCurrentSettings();
         };
-        AppWindow.Closing += (sender, closingArgs) => { PersistCurrentSettings(); _isWindowVisible = false; closingArgs.Cancel = true; sender.Hide(); };
+        Closed += (_, _) => _backdropHost.Dispose();
+        AppWindow.Closing += (sender, closingArgs) => { PersistCurrentSettings(); _isWindowVisible = false; _pendingUiRefresh = true; _contentFrame.Content = null; _lastDevicesSignature = string.Empty; _lastFeaturesSignature = string.Empty; closingArgs.Cancel = true; sender.Hide(); };
 
         _lanEngine.Start();
         RenderCurrentPage();
@@ -146,7 +149,7 @@ public sealed class MainHubWindow : Window
         if (narrowNow != _isNarrowLayout)
         {
             _isNarrowLayout = narrowNow;
-            if (_currentPageTag == "devices") DispatcherQueue.TryEnqueue(RenderDevicesView);
+            if (_currentPageTag == "devices") DispatcherQueue.TryEnqueue(() => RenderDevicesView(preserveScroll: true));
         }
     }
 
@@ -180,14 +183,21 @@ public sealed class MainHubWindow : Window
 
     private void ApplyTheme(ElementTheme theme)
     {
-        if (_navView is not null) _navView.RequestedTheme = theme;
-        ApplyBackdrop(_backdropMode);
-        AppWindow.TitleBar.ButtonForegroundColor = theme switch
+        _suppressThemeRebuild = true;
+        try
         {
-            ElementTheme.Light => Microsoft.UI.Colors.Black,
-            ElementTheme.Dark => Microsoft.UI.Colors.White,
-            _ => null
-        };
+            if (_navView is not null) _navView.RequestedTheme = theme;
+            AppLocalState.CurrentEffectiveTheme = theme == ElementTheme.Default ? (_navView?.ActualTheme ?? ElementTheme.Default) : theme;
+            if (_navView is not null) _navView.PaneHeader = AppLocalState.CreateSidebarBrandHeader();
+            ApplyBackdrop(_backdropMode);
+            AppWindow.TitleBar.ButtonForegroundColor = theme switch
+            {
+                ElementTheme.Light => Microsoft.UI.Colors.Black,
+                ElementTheme.Dark => Microsoft.UI.Colors.White,
+                _ => null
+            };
+        }
+        finally { _suppressThemeRebuild = false; }
     }
 
     private async void ShowSasVerificationDialogAsync(string peerId, string peerName, string sasCode)
@@ -241,7 +251,7 @@ public sealed class MainHubWindow : Window
         string sig = string.Join("|", _trustStore.ListTrusted().Select(p => $"{p.DeviceId}:{_lanEngine.IsPeerConnected(p.DeviceId)}:{_synergyHub.GetMountPoint(p.DeviceId)}"));
         if (sig == _lastDevicesSignature) return;
         _lastDevicesSignature = sig;
-        RenderDevicesView();
+        RenderDevicesView(preserveScroll: true);
     }
 
     private void RefreshFeaturesIfChanged()
@@ -251,22 +261,24 @@ public sealed class MainHubWindow : Window
         string sig = SynergyHubViewBuilder.ComputeSignature(_synergyHub, _trustStore.ListTrusted(), _lanEngine.IsPeerConnected);
         if (sig == _lastFeaturesSignature) return;
         _lastFeaturesSignature = sig;
-        RenderFeaturesView();
+        RenderFeaturesView(preserveScroll: true);
     }
 
-    private void RenderCurrentPage()
+    private void RenderCurrentPage(bool preserveScroll = false)
     {
         _lastDevicesSignature = string.Empty;
         _lastFeaturesSignature = string.Empty;
         switch (_currentPageTag)
         {
-            case "features": RenderFeaturesView(); break;
-            case "settings": RenderSettingsView(); break;
-            default: RenderDevicesView(); break;
+            case "features": RenderFeaturesView(preserveScroll: preserveScroll); break;
+            case "settings": RenderSettingsView(preserveScroll: preserveScroll); break;
+            default: RenderDevicesView(preserveScroll: preserveScroll); break;
         }
     }
 
-    private void RenderDevicesView()
+    private void SetContentPreservingScroll(ScrollViewer next, bool preserveScroll) { double offset = preserveScroll && _contentFrame.Content is ScrollViewer prev ? prev.VerticalOffset : 0; _contentFrame.Content = next; if (offset > 0) { RoutedEventHandler? onLoaded = null; onLoaded = (_, _) => { next.Loaded -= onLoaded; next.ChangeView(null, offset, null, disableAnimation: true); }; next.Loaded += onLoaded; } }
+
+    private void RenderDevicesView(bool preserveScroll = false)
     {
         StackPanel root = AppLocalState.CreatePageContainer("我的设备");
         var leftCol = new StackPanel { Spacing = 16 };
@@ -302,8 +314,8 @@ public sealed class MainHubWindow : Window
         var rightCol = new StackPanel { Spacing = 16 };
         var hostPanel = new StackPanel { Spacing = 10 };
         hostPanel.Children.Add(new TextBlock { Text = "本机状态", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
-        hostPanel.Children.Add(new TextBlock { Text = Environment.MachineName, FontSize = 15, Opacity = 0.9, TextWrapping = TextWrapping.Wrap });
-        hostPanel.Children.Add(new TextBlock { Text = $"本机地址：{_lanEngine.LocalLanIp}", TextWrapping = TextWrapping.Wrap, Opacity = 0.78 });
+        hostPanel.Children.Add(new TextBlock { Text = Environment.MachineName, FontSize = 15, TextWrapping = TextWrapping.Wrap });
+        hostPanel.Children.Add(new TextBlock { Text = $"本机地址：{_lanEngine.LocalLanIp}", TextWrapping = TextWrapping.Wrap, Foreground = AppLocalState.SecondaryTextBrush() });
         var addDeviceBtn = AppLocalState.CreatePrimaryButton("添加设备");
         addDeviceBtn.Click += (_, _) => ShowAddDeviceDialogAsync();
         var refreshBtn = new Button { Content = "刷新地址", CornerRadius = new CornerRadius(6) };
@@ -312,7 +324,7 @@ public sealed class MainHubWindow : Window
         rightCol.Children.Add(AppLocalState.WrapFluentCard(hostPanel));
 
         root.Children.Add(AppLocalState.BuildResponsiveTwoColumn(leftCol, rightCol, _isNarrowLayout));
-        _contentFrame.Content = new ScrollViewer { Content = root };
+        SetContentPreservingScroll(new ScrollViewer { Content = root }, preserveScroll);
     }
 
     private async void ShowAddDeviceDialogAsync()
@@ -336,7 +348,7 @@ public sealed class MainHubWindow : Window
             List<LiveDiscoveredPeer> nearby = _lanEngine.SnapshotUntrustedNearby();
             if (nearby.Count == 0)
             {
-                nearbyBox.Children.Add(new TextBlock { Text = "正在搜索同一 Wi-Fi 下的附近设备...", Opacity = 0.72 });
+                nearbyBox.Children.Add(new TextBlock { Text = "正在搜索同一 Wi-Fi 下的附近设备...", Foreground = AppLocalState.SecondaryTextBrush() });
                 return;
             }
             foreach (LiveDiscoveredPeer peer in nearby)
@@ -357,7 +369,7 @@ public sealed class MainHubWindow : Window
                 {
                     Text = peer.Platform == "windows" ? $"Windows 电脑 · {peer.IpAddress}" : $"Android 设备 · {peer.IpAddress}",
                     FontSize = 12,
-                    Opacity = 0.7,
+                    Foreground = AppLocalState.SecondaryTextBrush(),
                     TextWrapping = TextWrapping.Wrap
                 });
                 var pairBtn = AppLocalState.CreatePrimaryButton("配对");
@@ -374,8 +386,8 @@ public sealed class MainHubWindow : Window
                 {
                     CornerRadius = new CornerRadius(10),
                     BorderThickness = new Thickness(1),
-                    BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
-                    Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
+                    BorderBrush = AppLocalState.CardBorderBrush(),
+                    Background = AppLocalState.CardBackgroundBrush(),
                     Padding = new Thickness(12, 10, 12, 10),
                     Child = row
                 });
@@ -390,8 +402,8 @@ public sealed class MainHubWindow : Window
         {
             CornerRadius = new CornerRadius(12),
             BorderThickness = new Thickness(1),
-            BorderBrush = (Brush)Application.Current.Resources["ControlStrokeColorDefaultBrush"],
-            Background = (Brush)Application.Current.Resources["LayerFillColorDefaultBrush"],
+            BorderBrush = AppLocalState.TryThemeBrush("ControlStrokeColorDefaultBrush"),
+            Background = AppLocalState.TryThemeBrush("LayerFillColorDefaultBrush"),
             Padding = new Thickness(10),
             Child = nearbyBox
         };
@@ -424,20 +436,7 @@ public sealed class MainHubWindow : Window
         }
     }
 
-    private void RenderFeaturesView()
-    {
-        _contentFrame.Content = _synergyHub.BuildFeaturesView(_trustStore.ListTrusted(), _lanEngine.IsPeerConnected);
-    }
+    private void RenderFeaturesView(bool preserveScroll = false) => SetContentPreservingScroll(_synergyHub.BuildFeaturesView(_trustStore.ListTrusted(), _lanEngine.IsPeerConnected), preserveScroll);
 
-    private void RenderSettingsView()
-    {
-        _contentFrame.Content = AppLocalState.BuildSettingsView(
-            _backdropMode,
-            _tintOpacity,
-            _luminosityOpacity,
-            _themeMode,
-            key => { _backdropMode = key; ApplyBackdrop(key); PersistCurrentSettings(); RenderSettingsView(); },
-            (t, l) => { _tintOpacity = t; _luminosityOpacity = l; ApplyBackdrop(_backdropMode); PersistCurrentSettings(); },
-            theme => { _themeMode = theme; ApplyTheme(theme); PersistCurrentSettings(); RenderSettingsView(); });
-    }
+    private void RenderSettingsView(bool preserveScroll = false) => SetContentPreservingScroll(AppLocalState.BuildSettingsView(_backdropMode, _tintOpacity, _luminosityOpacity, _themeMode, key => { _backdropMode = key; ApplyBackdrop(key); PersistCurrentSettings(); RenderSettingsView(preserveScroll: true); }, (t, l) => { _tintOpacity = t; _luminosityOpacity = l; ApplyBackdrop(_backdropMode); PersistCurrentSettings(); }, theme => { _themeMode = theme; ApplyTheme(theme); PersistCurrentSettings(); RenderSettingsView(preserveScroll: true); }), preserveScroll);
 }
