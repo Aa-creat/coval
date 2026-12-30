@@ -99,7 +99,7 @@ public sealed partial class WindowsScreenCastSender : IDisposable
         {
             if (_encHandle != 0) coval_enc_set_bitrate(_encHandle, _bitrateBps);
         }
-        catch { }
+        catch (Exception ex) { Trace.TraceWarning($"[ScreenCastSender] UpdateBitrate failed: {ex.Message}"); }
         finally { _handleLock.ExitReadLock(); }
     }
 
@@ -118,7 +118,7 @@ public sealed partial class WindowsScreenCastSender : IDisposable
                 statusMsg = $"正在共享电脑屏幕 · {codecName} · {w}×{hgt}";
             }
         }
-        catch { }
+        catch (Exception ex) { Trace.TraceWarning($"[ScreenCastSender] ReconfigureResolution failed: {ex.Message}"); }
         finally { _handleLock.ExitReadLock(); }
         if (statusMsg is not null) _onStatus?.Invoke(statusMsg);
     }
@@ -236,7 +236,7 @@ public sealed partial class WindowsScreenCastSender : IDisposable
                 _encHandle = 0;
             }
             finally { _handleLock.ExitWriteLock(); }
-            if (toDestroy != 0) { try { coval_enc_destroy(toDestroy); } catch { } }
+            if (toDestroy != 0) { try { coval_enc_destroy(toDestroy); } catch (Exception ex) { Trace.TraceWarning($"[ScreenCastSender] Encoder destroy failed: {ex.Message}"); } }
             _running = false;
             _onStopped?.Invoke();
         }
@@ -245,7 +245,7 @@ public sealed partial class WindowsScreenCastSender : IDisposable
     public void Stop()
     {
         _running = false;
-        try { _cts?.Cancel(); } catch { }
+        try { _cts?.Cancel(); } catch (ObjectDisposedException) { /* already disposed */ } catch (Exception ex) { Trace.TraceWarning($"[ScreenCastSender] Stop cancel failed: {ex.Message}"); }
     }
 
     public void Dispose()
