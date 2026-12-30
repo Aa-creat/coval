@@ -80,6 +80,11 @@
 
 ## 5. 最近会话摘要（详细归档见 [docs/PROJECT_HISTORY.md](docs/PROJECT_HISTORY.md)）
 
+- **2026-12-30（`#115` P0-4 Windows `cast_request` 显式前台授权弹窗与常驻共享指示器 — `fix/audit-p0-windows-cast-consent`）**：
+  - **协议契约补齐**：[spec/protocol.md](spec/protocol.md) §5 增补 `cast_request` / `cast_resp` 显式授权控制信令契约，明确双端严禁静默开启抓屏或系统内录。
+  - **默认拒绝门禁与常驻指示器**：新增 [ScreenCastConsentGate.cs](apps/windows/Coval.Core/Media/ScreenCastConsentGate.cs)（单调时钟 30s 超时防挂死、未信任对端直接拒收、防并发弹窗洪泛 `consent_busy`）与 [ScreenCastConsentAndIndicator.cs](apps/windows/Coval.App/ScreenCastConsentAndIndicator.cs)（前台置顶授权弹窗，支持托盘后台驻留时独立唤起、关闭/超时默认拒绝并回发 `cast_resp`；共享期间置顶显示“正在共享电脑屏幕与声音 + 一键停止”指示条并联动 [WindowsTrayHost.cs](apps/windows/Coval.App/WindowsTrayHost.cs) 托盘悬浮提示）；[Phase3MediaUiHelper.cs](apps/windows/Coval.App/Phase3MediaUiHelper.cs) 彻底移除 `cast_request` 静默推流路径并处理 `cast_resp`。
+  - **测试覆盖**：新增 [Phase3CastConsentTests.cs](apps/windows/Coval.Core.Tests/Phase3CastConsentTests.cs) 覆盖未信任拦截、显式同意/拒绝、并发 `consent_busy` 与单调时钟超时恢复。
+
 - **2026-12-30（`#115` P0-3 Windows 虚拟摄像头生命周期与 COM 注册路径防提权加固 — `fix/audit-p0-virtualcam-lifecycle-lpe`）**：
   - **`IMFVirtualCamera` 完整生命周期与属性注入**：[VirtualCamRegistrar.cs](apps/windows/Coval.Platform.Windows/VirtualCamRegistrar.cs) 新增零反射 `IMFVirtualCamera` 虚表调用（`AddProperty` / `Start` / `Stop` / `Remove` / `Shutdown`），在 `MFCreateVirtualCamera` 成功后向系统设备接口注入 `DEVPKEY_Coval_SessionNonce` 与 `DEVPKEY_Coval_UserSid` 并调用 `Start(nullptr)` 正式发布摄像头，失败自动回滚释放，`Dispose()` 按 `Stop → Remove → Shutdown → Release` 清理；[VirtualCamSessionController.cs](apps/windows/Coval.App/VirtualCamSessionController.cs) 传入 `_host.SessionNonce` 与 `_host.UserSid`。
   - **`DllRegisterServer` 防本地提权（LPE）路径校验**：[VirtualCamRingHelpers.cpp](apps/windows/Coval.VirtualCamSource/VirtualCamRingHelpers.cpp) 通过 `SHGetKnownFolderPath(FOLDERID_ProgramFiles)` 与 `GetFinalPathNameByHandleW`（拒绝重解析点/符号链接）强校验 DLL 位于 `%ProgramFiles%\Coval\`，越界直接返回 `E_ACCESSDENIED`。

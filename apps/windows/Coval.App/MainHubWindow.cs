@@ -83,6 +83,7 @@ public sealed class MainHubWindow : Window
                 _synergyHub.Dispose();
                 Environment.Exit(0);
             }));
+        ScreenCastConsentAndIndicator.SetTrayTooltipUpdater(tip => _trayHost.UpdateTooltip(tip));
 
         _navView = new NavigationView
         {

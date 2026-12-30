@@ -163,10 +163,12 @@ internal static class Phase3MediaUiHelper
             }
             if (sig.Kind == "cast_request")
             {
-                string pName = peerId[..Math.Min(8, peerId.Length)];
-                var peer = hub.TrustStore.ListTrusted().FirstOrDefault(p => p.DeviceId == peerId)
-                    ?? new TrustedPeerRecord(peerId, pName, 0);
-                StartLocalScreenCast(hub, peer);
+                _ = ScreenCastConsentAndIndicator.HandleIncomingCastRequestAsync(hub, peerId, sig.SessionId, StartLocalScreenCast);
+                return;
+            }
+            if (sig.Kind == "cast_resp")
+            {
+                if (sig.Accepted == false) { _senderStatus = ScreenCastConsentAndIndicator.FormatCastRejectionStatus(sig.Error); hub.TriggerUiRefresh(); }
                 return;
             }
             if (sig.Kind == "stop")
@@ -203,6 +205,7 @@ internal static class Phase3MediaUiHelper
 
     public static void DetachRuntime()
     {
+        var dq = _attachedHub?.UiDispatcher;
         if (_attachedHub is not null)
         {
             if (_onRemoteInput is not null) _attachedHub.MediaHub.RemoteInputReceived -= _onRemoteInput;
@@ -211,6 +214,7 @@ internal static class Phase3MediaUiHelper
             _attachedHub = null;
         }
         StopLocalScreenCast();
+        ScreenCastConsentAndIndicator.ResetAll(dq);
         _deadmanCts?.Cancel();
         _deadmanCts?.Dispose();
         _deadmanCts = null;
@@ -241,11 +245,14 @@ internal static class Phase3MediaUiHelper
             onStatus: st => { _senderStatus = st; LogDiag($"WinSender({peer.DisplayName}): {st}"); hub.TriggerUiRefresh(); },
             onStopped: () =>
             {
-                lock (SenderLock) { if (_activeSender?.PeerId == peer.DeviceId) _activeSender = null; }
+                bool cleared = false;
+                lock (SenderLock) { if (_activeSender?.PeerId == peer.DeviceId) { _activeSender = null; cleared = true; } }
+                if (cleared) ScreenCastConsentAndIndicator.HideSharingIndicator(hub.UiDispatcher);
                 hub.TriggerUiRefresh();
             });
         lock (SenderLock) { _activeSender = sender; }
         sender.Start();
+        ScreenCastConsentAndIndicator.ShowSharingIndicator(hub, peer.DisplayName, () => StopActiveSender(hub));
         hub.TriggerUiRefresh();
     }
 
@@ -258,6 +265,7 @@ internal static class Phase3MediaUiHelper
             prev.Dispose();
             _senderStatus = "已停止共享电脑屏幕";
         }
+        ScreenCastConsentAndIndicator.HideSharingIndicator(_attachedHub?.UiDispatcher);
     }
 
     public static Border BuildGlobalCastCard(
