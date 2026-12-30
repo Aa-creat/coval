@@ -127,7 +127,8 @@ export class SignalBoxDO {
   }
 
   async webSocketClose(ws: WebSocket, code = 1000, reason = "closed"): Promise<void> {
-    try { ws.close(code, reason); } catch { }
+    const safeCode = code === 1000 || (code >= 3000 && code <= 4999) ? code : 1000;
+    try { ws.close(safeCode, reason); } catch { }
     for (const peer of this.state.getWebSockets()) {
       if (peer !== ws) {
         try { peer.close(1001, "peer_disconnected"); } catch { }

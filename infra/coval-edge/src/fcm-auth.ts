@@ -141,29 +141,33 @@ export class FcmAccessTokenProvider {
   }
 
   private async exchangeToken(sa: ServiceAccountCredentials, nowMs: number): Promise<string | null> {
-    const assertion = await signServiceAccountJwt(sa, Math.floor(nowMs / 1000));
-    const tokenUri = sa.token_uri ?? DEFAULT_TOKEN_URI;
-    const body = new URLSearchParams({
-      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-      assertion,
-    });
-    const resp = await fetch(tokenUri, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: body.toString(),
-    });
-    if (!resp.ok) {
+    try {
+      const assertion = await signServiceAccountJwt(sa, Math.floor(nowMs / 1000));
+      const tokenUri = sa.token_uri ?? DEFAULT_TOKEN_URI;
+      const body = new URLSearchParams({
+        grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        assertion,
+      });
+      const resp = await fetch(tokenUri, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: body.toString(),
+      });
+      if (!resp.ok) {
+        return null;
+      }
+      const data = (await resp.json()) as { access_token?: unknown; expires_in?: unknown };
+      if (typeof data.access_token !== "string" || data.access_token.length === 0) {
+        return null;
+      }
+      const ttlSec = typeof data.expires_in === "number" && Number.isFinite(data.expires_in) && data.expires_in > 0
+        ? data.expires_in
+        : 3600;
+      this.cachedToken = data.access_token;
+      this.expiresAtMs = nowMs + ttlSec * 1000;
+      return this.cachedToken;
+    } catch {
       return null;
     }
-    const data = (await resp.json()) as { access_token?: unknown; expires_in?: unknown };
-    if (typeof data.access_token !== "string" || data.access_token.length === 0) {
-      return null;
-    }
-    const ttlSec = typeof data.expires_in === "number" && Number.isFinite(data.expires_in) && data.expires_in > 0
-      ? data.expires_in
-      : 3600;
-    this.cachedToken = data.access_token;
-    this.expiresAtMs = nowMs + ttlSec * 1000;
-    return this.cachedToken;
   }
 }

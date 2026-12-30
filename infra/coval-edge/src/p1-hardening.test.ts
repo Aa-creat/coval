@@ -169,3 +169,83 @@ test("Worker /v1/turn-credentials enforces sliding-window rate limit", async () 
   assert.ok(Number(limited.headers.get("Retry-After")) >= 1);
   resetTurnRateLimiterForTests();
 });
+
+test("FcmAccessTokenProvider catches malformed PEM and fetch errors so WakeGateDO returns 502", async () => {
+  const badPemJson = JSON.stringify({
+    client_email: "coval-edge@test-project.iam.gserviceaccount.com",
+    private_key: "-----BEGIN PRIVATE KEY-----\nnot-valid-base64!!!\n-----END PRIVATE KEY-----",
+    project_id: "test-project",
+  });
+  const gate1 = new WakeGateDO({ storage: { setAlarm: async () => {} } }, { FCM_SERVICE_ACCOUNT_JSON: badPemJson });
+  const res1 = await gate1.fetch(
+    new Request("https://edge.coval.dev/v1/wake", {
+      method: "POST",
+      body: JSON.stringify({ fcmToken: "fcm-1", nonceHex: "11111111111111111111111111111111", e2eeDoorbellB64: "AQID" }),
+    }),
+  );
+  assert.equal(res1.status, 502);
+
+  const validSaJson = await generateTestServiceAccountJson();
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    throw new Error("network_down");
+  };
+  try {
+    const gate2 = new WakeGateDO({ storage: { setAlarm: async () => {} } }, { FCM_SERVICE_ACCOUNT_JSON: validSaJson });
+    const res2 = await gate2.fetch(
+      new Request("https://edge.coval.dev/v1/wake", {
+        method: "POST",
+        body: JSON.stringify({ fcmToken: "fcm-2", nonceHex: "22222222222222222222222222222222", e2eeDoorbellB64: "AQID" }),
+      }),
+    );
+    assert.equal(res2.status, 502);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("SignalBoxDO sanitizes reserved WebSocket close codes to 1000 while keeping 3000..4999", async () => {
+  const closed: number[] = [];
+  const ws = { send: () => {}, close: (code: number) => closed.push(code) } as unknown as WebSocket;
+  const box = new SignalBoxDO({
+    storage: { setAlarm: async () => {}, deleteAlarm: async () => {} },
+    acceptWebSocket: () => {},
+    getWebSockets: () => [ws],
+  });
+  await box.webSocketClose(ws, 1005, "no_status");
+  await box.webSocketClose(ws, 1006, "abnormal");
+  await box.webSocketClose(ws, 1015, "tls");
+  await box.webSocketClose(ws, 4001, "custom_app");
+  assert.deepEqual(closed, [1000, 1000, 1000, 4001]);
+});
+
+test("Worker /v1/turn-credentials refreshes LRU order for active IPs on capacity overflow", async () => {
+  resetTurnRateLimiterForTests();
+  const noopDo = {
+    idFromName: () => ({}) as DurableObjectId,
+    get: () => ({ fetch: async () => new Response("ok") }) as unknown as DurableObjectStub,
+  } as unknown as DurableObjectNamespace;
+  const env = {
+    K_GW_HEX,
+    EDGE_ISSUE_TOKEN: ISSUE_TOKEN,
+    WAKE_GATE_DO: noopDo,
+    SIGNAL_BOX_DO: noopDo,
+  };
+  const hit = (ip: string) =>
+    worker.fetch(
+      new Request("https://edge.coval.dev/v1/turn-credentials", {
+        headers: { Authorization: `Bearer ${ISSUE_TOKEN}`, "CF-Connecting-IP": ip },
+      }),
+      env,
+    );
+
+  // Hot IP starts first (19 hits), followed by 255 other IPs (fills 256-key map)
+  for (let i = 0; i < 19; i++) assert.equal((await hit("198.51.100.1")).status, 503);
+  for (let i = 2; i <= 256; i++) assert.equal((await hit(`198.51.101.${i}`)).status, 503);
+  // Touch hot IP once more (20th hit) to refresh its LRU position before 257th IP arrives
+  assert.equal((await hit("198.51.100.1")).status, 503);
+  // 257th IP evicts cold 198.51.101.2, NOT hot 198.51.100.1
+  assert.equal((await hit("198.51.102.1")).status, 503);
+  assert.equal((await hit("198.51.100.1")).status, 429);
+  resetTurnRateLimiterForTests();
+});

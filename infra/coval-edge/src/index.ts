@@ -66,10 +66,11 @@ function checkTurnRateLimit(request: Request, nowMs: number): number | null {
   let hits = turnRateBuckets.get(ip);
   if (hits) {
     hits = hits.filter((ts) => ts > cutoff);
-    if (hits.length === 0) {
-      turnRateBuckets.delete(ip);
-    } else {
+    turnRateBuckets.delete(ip);
+    if (hits.length > 0) {
       turnRateBuckets.set(ip, hits);
+    } else {
+      hits = undefined;
     }
   }
   if (hits && hits.length >= TURN_RATE_MAX_REQUESTS) {
@@ -83,6 +84,7 @@ function checkTurnRateLimit(request: Request, nowMs: number): number | null {
     }
   }
   const nextHits = hits ? [...hits, nowMs] : [nowMs];
+  turnRateBuckets.delete(ip);
   turnRateBuckets.set(ip, nextHits);
   return null;
 }
