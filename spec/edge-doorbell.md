@@ -30,7 +30,8 @@
     "wakeTicket": "<base64url-aead-blob>",
     "timestampMs": 1797998400000,
     "nonceHex": "<32-hex>",
-    "callerProofHex": "<64-hex-hmac-or-ecdsa-sig>",
+    "alg": "HMAC-SHA256 | ES256 | ML-DSA-65 (optional, default HMAC-SHA256)",
+    "callerProofHex": "<variable-length-hex-or-sig>",
     "e2eeDoorbellB64": "<max-512B-aes-gcm-ciphertext>"
   }
   ```
@@ -48,3 +49,7 @@
 - **`GET /health`**：需携带 `Authorization: Bearer <EDGE_ISSUE_TOKEN>`，返回 `200 OK` JSON 健康状态（无持久化读取）。
 - **`GET/POST /v1/turn-credentials`**：需 Bearer 鉴权，向 Cloudflare Calls TURN API 申请短期 STUN/TURN 凭据（未配置 `CF_TURN_KEY_ID` / `CF_TURN_API_TOKEN` 时返回 `503`），格式化输出 `iceUrls` 与 `ttlSec`。
 - **`GET /v1/relay/{roomId}`**：需 Bearer 鉴权且必须携带 `Upgrade: websocket`（否则返回 `426`），`roomId` 须为 64 位小写 hex（否则返回 `400`）；路由至 `SignalBoxDO("relay:" + roomId)` 使用 WebSocket Hibernation 在对端之间透明转发端到端加密二进制帧（单帧上限 `4 MiB`，单房间连接数受限）。
+
+### 2.5 `POST /v1/enroll` — Cloudflare Access 设备独立注册与算法敏捷性（规划/过渡）
+- 仅 `/v1/enroll` 路径受 **Cloudflare Access**（邮箱验证码 / GitHub 一次性浏览器登录）保护；后台 `/v1/relay/{roomId}`、`/v1/signal`、`/v1/wake` 不挂交互式浏览器登录，改为校验设备绑定凭证。
+- 每台设备须各自独立完成一次登录注册（**严禁**通过局域网配对向未授权设备传递或代签 Edge 授权），注册请求显式携带 `alg`（当前默认 `"ES256"`，预留 `"ML-DSA-65"` / `"ML-DSA-87"`）与变长 Base64URL SPKI 公钥 `devicePubKeyB64`，由 Edge 签发可按 `deviceId` 独立吊销的 `DeviceEdgeCert`（含 `alg`、变长公钥与签发方签名），不假设固定 64 字节签名长度。
