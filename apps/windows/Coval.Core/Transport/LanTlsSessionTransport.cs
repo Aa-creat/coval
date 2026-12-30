@@ -87,6 +87,11 @@ public sealed class LanTlsSessionTransport : ISessionTransport
             }
             return new LanTlsSessionTransport(tcp, ssl, linkKind, capturedRemoteFp);
         }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            tcp.Dispose();
+            throw new TimeoutException($"Timed out connecting to {host}:{port} after 10 seconds.", ex);
+        }
         catch
         {
             tcp.Dispose();
