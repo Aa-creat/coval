@@ -1,6 +1,9 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Coval.Core.Vfs;
+
+[assembly: InternalsVisibleTo("Coval.Core.Tests")]
 
 namespace Coval.Capabilities;
 
@@ -15,6 +18,13 @@ public sealed class WinFspDriveHost : IDisposable
 
     public static bool IsCovalMountedDrive(char letter) =>
         MountedLetters.ContainsKey(char.ToUpperInvariant(letter));
+
+    internal static void SetMountedDriveForTesting(char letter, bool mounted)
+    {
+        char upper = char.ToUpperInvariant(letter);
+        if (mounted) MountedLetters[upper] = 1;
+        else MountedLetters.TryRemove(upper, out _);
+    }
     private readonly ConcurrentDictionary<string, WinFspDeviceVolume> _volumes = new(StringComparer.Ordinal);
     private readonly object _mountGate = new();
     public bool IsAvailable { get; }

@@ -29,6 +29,7 @@ public sealed class WinFspWriteBuffer : IDisposable
     }
 
     public int MaxBufferBytes => _maxBufferBytes;
+    public int SlotCount => _slots.Count;
 
     public async Task<CovalFsError> WriteAsync(string peerId, string posixPath, long offset, ReadOnlyMemory<byte> data)
     {
@@ -120,6 +121,25 @@ public sealed class WinFspWriteBuffer : IDisposable
         }
     }
 
+    public void ReleaseSlot(string peerId, string posixPath)
+    {
+        var key = new PathKey(peerId, posixPath);
+        if (!_slots.TryGetValue(key, out PathSlot? slot)) return;
+        slot.Gate.Wait();
+        try
+        {
+            if (slot.Run is null || slot.Run.Length == 0)
+            {
+                slot.Run = null;
+                _slots.TryRemove(new KeyValuePair<PathKey, PathSlot>(key, slot));
+            }
+        }
+        finally
+        {
+            slot.Gate.Release();
+        }
+    }
+
     public void Discard(string peerId, string posixPath)
     {
         var key = new PathKey(peerId, posixPath);
@@ -128,6 +148,7 @@ public sealed class WinFspWriteBuffer : IDisposable
         try
         {
             slot.Run = null;
+            _slots.TryRemove(new KeyValuePair<PathKey, PathSlot>(key, slot));
         }
         finally
         {
@@ -138,6 +159,7 @@ public sealed class WinFspWriteBuffer : IDisposable
     public void Dispose()
     {
         try { FlushAllAsync().GetAwaiter().GetResult(); } catch { }
+        _slots.Clear();
     }
 
     private readonly record struct PathKey(string PeerId, string PosixPath);

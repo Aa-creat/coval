@@ -43,6 +43,7 @@ public static partial class SingleSyncRootManager
                 if ((mask & (1u << i)) == 0) continue;
                 char letter = (char)('A' + i);
                 if (WinFspDriveHost.IsCovalMountedDrive(letter)) continue;
+                if (IsNetworkDriveRoot($"{letter}:\\")) continue;
                 if (!Directory.Exists($"{letter}:\\")) continue;
                 drives.Add(new VfsEntryDto($"{letter}:", "/" + letter, true, 0, nowMs));
             }
@@ -220,16 +221,33 @@ public static partial class SingleSyncRootManager
 
     public static string? ResolveWindowsPhysicalPath(string normalizedPosixPath)
     {
-        if (TryResolveWellKnownAlias(normalizedPosixPath) is { } aliasPath) return aliasPath;
+        if (TryResolveWellKnownAlias(normalizedPosixPath) is { } aliasPath) return IsBlockedPhysicalPath(aliasPath) ? null : aliasPath;
         string[] segments = normalizedPosixPath.TrimStart('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
         if (segments.Length == 0) return null;
         string driveSeg = segments[0].TrimEnd(':');
         if (driveSeg.Length != 1 || !char.IsAsciiLetter(driveSeg[0])) return null;
-        string root = $"{char.ToUpperInvariant(driveSeg[0])}:\\";
+        char letter = char.ToUpperInvariant(driveSeg[0]);
+        if (WinFspDriveHost.IsCovalMountedDrive(letter)) return null;
+        string root = $"{letter}:\\";
+        if (IsNetworkDriveRoot(root)) return null;
         if (segments.Length == 1) return root;
         string combined = Path.Combine([root, .. segments[1..]]);
         string full = Path.GetFullPath(combined);
         return full.StartsWith(root, StringComparison.OrdinalIgnoreCase) ? full : null;
+    }
+
+    private static bool IsBlockedPhysicalPath(string path)
+    {
+        if (path.StartsWith(@"\\", StringComparison.Ordinal)) return true;
+        if (path.Length < 2 || !char.IsAsciiLetter(path[0]) || path[1] != ':') return false;
+        char letter = char.ToUpperInvariant(path[0]);
+        return WinFspDriveHost.IsCovalMountedDrive(letter) || IsNetworkDriveRoot($"{letter}:\\");
+    }
+
+    private static bool IsNetworkDriveRoot(string root)
+    {
+        try { return new DriveInfo(root).DriveType == DriveType.Network; }
+        catch { return false; }
     }
 
     private static readonly Guid FolderIdPictures = new("33E28130-4E1E-4676-835A-98395C3BC3BB");
