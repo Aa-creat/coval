@@ -1,10 +1,11 @@
 package dev.coval.core.transport
 
 import java.io.File
-import java.io.FileInputStream
 import java.net.URL
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import javax.net.ssl.HttpsURLConnection
@@ -27,7 +28,14 @@ data class EdgeHealthOutcome(
  * Optional self-hosted Cloudflare Edge doorbell client (HTTPS-only, zero hardcoded endpoints).
  */
 object EdgeDoorbellClient {
+    private data class CachedTurnEntry(val iceUrls: Array<String>, val expiresAtNanos: Long)
+
     private val secureRandom = SecureRandom()
+    private val turnCache = ConcurrentHashMap<String, CachedTurnEntry>()
+    private val fcmFalseRegex = Regex("\"fcmDispatched\"\\s*:\\s*false", RegexOption.IGNORE_CASE)
+    private val iceUrlsArrayRegex = Regex("\"iceUrls\"\\s*:\\s*\\[([^\\]]*)\\]")
+    private val quotedStringRegex = Regex("\"([^\"]+)\"")
+    private val ttlSecRegex = Regex("\"ttlSec\"\\s*:\\s*(\\d+)")
 
     /**
      * Optional platform hook for decrypting/migrating protected client PFX files
@@ -35,6 +43,28 @@ object EdgeDoorbellClient {
      */
     @Volatile
     var clientCertBytesLoader: ((File) -> ByteArray)? = null
+
+    internal fun clearTurnCacheForTests() {
+        turnCache.clear()
+    }
+
+    internal fun isWakeAccepted(statusCode: Int, responseBody: String?): Boolean {
+        if (statusCode !in 200..299) return false
+        if (!responseBody.isNullOrBlank() && fcmFalseRegex.containsMatchIn(responseBody)) {
+            return false
+        }
+        return true
+    }
+
+    internal fun parseTurnResponse(body: String): Pair<Array<String>, Int> {
+        val arrMatch = iceUrlsArrayRegex.find(body) ?: return emptyArray<String>() to 3600
+        val urls = quotedStringRegex.findAll(arrMatch.groupValues[1])
+            .map { it.groupValues[1] }
+            .toList()
+            .toTypedArray()
+        val ttlSec = ttlSecRegex.find(body)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 } ?: 3600
+        return urls to ttlSec
+    }
 
     fun resolveClientCertFile(filesDir: File): File? =
         File(filesDir, "edge-client.pfx").takeIf { it.exists() }
@@ -86,6 +116,14 @@ object EdgeDoorbellClient {
 
     fun fetchTurnIceUrls(baseUrl: String, bearerToken: String? = null, clientPfxFile: File? = null): Array<String> {
         val normalized = requireHttpsBaseUrl(baseUrl)
+        val cacheKey = buildTurnCacheKey(normalized, bearerToken)
+        val nowNanos = System.nanoTime()
+        turnCache[cacheKey]?.let { cached ->
+            if (cached.expiresAtNanos - nowNanos > 0L) {
+                return cached.iceUrls.copyOf()
+            }
+        }
+
         val conn = (URL("${normalized}v1/turn-credentials").openConnection() as HttpsURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 10_000
@@ -98,13 +136,27 @@ object EdgeDoorbellClient {
         return try {
             if (conn.responseCode !in 200..299) return emptyArray()
             val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val arrMatch = Regex("\"iceUrls\"\\s*:\\s*\\[([^\\]]*)\\]").find(body) ?: return emptyArray()
-            Regex("\"([^\"]+)\"").findAll(arrMatch.groupValues[1]).map { it.groupValues[1] }.toList().toTypedArray()
+            val (urls, ttlSec) = parseTurnResponse(body)
+            if (urls.isNotEmpty()) {
+                val cacheSec = (ttlSec - 600).coerceIn(60, 3000).toLong()
+                turnCache[cacheKey] = CachedTurnEntry(urls.copyOf(), System.nanoTime() + cacheSec * 1_000_000_000L)
+            }
+            urls
         } catch (_: Throwable) {
             emptyArray()
         } finally {
             conn.disconnect()
         }
+    }
+
+    private fun buildTurnCacheKey(normalizedBaseUrl: String, bearerToken: String?): String {
+        val trimmed = bearerToken?.trim().orEmpty()
+        val tokenId = if (trimmed.isEmpty()) {
+            "anon"
+        } else {
+            bytesToHex(MessageDigest.getInstance("SHA-256").digest(trimmed.toByteArray(Charsets.UTF_8)))
+        }
+        return "$normalizedBaseUrl|$tokenId"
     }
 
     fun sendWake(
@@ -146,8 +198,13 @@ object EdgeDoorbellClient {
         return try {
             conn.outputStream.use { it.write(bodyJson.toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
+            val responseBody = if (code in 200..299) {
+                runCatching { conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() } }.getOrNull()
+            } else {
+                null
+            }
             val retryAfter = conn.getHeaderField("Retry-After")?.toIntOrNull()
-            EdgeWakeOutcome(code, code in 200..299, retryAfter)
+            EdgeWakeOutcome(code, isWakeAccepted(code, responseBody), retryAfter)
         } finally {
             conn.disconnect()
         }

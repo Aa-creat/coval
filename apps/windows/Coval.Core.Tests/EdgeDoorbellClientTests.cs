@@ -60,4 +60,64 @@ public sealed class EdgeDoorbellClientTests
         Assert.False(wakeRes.Accepted);
         Assert.Equal(900, wakeRes.RetryAfterSec);
     }
+
+    [Fact]
+    public async Task EdgeDoorbellClient_RejectsWake_WhenFcmDispatchedIsFalse()
+    {
+        int call = 0;
+        using var http = new HttpClient(new StubHandler(_ =>
+        {
+            call++;
+            if (call == 1)
+            {
+                return new HttpResponseMessage(HttpStatusCode.Accepted)
+                {
+                    Content = new StringContent("""{"status":"accepted","fcmDispatched":false,"cooldownSec":900}""")
+                };
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"status":"dispatched","fcmDispatched":true,"cooldownSec":900}""")
+            };
+        }));
+
+        var client = new EdgeDoorbellClient(http);
+        var baseUri = new Uri("https://edge.example.com");
+        string targetId = new('a', 64);
+        string callerHash = new('b', 64);
+        byte[] pairKey = RandomNumberGenerator.GetBytes(32);
+
+        EdgeWakeResult noopRes = await client.SendWakeAsync(baseUri, targetId, callerHash, "tok_1", pairKey, "wake");
+        Assert.Equal(202, noopRes.StatusCode);
+        Assert.False(noopRes.Accepted);
+
+        EdgeWakeResult okRes = await client.SendWakeAsync(baseUri, targetId, callerHash, "tok_2", pairKey, "wake");
+        Assert.Equal(200, okRes.StatusCode);
+        Assert.True(okRes.Accepted);
+    }
+
+    [Fact]
+    public async Task EdgeDoorbellClient_CachesTurnIceUrls_WithinTtl()
+    {
+        EdgeDoorbellClient.ClearTurnCacheForTests();
+        int turnCalls = 0;
+        using var http = new HttpClient(new StubHandler(_ =>
+        {
+            turnCalls++;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"iceUrls":["turn:edge.example.com:3478?transport=udp"],"ttlSec":3600}""")
+            };
+        }));
+
+        var client = new EdgeDoorbellClient(http);
+        var baseUri = new Uri("https://edge-cache.example.com");
+        string[] first = await client.FetchTurnIceUrlsAsync(baseUri, "tok-a");
+        string[] second = await client.FetchTurnIceUrlsAsync(baseUri, "tok-a");
+
+        Assert.Single(first);
+        Assert.Equal(first, second);
+        Assert.Equal(1, turnCalls);
+        EdgeDoorbellClient.ClearTurnCacheForTests();
+    }
 }
