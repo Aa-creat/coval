@@ -113,5 +113,167 @@
       },
       "expectedDecision": "KEEP_EXISTING_CLOSE_INCOMING_DUPLICATE"
     }
-  ]
+  ],
+  "cvdtWire": {
+    "fpAHex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "fpBHex": "1111111111111111111111111111111111111111111111111111111111111111",
+    "sessionSalt": "phase2-golden-salt-2026",
+    "expectedSessionId16Hex": "d2482afaca5edf6da23922ee20d257d6",
+    "expectedPoolToken32Hex": "5140328df2b32680c439cb62b11da6cab2436fd63fd3d31aef2fd75a10676d7e",
+    "expectedHandshakeHex": "4356445401d2482afaca5edf6da23922ee20d257d65140328df2b32680c439cb62b11da6cab2436fd63fd3d31aef2fd75a10676d7e",
+    "readReq": {
+      "streamId": 42,
+      "priority": 10,
+      "offset": 65536,
+      "length": 4096,
+      "posixPath": "/DCIM/Camera/IMG_001.jpg",
+      "expectedHex": "010000002a000a00000000000100000000100000182f4443494d2f43616d6572612f494d475f3030312e6a7067"
+    },
+    "cancelReq": {
+      "streamId": 42,
+      "expectedHex": "020000002a"
+    },
+    "writeReq": {
+      "streamId": 43,
+      "flags": 3,
+      "offset": 128,
+      "posixPath": "/Documents/notes.txt",
+      "dataHex": "68656c6c6f2d63766474",
+      "expectedHex": "030000002b000300000000000000800000000a00142f446f63756d656e74732f6e6f7465732e74787468656c6c6f2d63766474"
+    },
+    "truncateReq": {
+      "streamId": 44,
+      "newSize": 512,
+      "posixPath": "/Documents/notes.txt",
+      "expectedHex": "040000002c000000000000020000142f446f63756d656e74732f6e6f7465732e747874"
+    },
+    "flushCloseReq": {
+      "streamId": 44,
+      "posixPath": "/Documents/notes.txt",
+      "expectedHex": "050000002c00142f446f63756d656e74732f6e6f7465732e747874"
+    }
+  },
+  "cvmdWire": {
+    "magicHex": "43564d44",
+    "videoFrame": {
+      "flags": 17,
+      "width": 1920,
+      "height": 1080,
+      "captureMonoUs": 1234567890123,
+      "payloadHex": "0000000165888400",
+      "expectedHeaderHex": "0000000811078004380000011f71fb04cb",
+      "expectedFrameHex": "0000000811078004380000011f71fb04cb0000000165888400"
+    }
+  },
+  "edgeCrypto": {
+    "pairKeyHex": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "unixTimeSeconds": 1798560045,
+    "expectedTimeBucket": 29976000,
+    "expectedRendezvousId": "079e0556e060b0b96221c482a599ed8ee9a0cd0bfbbf1b0fc630ab53119cdb48",
+    "callerAuthPubHashHex": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+    "targetDeviceIdHex": "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789",
+    "timestampMs": 1798560045123,
+    "nonceHex": "00112233445566778899AABBCCDDEEFF",
+    "expectedCallerProofHex": "0a9571f753f0f9c9e925d2a17570f75449b019fd8b00e18989e14395d07aab1f",
+    "signalBox": {
+      "role": "offer",
+      "nonceHex": "112233445566778899aabbcc",
+      "plaintextJson": "{\"sessionId\":\"sess-v5-1\",\"kind\":\"offer\",\"sdp\":\"v=0\"}",
+      "expectedBlobB64": "ESIzRFVmd4iZqrvMJr1VMNLL+m1lLLfdlNXqWIZiIv1zStzwYhFfGrw0KgqIXBUMoYWS03VlWJ9OJIRI0FeJqliZLjzgxA0Vs/NJAXekeCg="
+    }
+  },
+  "phase23ControlPayloads": {
+    "clipboardPush": {
+      "text": "hello coval",
+      "sha256": "81f3fd90873aab356b11b0e3cdc4179ef2c1155a94ab797c83b98352d45d9e8a",
+      "sourceDeviceName": "Pixel 9",
+      "isSensitive": false,
+      "historySync": false,
+      "blobSize": 0,
+      "sourcePeerId": "peer-a",
+      "clipSeq": 7
+    },
+    "clipboardAck": {
+      "sourcePeerId": "peer-a",
+      "clipSeq": 7,
+      "applied": true
+    },
+    "notificationEvent": {
+      "key": "0|com.example|1|null|1000",
+      "action": "posted",
+      "packageName": "com.example",
+      "appName": "Example",
+      "title": "New message",
+      "text": "Ping",
+      "postTimeMs": 1798560000000,
+      "canReply": true,
+      "priorityRank": 2,
+      "isPinned": false,
+      "isSilent": false
+    },
+    "notificationAction": {
+      "key": "0|com.example|1|null|1000",
+      "action": "reply",
+      "replyText": "On my way"
+    },
+    "vfsListRequest": {
+      "path": "/DCIM",
+      "cursor": 0,
+      "limit": 256
+    },
+    "vfsStatResult": {
+      "path": "/DCIM/IMG_001.jpg",
+      "ok": true,
+      "exists": true,
+      "isDirectory": false,
+      "sizeBytes": 1048576,
+      "modifiedMs": 1798560000000,
+      "totalBytes": 128000000000,
+      "freeBytes": 64000000000
+    },
+    "rtcSignal": {
+      "sessionId": "cast-42",
+      "kind": "vcam_start",
+      "streamEpoch": 2,
+      "useFront": true
+    },
+    "inputEvent": {
+      "kind": "key_down",
+      "windowId": "win-1",
+      "code": 65,
+      "down": true,
+      "x": 0.5,
+      "y": 0.25,
+      "dx": 0,
+      "dy": 0,
+      "seq": 99
+    },
+    "imeCommit": {
+      "castSessionId": "cast-42",
+      "inputSeq": 101,
+      "text": "你好Coval"
+    },
+    "imeKey": {
+      "castSessionId": "cast-42",
+      "inputSeq": 102,
+      "key": "enter",
+      "mods": [
+        "ctrl"
+      ]
+    },
+    "imeAction": {
+      "castSessionId": "cast-42",
+      "inputSeq": 103,
+      "action": "paste",
+      "waitClipSeq": 7
+    },
+    "imeState": {
+      "focused": true,
+      "inputSensitive": false,
+      "isDefaultIme": true,
+      "hideSoftInput": true,
+      "inputType": 1,
+      "imeOptions": 6
+    }
+  }
 }
