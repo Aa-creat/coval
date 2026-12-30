@@ -4,11 +4,9 @@ import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.File
-import java.io.FileInputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.URI
-import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
@@ -28,7 +26,7 @@ import javax.net.ssl.SSLSocketFactory
  */
 class EdgeRelayWebSocketClient(
     private val baseUrl: String,
-    private val roomId: String,
+    roomId: String,
     private val pairKey32: ByteArray,
     private val bearerToken: String?,
     private val clientPfxFile: File?,
@@ -37,14 +35,39 @@ class EdgeRelayWebSocketClient(
     private val onError: (String) -> Unit = {}
 ) {
     companion object {
+        const val MAX_FRAME_BYTES = 4 * 1024 * 1024
+        const val MAX_CONTROL_FRAME_BYTES = 125
         private val secureRandom = SecureRandom()
 
         fun deriveRoomId(pairKey32: ByteArray): String {
+            require(pairKey32.size == 32) { "pairKey must be 32 bytes." }
             val md = MessageDigest.getInstance("SHA-256")
             md.update("coval-relay-v5".toByteArray(Charsets.US_ASCII))
             md.update(pairKey32)
             return md.digest().joinToString("") { "%02x".format(it) }
         }
+
+        fun validateRoomId(roomId: String): String {
+            val normalized = roomId.lowercase()
+            require(normalized.length == 64 && normalized.all { (it in '0'..'9') || (it in 'a'..'f') }) {
+                "roomId must be 64 hex characters."
+            }
+            return normalized
+        }
+
+        internal fun sanitizeBearerHeader(token: String?): String? {
+            if (token.isNullOrBlank()) return null
+            val trimmed = token.trim()
+            require(trimmed.none { it == '\r' || it == '\n' }) { "Bearer token cannot contain CR/LF." }
+            return trimmed
+        }
+    }
+
+    private val normalizedRoomId: String = validateRoomId(roomId)
+    private val sanitizedBearer: String? = sanitizeBearerHeader(bearerToken)
+
+    init {
+        require(pairKey32.size == 32) { "pairKey must be 32 bytes." }
     }
 
     private val closed = AtomicBoolean(false)
@@ -60,7 +83,7 @@ class EdgeRelayWebSocketClient(
             val uri = URI(normalized)
             val host = uri.host ?: error("Missing host")
             val port = if (uri.port > 0) uri.port else 443
-            val path = "/v1/relay/${roomId.lowercase()}"
+            val path = "/v1/relay/$normalizedRoomId"
 
             val factory = buildSslSocketFactory(clientPfxFile)
             val sock = (factory.createSocket() as SSLSocket).apply {
@@ -90,8 +113,8 @@ class EdgeRelayWebSocketClient(
                 append("Connection: Upgrade\r\n")
                 append("Sec-WebSocket-Key: $secKey\r\n")
                 append("Sec-WebSocket-Version: 13\r\n")
-                if (!bearerToken.isNullOrBlank()) {
-                    append("Authorization: Bearer ${bearerToken.trim()}\r\n")
+                if (sanitizedBearer != null) {
+                    append("Authorization: Bearer $sanitizedBearer\r\n")
                 }
                 append("\r\n")
             }
@@ -134,7 +157,8 @@ class EdgeRelayWebSocketClient(
                 } else if (len == 127L) {
                     len = input.readLong()
                 }
-                if (len < 0 || len > 4 * 1024 * 1024) break
+                if (len < 0 || len > MAX_FRAME_BYTES) break
+                if ((opcode and 0x08) != 0 && (!fin || len > MAX_CONTROL_FRAME_BYTES)) break
                 val maskKey = if (masked) ByteArray(4).also { input.readFully(it) } else null
                 val payload = ByteArray(len.toInt())
                 input.readFully(payload)
@@ -148,7 +172,7 @@ class EdgeRelayWebSocketClient(
                             val plain = runCatching { decryptFrame(payload) }.getOrNull()
                             if (plain != null) onPlaintextMessage(plain)
                         } else {
-                            fragBuf = if (payload.size <= 4 * 1024 * 1024) {
+                            fragBuf = if (payload.size <= MAX_FRAME_BYTES) {
                                 ByteArrayOutputStream(payload.size).apply { write(payload) }
                             } else {
                                 null
@@ -157,7 +181,7 @@ class EdgeRelayWebSocketClient(
                     }
                     0x00 -> { // Continuation frame
                         val acc = fragBuf
-                        if (acc != null && payload.size <= 4 * 1024 * 1024 - acc.size()) {
+                        if (acc != null && payload.size <= MAX_FRAME_BYTES - acc.size()) {
                             acc.write(payload)
                             if (fin) {
                                 fragBuf = null
@@ -183,7 +207,9 @@ class EdgeRelayWebSocketClient(
     fun sendPlaintext(plaintextJson: String): Boolean {
         if (closed.get()) return false
         return runCatching {
-            val cipher = encryptFrame(plaintextJson.toByteArray(Charsets.UTF_8))
+            val plainBytes = plaintextJson.toByteArray(Charsets.UTF_8)
+            require(plainBytes.size <= MAX_FRAME_BYTES - 28) { "Relay frame exceeds 4 MiB limit." }
+            val cipher = encryptFrame(plainBytes)
             sendRawFrame(0x02, cipher)
             true
         }.getOrDefault(false)
@@ -203,6 +229,10 @@ class EdgeRelayWebSocketClient(
     }
 
     private fun sendRawFrame(opcode: Int, payload: ByteArray) {
+        require(payload.size <= MAX_FRAME_BYTES) { "WS frame exceeds 4 MiB limit." }
+        if ((opcode and 0x08) != 0) {
+            require(payload.size <= MAX_CONTROL_FRAME_BYTES) { "WS control frame exceeds 125 bytes." }
+        }
         val out = outStream ?: error("Not connected")
         val mask = ByteArray(4).also { secureRandom.nextBytes(it) }
         val header = ByteArrayOutputStream(14)
@@ -229,11 +259,11 @@ class EdgeRelayWebSocketClient(
         }
     }
 
-    private fun encryptFrame(plain: ByteArray): ByteArray {
+    internal fun encryptFrame(plain: ByteArray): ByteArray {
         val nonce = ByteArray(12).also { secureRandom.nextBytes(it) }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(pairKey32, "AES"), GCMParameterSpec(128, nonce))
-        cipher.updateAAD("coval-relay-v5|${roomId.lowercase()}".toByteArray(Charsets.UTF_8))
+        cipher.updateAAD("coval-relay-v5|$normalizedRoomId".toByteArray(Charsets.UTF_8))
         val ctWithTag = cipher.doFinal(plain)
         val ctLen = ctWithTag.size - 16
         val out = ByteArray(12 + 16 + ctLen)
@@ -243,7 +273,7 @@ class EdgeRelayWebSocketClient(
         return out
     }
 
-    private fun decryptFrame(raw: ByteArray): String {
+    internal fun decryptFrame(raw: ByteArray): String {
         require(raw.size >= 28)
         val nonce = raw.copyOfRange(0, 12)
         val tag = raw.copyOfRange(12, 28)
@@ -253,7 +283,7 @@ class EdgeRelayWebSocketClient(
         System.arraycopy(tag, 0, ctWithTag, ctLen, 16)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(pairKey32, "AES"), GCMParameterSpec(128, nonce))
-        cipher.updateAAD("coval-relay-v5|${roomId.lowercase()}".toByteArray(Charsets.UTF_8))
+        cipher.updateAAD("coval-relay-v5|$normalizedRoomId".toByteArray(Charsets.UTF_8))
         return String(cipher.doFinal(ctWithTag), Charsets.UTF_8)
     }
 
