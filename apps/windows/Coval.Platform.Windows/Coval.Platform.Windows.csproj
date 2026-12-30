@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Coval.Core\Coval.Core.csproj" />
+    <InternalsVisibleTo Include="Coval.Core.Tests" />
   </ItemGroup>
 </Project>

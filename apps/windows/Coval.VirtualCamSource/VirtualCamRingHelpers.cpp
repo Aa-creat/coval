@@ -1,5 +1,7 @@
 #include "VirtualCamMediaSource.h"
+#include <knownfolders.h>
 #include <sddl.h>
+#include <shlobj.h>
 #include <cstring>
 #include <vector>
 
@@ -94,6 +96,71 @@ bool SignalAnonymousReadyPipe(const std::wstring& nonce) {
     return ok && written == 1;
 }
 
+static bool ResolveNormalizedFinalPath(const std::wstring& inputPath, bool isDirectory, std::wstring& outPath) {
+    DWORD attrs = GetFileAttributesW(inputPath.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) return false;
+    if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return false;
+    DWORD flags = isDirectory ? FILE_FLAG_BACKUP_SEMANTICS : FILE_ATTRIBUTE_NORMAL;
+    HANDLE h = CreateFileW(
+        inputPath.c_str(),
+        FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        flags,
+        nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD needed = GetFinalPathNameByHandleW(h, nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (needed == 0) {
+        CloseHandle(h);
+        return false;
+    }
+    std::vector<wchar_t> buf(needed + 1, L'\0');
+    DWORD written = GetFinalPathNameByHandleW(h, buf.data(), needed, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    CloseHandle(h);
+    if (written == 0 || written >= buf.size()) return false;
+    outPath.assign(buf.data(), written);
+    return true;
+}
+
+static std::wstring StripExtendedDosPrefix(const std::wstring& path) {
+    if (path.size() >= 6 &&
+        path.compare(0, 4, L"\\\\?\\") == 0 &&
+        path.compare(0, 8, L"\\\\?\\UNC\\") != 0 &&
+        path[5] == L':') {
+        return path.substr(4);
+    }
+    return path;
+}
+
+static bool IsTrustedProgramFilesCovalDll(const std::wstring& modulePath, std::wstring& outCanonicalPath) {
+    std::wstring finalDll;
+    if (!ResolveNormalizedFinalPath(modulePath, false, finalDll)) return false;
+
+    PWSTR pfRaw = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, nullptr, &pfRaw)) || !pfRaw) {
+        return false;
+    }
+    std::wstring expectedCovalDir(pfRaw);
+    CoTaskMemFree(pfRaw);
+    while (!expectedCovalDir.empty() && expectedCovalDir.back() == L'\\') {
+        expectedCovalDir.pop_back();
+    }
+    expectedCovalDir += L"\\Coval";
+
+    std::wstring finalCovalDir;
+    if (!ResolveNormalizedFinalPath(expectedCovalDir, true, finalCovalDir)) return false;
+    while (!finalCovalDir.empty() && finalCovalDir.back() == L'\\') {
+        finalCovalDir.pop_back();
+    }
+    std::wstring prefix = finalCovalDir + L"\\";
+    if (finalDll.size() <= prefix.size()) return false;
+    if (_wcsnicmp(finalDll.c_str(), prefix.c_str(), prefix.size()) != 0) return false;
+
+    outCanonicalPath = StripExtendedDosPrefix(finalDll);
+    return !outCanonicalPath.empty();
+}
+
 HRESULT RegisterVirtualCamComServer(HMODULE hModule) {
     if (!hModule) return E_INVALIDARG;
     std::vector<wchar_t> path(MAX_PATH, L'\0');
@@ -103,6 +170,11 @@ HRESULT RegisterVirtualCamComServer(HMODULE hModule) {
         len = GetModuleFileNameW(hModule, path.data(), static_cast<DWORD>(path.size()));
     }
     if (len == 0 || len >= path.size()) return HRESULT_FROM_WIN32(GetLastError());
+
+    std::wstring canonicalDllPath;
+    if (!IsTrustedProgramFilesCovalDll(std::wstring(path.data(), len), canonicalDllPath)) {
+        return E_ACCESSDENIED;
+    }
 
     HKEY hKey = nullptr;
     LONG rc = RegCreateKeyExW(HKEY_CLASSES_ROOT, kClsidSubKey, 0, nullptr, 0, KEY_WRITE, nullptr, &hKey, nullptr);
@@ -121,7 +193,13 @@ HRESULT RegisterVirtualCamComServer(HMODULE hModule) {
         RegDeleteKeyW(HKEY_CLASSES_ROOT, kClsidSubKey);
         return HRESULT_FROM_WIN32(rc);
     }
-    rc = RegSetValueExW(hKey, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(path.data()), static_cast<DWORD>((len + 1) * sizeof(wchar_t)));
+    rc = RegSetValueExW(
+        hKey,
+        nullptr,
+        0,
+        REG_SZ,
+        reinterpret_cast<const BYTE*>(canonicalDllPath.c_str()),
+        static_cast<DWORD>((canonicalDllPath.size() + 1) * sizeof(wchar_t)));
     if (rc == ERROR_SUCCESS) {
         const wchar_t* model = L"Both";
         rc = RegSetValueExW(hKey, L"ThreadingModel", 0, REG_SZ, reinterpret_cast<const BYTE*>(model), static_cast<DWORD>((wcslen(model) + 1) * sizeof(wchar_t)));

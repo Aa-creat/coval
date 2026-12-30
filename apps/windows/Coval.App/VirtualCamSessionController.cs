@@ -46,10 +46,11 @@ internal static class VirtualCamSessionController
 
     private static string EnsureRegistrarLocked()
     {
+        if (_host is null) return "虚拟摄像头宿主未初始化";
         if (_registrar is null)
         {
             _registrar = new VirtualCamRegistrar();
-            _registrar.TryCreateSessionCamera("Coval Phone Camera", out string msg);
+            _registrar.TryCreateSessionCamera("Coval Phone Camera", _host.SessionNonce, _host.UserSid, out string msg);
             Phase3MediaUiHelper.LogDiag($"VCam registrar: {msg}");
         }
         return _registrar.StatusMessage;
