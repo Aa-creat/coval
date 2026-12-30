@@ -22,7 +22,7 @@ add_library(Coval.VirtualCamSource SHARED
     ../Coval.VirtualCamSource/VirtualCamSource.cpp
     ../Coval.VirtualCamSource/Coval.VirtualCamSource.def
 )
-target_link_libraries(Coval.VirtualCamSource PRIVATE ole32 advapi32 cfgmgr32 mf mfplat mfuuid propsys)
+target_link_libraries(Coval.VirtualCamSource PRIVATE ole32 advapi32 cfgmgr32 mf mfplat mfuuid propsys shell32)
 
 add_library(Coval.ScreenEnc SHARED
     ../Coval.ScreenEnc/DxgiCapture.h

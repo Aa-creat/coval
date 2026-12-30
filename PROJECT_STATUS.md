@@ -80,6 +80,11 @@
 
 ## 5. 最近会话摘要（详细归档见 [docs/PROJECT_HISTORY.md](docs/PROJECT_HISTORY.md)）
 
+- **2026-12-30（`#115` P0-3 Windows 虚拟摄像头生命周期与 COM 注册路径防提权加固 — `fix/audit-p0-virtualcam-lifecycle-lpe`）**：
+  - **`IMFVirtualCamera` 完整生命周期与属性注入**：[VirtualCamRegistrar.cs](apps/windows/Coval.Platform.Windows/VirtualCamRegistrar.cs) 新增零反射 `IMFVirtualCamera` 虚表调用（`AddProperty` / `Start` / `Stop` / `Remove` / `Shutdown`），在 `MFCreateVirtualCamera` 成功后向系统设备接口注入 `DEVPKEY_Coval_SessionNonce` 与 `DEVPKEY_Coval_UserSid` 并调用 `Start(nullptr)` 正式发布摄像头，失败自动回滚释放，`Dispose()` 按 `Stop → Remove → Shutdown → Release` 清理；[VirtualCamSessionController.cs](apps/windows/Coval.App/VirtualCamSessionController.cs) 传入 `_host.SessionNonce` 与 `_host.UserSid`。
+  - **`DllRegisterServer` 防本地提权（LPE）路径校验**：[VirtualCamRingHelpers.cpp](apps/windows/Coval.VirtualCamSource/VirtualCamRingHelpers.cpp) 通过 `SHGetKnownFolderPath(FOLDERID_ProgramFiles)` 与 `GetFinalPathNameByHandleW`（拒绝重解析点/符号链接）强校验 DLL 位于 `%ProgramFiles%\Coval\`，越界直接返回 `E_ACCESSDENIED`。
+  - **测试覆盖**：扩展 [Phase3VirtualCamTests.cs](apps/windows/Coval.Core.Tests/Phase3VirtualCamTests.cs) 覆盖完整注册/启停/销毁顺序、启动失败回滚、缺参拦截及 44 槽位非托管虚表实调验证。
+
 - **2026-12-29（PR #112 — Windows 协同页刷新签名、滚动保留、Backdrop 生命周期与 Fluent `ThemeResource`：`fix/windows-ui-refresh-and-backdrop-lifecycle`，`#87` / `#88`）**：
   - **协同流单调版本号与滚动/托盘生命周期（`#87`）**：[Phase2SynergyHub.cs](apps/windows/Coval.App/Phase2SynergyHub.cs) 在 `_clipLock` 下维护单调递增 `_feedVersion` 并接入 [SynergyHubViewBuilder.cs](apps/windows/Coval.App/SynergyHubViewBuilder.cs) `ComputeSignature`，根治剪贴板与通知更新静默漏刷；[MainHubWindow.cs](apps/windows/Coval.App/MainHubWindow.cs) 新增 `SetContentPreservingScroll`、托盘隐藏释放 `_contentFrame.Content = null` 并在 `ActualThemeChanged` 中保留滚动位置且避免设置页切换主题时二次重建。
   - **Backdrop 生命周期、`ThemeDictionaries` 与中文文案（`#88`）**：[MainHubWindow.cs](apps/windows/Coval.App/MainHubWindow.cs) 延后首次 `ApplyBackdrop` 至 `Content = _navView` 之后并在 `Closed` 与托盘退出双路径释放 `_backdropHost`；[AppLocalState.cs](apps/windows/Coval.App/AppLocalState.cs) `TryThemeBrush` 按当前有效主题从 `ThemeDictionaries`（`HighContrast` / `Dark` → `Default` / `Light`）解析 Fluent 画刷，避免回退至不一致的应用级静态资源；[UiLayoutHelpers.cs](apps/windows/Coval.App/UiLayoutHelpers.cs)、[SynergyHubViewBuilder.cs](apps/windows/Coval.App/SynergyHubViewBuilder.cs) 与 [WindowsScreenCastWindow.cs](apps/windows/Coval.App/WindowsScreenCastWindow.cs) 移除英文 `(Tint)`/`(Luminosity)` 后缀与底层码率文案。

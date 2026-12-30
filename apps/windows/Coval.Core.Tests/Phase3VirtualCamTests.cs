@@ -1,4 +1,7 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Coval.Core.Media;
+using Coval.Platform.Windows;
 using Xunit;
 
 namespace Coval.Core.Tests;
@@ -54,5 +57,223 @@ public sealed class Phase3VirtualCamTests
         Assert.Equal(2L, readSeq);
         Assert.Equal(2000L, readTs);
         Assert.Equal(frame2, readBack);
+    }
+
+    [Fact]
+    public void VirtualCamRegistrar_Lifecycle_InjectsNonceAndSidStartsAndCleansUpOnDispose()
+    {
+        var ops = new RecordingVirtualCameraOps();
+        var registrar = new VirtualCamRegistrar(ops);
+
+        bool created = registrar.TryCreateSessionCamera("Coval Phone Camera", "nonce-abc123", "S-1-5-21-1001", out string status);
+
+        Assert.True(created);
+        Assert.True(registrar.IsSystemCameraCreated);
+        Assert.Contains("已向系统注册并启动", status);
+        Assert.Equal(
+            [
+                "Create:Coval Phone Camera",
+                $"AddProperty:{VirtualCamHost.DevPropCategoryGuid}:{VirtualCamHost.DevPropPidSessionNonce}=nonce-abc123",
+                $"AddProperty:{VirtualCamHost.DevPropCategoryGuid}:{VirtualCamHost.DevPropPidUserSid}=S-1-5-21-1001",
+                "Start"
+            ],
+            ops.Calls);
+
+        registrar.Dispose();
+        Assert.False(registrar.IsSystemCameraCreated);
+        Assert.Equal(
+            [
+                "Create:Coval Phone Camera",
+                $"AddProperty:{VirtualCamHost.DevPropCategoryGuid}:{VirtualCamHost.DevPropPidSessionNonce}=nonce-abc123",
+                $"AddProperty:{VirtualCamHost.DevPropCategoryGuid}:{VirtualCamHost.DevPropPidUserSid}=S-1-5-21-1001",
+                "Start",
+                "Stop",
+                "Remove",
+                "Shutdown",
+                "Release"
+            ],
+            ops.Calls);
+    }
+
+    [Fact]
+    public void VirtualCamRegistrar_StartFailure_RollsBackWithoutCallingStop()
+    {
+        var ops = new RecordingVirtualCameraOps { StartHr = unchecked((int)0x80070005) };
+        using var registrar = new VirtualCamRegistrar(ops);
+
+        bool created = registrar.TryCreateSessionCamera("Coval Phone Camera", "nonce-xyz", "S-1-5-21-1002", out string status);
+
+        Assert.False(created);
+        Assert.False(registrar.IsSystemCameraCreated);
+        Assert.Contains("0x80070005", status);
+        Assert.Equal(
+            [
+                "Create:Coval Phone Camera",
+                $"AddProperty:{VirtualCamHost.DevPropCategoryGuid}:{VirtualCamHost.DevPropPidSessionNonce}=nonce-xyz",
+                $"AddProperty:{VirtualCamHost.DevPropCategoryGuid}:{VirtualCamHost.DevPropPidUserSid}=S-1-5-21-1002",
+                "Start",
+                "Remove",
+                "Shutdown",
+                "Release"
+            ],
+            ops.Calls);
+    }
+
+    [Fact]
+    public void VirtualCamRegistrar_MissingCredentials_FailsBeforeCreate()
+    {
+        var ops = new RecordingVirtualCameraOps();
+        using var registrar = new VirtualCamRegistrar(ops);
+
+        bool created = registrar.TryCreateSessionCamera("Coval Phone Camera", "", "S-1-5-21-1001", out _);
+
+        Assert.False(created);
+        Assert.Empty(ops.Calls);
+    }
+
+    [Fact]
+    public unsafe void VirtualCamRegistrar_VTableInvokers_HitExactSlotsAndMarshalUtf16DevProp()
+    {
+        SyntheticVTableState.Reset();
+        nint* vtbl = stackalloc nint[44];
+        for (int i = 0; i < 44; i++) vtbl[i] = 0;
+        vtbl[VirtualCamRegistrar.VTableSlotAddProperty] = (nint)(delegate* unmanaged[Stdcall]<nint, DevPropKey*, uint, byte*, uint, int>)&SyntheticAddProperty;
+        vtbl[VirtualCamRegistrar.VTableSlotStart] = (nint)(delegate* unmanaged[Stdcall]<nint, nint, int>)&SyntheticStart;
+        vtbl[VirtualCamRegistrar.VTableSlotStop] = (nint)(delegate* unmanaged[Stdcall]<nint, int>)&SyntheticStop;
+        vtbl[VirtualCamRegistrar.VTableSlotRemove] = (nint)(delegate* unmanaged[Stdcall]<nint, int>)&SyntheticRemove;
+        vtbl[VirtualCamRegistrar.VTableSlotShutdown] = (nint)(delegate* unmanaged[Stdcall]<nint, int>)&SyntheticShutdown;
+
+        nint fakeObjVtblPtr = (nint)vtbl;
+        nint fakeThis = (nint)(&fakeObjVtblPtr);
+
+        var key = new DevPropKey { Fmtid = VirtualCamHost.DevPropCategoryGuid, Pid = VirtualCamHost.DevPropPidSessionNonce };
+        Assert.Equal(0, VirtualCamRegistrar.InvokeAddStringProperty(fakeThis, in key, "deadbeef"));
+        Assert.Equal(0, VirtualCamRegistrar.InvokeStart(fakeThis));
+        Assert.Equal(0, VirtualCamRegistrar.InvokeStop(fakeThis));
+        Assert.Equal(0, VirtualCamRegistrar.InvokeRemove(fakeThis));
+        Assert.Equal(0, VirtualCamRegistrar.InvokeShutdown(fakeThis));
+
+        Assert.Equal(VirtualCamHost.DevPropCategoryGuid, SyntheticVTableState.LastFmtid);
+        Assert.Equal(VirtualCamHost.DevPropPidSessionNonce, SyntheticVTableState.LastPid);
+        Assert.Equal(VirtualCamRegistrar.DevPropTypeString, SyntheticVTableState.LastPropType);
+        Assert.Equal("deadbeef", SyntheticVTableState.LastValue);
+        Assert.Equal((uint)(("deadbeef".Length + 1) * sizeof(char)), SyntheticVTableState.LastByteLen);
+        Assert.Equal(1, SyntheticVTableState.StartCount);
+        Assert.Equal(1, SyntheticVTableState.StopCount);
+        Assert.Equal(1, SyntheticVTableState.RemoveCount);
+        Assert.Equal(1, SyntheticVTableState.ShutdownCount);
+    }
+
+    private static class SyntheticVTableState
+    {
+        public static Guid LastFmtid;
+        public static uint LastPid;
+        public static uint LastPropType;
+        public static uint LastByteLen;
+        public static string? LastValue;
+        public static int StartCount;
+        public static int StopCount;
+        public static int RemoveCount;
+        public static int ShutdownCount;
+
+        public static void Reset()
+        {
+            LastFmtid = Guid.Empty;
+            LastPid = 0;
+            LastPropType = 0;
+            LastByteLen = 0;
+            LastValue = null;
+            StartCount = 0;
+            StopCount = 0;
+            RemoveCount = 0;
+            ShutdownCount = 0;
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    private static unsafe int SyntheticAddProperty(nint self, DevPropKey* key, uint propType, byte* data, uint cbData)
+    {
+        SyntheticVTableState.LastFmtid = key->Fmtid;
+        SyntheticVTableState.LastPid = key->Pid;
+        SyntheticVTableState.LastPropType = propType;
+        SyntheticVTableState.LastByteLen = cbData;
+        SyntheticVTableState.LastValue = Marshal.PtrToStringUni((nint)data);
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    private static int SyntheticStart(nint self, nint callback)
+    {
+        SyntheticVTableState.StartCount++;
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    private static int SyntheticStop(nint self)
+    {
+        SyntheticVTableState.StopCount++;
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    private static int SyntheticRemove(nint self)
+    {
+        SyntheticVTableState.RemoveCount++;
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    private static int SyntheticShutdown(nint self)
+    {
+        SyntheticVTableState.ShutdownCount++;
+        return 0;
+    }
+
+    private sealed class RecordingVirtualCameraOps : IVirtualCameraNativeOps
+    {
+        public List<string> Calls { get; } = [];
+        public int StartHr { get; init; }
+
+        public bool IsOsApiAvailable() => true;
+        public bool IsComSourceRegistered() => true;
+
+        public int CreateVirtualCamera(string friendlyName, string sourceClsid, out nint virtualCamera)
+        {
+            Calls.Add($"Create:{friendlyName}");
+            virtualCamera = new nint(0x1234);
+            return 0;
+        }
+
+        public int AddStringProperty(nint virtualCamera, in DevPropKey key, string value)
+        {
+            Calls.Add($"AddProperty:{key.Fmtid}:{key.Pid}={value}");
+            return 0;
+        }
+
+        public int Start(nint virtualCamera)
+        {
+            Calls.Add("Start");
+            return StartHr;
+        }
+
+        public int Stop(nint virtualCamera)
+        {
+            Calls.Add("Stop");
+            return 0;
+        }
+
+        public int Remove(nint virtualCamera)
+        {
+            Calls.Add("Remove");
+            return 0;
+        }
+
+        public int Shutdown(nint virtualCamera)
+        {
+            Calls.Add("Shutdown");
+            return 0;
+        }
+
+        public void Release(nint virtualCamera) => Calls.Add("Release");
     }
 }
