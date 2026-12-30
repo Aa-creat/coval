@@ -4,6 +4,7 @@ import android.os.SystemClock
 import dev.coval.core.session.PowerAdaptivePolicy
 import dev.coval.core.transport.LanTlsClient
 import org.json.JSONObject
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -19,7 +20,7 @@ object LinkHeartbeat {
 
     private val seq = AtomicLong(0L)
 
-    internal fun formatHeartbeatId(n: Long): String = "hb-%08d".format(n)
+    internal fun formatHeartbeatId(n: Long): String = "hb-%08d".format(Locale.US, n)
 
     /** Starts a daemon pinger; set the returned flag to true to stop it. */
     fun start(conn: LanTlsClient): AtomicBoolean {
