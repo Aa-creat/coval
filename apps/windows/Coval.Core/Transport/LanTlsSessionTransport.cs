@@ -26,6 +26,12 @@ public sealed class LanTlsSessionTransport : ISessionTransport
     public Stream RawStream => _sslStream;
     public bool IsMediaStreamingActive { get; set; }
     public bool IsConnected => _tcpClient.Connected && _sslStream.IsAuthenticated;
+    public SslProtocols NegotiatedProtocol => _sslStream.SslProtocol;
+    public TlsCipherSuite NegotiatedCipherSuite => _sslStream.NegotiatedCipherSuite;
+    public string NegotiatedTlsSummary => FormatNegotiatedTlsSummary(_sslStream.SslProtocol, _sslStream.NegotiatedCipherSuite);
+
+    public static string FormatNegotiatedTlsSummary(SslProtocols protocol, TlsCipherSuite cipherSuite) =>
+        $"{protocol}/{cipherSuite}";
 
     private LanTlsSessionTransport(
         TcpClient tcpClient,
