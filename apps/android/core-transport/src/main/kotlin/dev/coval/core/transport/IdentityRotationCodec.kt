@@ -163,7 +163,8 @@ object IdentityRotationCodec {
             val ok = (c in 'A'..'Z') || (c in 'a'..'z') || (c in '0'..'9') || c == '-' || c == '_'
             if (!ok) return null
         }
-        return runCatching { Base64.getUrlDecoder().decode(input) }.getOrNull()
+        val decoded = runCatching { Base64.getUrlDecoder().decode(input) }.getOrNull() ?: return null
+        return if (encodeBase64Url(decoded) == input) decoded else null
     }
 
     private fun verifySignature(
@@ -217,10 +218,12 @@ object IdentityRotationCodec {
     }
 
     private fun copyDerIntTo32(src: ByteArray, dst: ByteArray, dstOffset: Int): Boolean {
-        var start = 0
-        while (start < src.size - 1 && src[start] == 0.toByte()) start++
+        if (src.isEmpty()) return false
+        if ((src[0].toInt() and 0x80) != 0) return false
+        if (src.size > 1 && src[0] == 0.toByte() && (src[1].toInt() and 0x80) == 0) return false
+        val start = if (src.size > 1 && src[0] == 0.toByte()) 1 else 0
         val len = src.size - start
-        if (len <= 0 || len > 32) return false
+        if (len !in 1..32) return false
         System.arraycopy(src, start, dst, dstOffset + (32 - len), len)
         return true
     }

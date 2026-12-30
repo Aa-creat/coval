@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -57,7 +58,7 @@ public static class IdentityRotationCodec
         long issuedAtMs,
         string nonceHex) =>
         Encoding.UTF8.GetBytes(
-            $"coval-id-rotate-v1|{oldDeviceId}|{newDeviceId}|{oldAlg}|{newAlg}|{newSpkiBase64Url}|{issuedAtMs}|{nonceHex}");
+            string.Create(CultureInfo.InvariantCulture, $"coval-id-rotate-v1|{oldDeviceId}|{newDeviceId}|{oldAlg}|{newAlg}|{newSpkiBase64Url}|{issuedAtMs}|{nonceHex}"));
 
     public static IdentityRotationPayload CreateSignedEs256Rotation(
         ECDsa oldKey,
@@ -145,10 +146,18 @@ public static class IdentityRotationCodec
     public static string ToJson(IdentityRotationPayload payload) =>
         JsonSerializer.Serialize(payload, IdentityRotationJsonContext.Default.IdentityRotationPayload);
 
-    public static IdentityRotationPayload? FromJson(string json) =>
-        string.IsNullOrWhiteSpace(json)
-            ? null
-            : JsonSerializer.Deserialize(json, IdentityRotationJsonContext.Default.IdentityRotationPayload);
+    public static IdentityRotationPayload? FromJson(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            return JsonSerializer.Deserialize(json, IdentityRotationJsonContext.Default.IdentityRotationPayload);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
 
     public static string EncodeBase64Url(ReadOnlySpan<byte> bytes) =>
         Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
@@ -173,6 +182,11 @@ public static class IdentityRotationCodec
         try
         {
             bytes = Convert.FromBase64String(padded);
+            if (!string.Equals(EncodeBase64Url(bytes), input, StringComparison.Ordinal))
+            {
+                bytes = [];
+                return false;
+            }
             return true;
         }
         catch (FormatException)

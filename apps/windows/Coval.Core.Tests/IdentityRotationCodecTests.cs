@@ -119,5 +119,14 @@ public sealed class IdentityRotationCodecTests
 
         IdentityRotationVerificationResult wrongOldSpki = IdentityRotationCodec.Verify(valid, newKey.ExportSubjectPublicKeyInfo(), nowMs);
         Assert.Equal("old_spki_mismatch", wrongOldSpki.ErrorCode);
+
+        // Malformed JSON returns null instead of throwing JsonException.
+        Assert.Null(IdentityRotationCodec.FromJson("{not-valid-json"));
+
+        // RFC 4648 §3.5: non-zero unused trailing bits in Base64Url ("AB" vs canonical "AA") must be rejected.
+        Assert.True(IdentityRotationCodec.TryDecodeBase64UrlStrict("AA", out byte[] canonicalBytes));
+        Assert.Single(canonicalBytes);
+        Assert.False(IdentityRotationCodec.TryDecodeBase64UrlStrict("AB", out byte[] rejectedBytes));
+        Assert.Empty(rejectedBytes);
     }
 }

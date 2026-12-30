@@ -118,5 +118,11 @@ class IdentityRotationCodecTest {
         assertEquals("invalid_nonce", IdentityRotationCodec.verify(valid.copy(nonceHex = "short"), oldSpki, nowMs).errorCode)
         assertEquals("old_spki_mismatch", IdentityRotationCodec.verify(valid, newKp.public.encoded, nowMs).errorCode)
         assertNull(IdentityRotationCodec.derToIeeeP1363(byteArrayOf(0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x99.toByte())))
+        // Negative ASN.1 INTEGER & non-minimal leading zero in DER must be rejected.
+        assertNull(IdentityRotationCodec.derToIeeeP1363(byteArrayOf(0x30, 0x06, 0x02, 0x01, 0x80.toByte(), 0x02, 0x01, 0x01)))
+        assertNull(IdentityRotationCodec.derToIeeeP1363(byteArrayOf(0x30, 0x07, 0x02, 0x02, 0x00, 0x01, 0x02, 0x01, 0x01)))
+        // RFC 4648 §3.5: non-zero unused trailing bits ("AB" vs canonical "AA") must be rejected.
+        assertNotNull(IdentityRotationCodec.decodeBase64UrlStrict("AA"))
+        assertNull(IdentityRotationCodec.decodeBase64UrlStrict("AB"))
     }
 }
