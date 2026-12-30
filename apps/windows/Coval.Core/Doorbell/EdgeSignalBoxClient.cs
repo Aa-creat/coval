@@ -48,12 +48,31 @@ public sealed class EdgeSignalBoxClient : IDisposable
     public static string DeriveRendezvousIdForTime(ReadOnlySpan<byte> pairKey32, long unixTimeSeconds) =>
         DoorbellCrypto.DeriveRendezvousId(pairKey32, ComputeTimeBucket(unixTimeSeconds));
 
+    public static string ValidateRendezvousId(string rendezvousId)
+    {
+        if (string.IsNullOrEmpty(rendezvousId) || rendezvousId.Length != 64)
+        {
+            throw new ArgumentException("rendezvousId must be 64 hex characters.", nameof(rendezvousId));
+        }
+        string normalized = rendezvousId.ToLowerInvariant();
+        foreach (char c in normalized)
+        {
+            bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+            if (!ok)
+            {
+                throw new ArgumentException("rendezvousId must be 64 hex characters.", nameof(rendezvousId));
+            }
+        }
+        return normalized;
+    }
+
     public static string EncryptSignalBlobB64(
         ReadOnlySpan<byte> pairKey32,
         string plaintextJson,
         string rendezvousId,
         string role)
     {
+        string normalizedId = ValidateRendezvousId(rendezvousId);
         ValidateRole(role);
         if (pairKey32.Length != 32) throw new ArgumentException("pairKey must be 32 bytes.", nameof(pairKey32));
 
@@ -64,7 +83,7 @@ public sealed class EdgeSignalBoxClient : IDisposable
         Span<byte> cipher = output.AsSpan(DoorbellCrypto.NonceSize + DoorbellCrypto.TagSize);
         RandomNumberGenerator.Fill(nonce);
 
-        byte[] aad = BuildAad(rendezvousId, role);
+        byte[] aad = BuildAad(normalizedId, role);
         using var aes = new AesGcm(pairKey32, DoorbellCrypto.TagSize);
         aes.Encrypt(nonce, plain, cipher, tag, aad);
 
@@ -82,6 +101,7 @@ public sealed class EdgeSignalBoxClient : IDisposable
         string rendezvousId,
         string role)
     {
+        string normalizedId = ValidateRendezvousId(rendezvousId);
         ValidateRole(role);
         if (pairKey32.Length != 32) throw new ArgumentException("pairKey must be 32 bytes.", nameof(pairKey32));
         if (Encoding.UTF8.GetByteCount(blobB64) > MaxSignalBlobBytes)
@@ -99,7 +119,7 @@ public sealed class EdgeSignalBoxClient : IDisposable
         ReadOnlySpan<byte> tag = raw.AsSpan(DoorbellCrypto.NonceSize, DoorbellCrypto.TagSize);
         ReadOnlySpan<byte> cipher = raw.AsSpan(DoorbellCrypto.NonceSize + DoorbellCrypto.TagSize);
         byte[] plain = new byte[cipher.Length];
-        byte[] aad = BuildAad(rendezvousId, role);
+        byte[] aad = BuildAad(normalizedId, role);
 
         using var aes = new AesGcm(pairKey32, DoorbellCrypto.TagSize);
         aes.Decrypt(nonce, cipher, tag, plain, aad);
@@ -116,13 +136,14 @@ public sealed class EdgeSignalBoxClient : IDisposable
         CancellationToken cancellationToken = default)
     {
         EnsureHttps(baseUri);
+        string normalizedId = ValidateRendezvousId(rendezvousId);
         ValidateRole(role);
-        string blob = EncryptSignalBlobB64(pairKey32.Span, plaintextJson, rendezvousId, role);
+        string blob = EncryptSignalBlobB64(pairKey32.Span, plaintextJson, normalizedId, role);
         string json = JsonSerializer.Serialize(
             new SignalBoxPostRequest(role, blob),
             SignalBoxJsonContext.Default.SignalBoxPostRequest);
 
-        Uri target = new(EnsureTrailingSlash(baseUri), $"v1/signal/{rendezvousId.ToLowerInvariant()}");
+        Uri target = new(EnsureTrailingSlash(baseUri), $"v1/signal/{normalizedId}");
         using var req = new HttpRequestMessage(HttpMethod.Post, target)
         {
             Content = new StringContent(json, Encoding.UTF8, "application/json")
@@ -144,8 +165,9 @@ public sealed class EdgeSignalBoxClient : IDisposable
         CancellationToken cancellationToken = default)
     {
         EnsureHttps(baseUri);
+        string normalizedId = ValidateRendezvousId(rendezvousId);
         ValidateRole(role);
-        Uri target = new(EnsureTrailingSlash(baseUri), $"v1/signal/{rendezvousId.ToLowerInvariant()}?role={role}");
+        Uri target = new(EnsureTrailingSlash(baseUri), $"v1/signal/{normalizedId}?role={role}");
         using var req = new HttpRequestMessage(HttpMethod.Get, target);
         if (!string.IsNullOrWhiteSpace(bearerToken))
         {
@@ -158,11 +180,11 @@ public sealed class EdgeSignalBoxClient : IDisposable
         string body = await res.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         SignalBoxGetResponse? parsed = JsonSerializer.Deserialize(body, SignalBoxJsonContext.Default.SignalBoxGetResponse);
         if (parsed is null || string.IsNullOrWhiteSpace(parsed.Blob)) return null;
-        return DecryptSignalBlobB64(pairKey32.Span, parsed.Blob, rendezvousId, role);
+        return DecryptSignalBlobB64(pairKey32.Span, parsed.Blob, normalizedId, role);
     }
 
-    private static byte[] BuildAad(string rendezvousId, string role) =>
-        Encoding.UTF8.GetBytes($"coval-sig-v5|{rendezvousId.ToLowerInvariant()}|{role}");
+    private static byte[] BuildAad(string normalizedRendezvousId, string role) =>
+        Encoding.UTF8.GetBytes($"coval-sig-v5|{normalizedRendezvousId}|{role}");
 
     private static void ValidateRole(string role)
     {
