@@ -105,6 +105,7 @@ public sealed class IdentityRotationCodecTests
         long nowMs = 1_767_000_000_000L;
 
         Assert.Throws<ArgumentException>(() => IdentityRotationCodec.CreateSignedEs256Rotation(oldKey, oldKey, nowMs, ValidNonce));
+        Assert.Throws<ArgumentException>(() => IdentityRotationCodec.CreateSignedEs256Rotation(oldKey, newKey, nowMs, ValidNonce.ToUpperInvariant()));
 
         IdentityRotationPayload valid = IdentityRotationCodec.CreateSignedEs256Rotation(oldKey, newKey, nowMs, ValidNonce);
 
@@ -116,6 +117,9 @@ public sealed class IdentityRotationCodecTests
 
         IdentityRotationVerificationResult badNonce = IdentityRotationCodec.Verify(valid with { NonceHex = "short" }, oldSpki, nowMs);
         Assert.Equal("invalid_nonce", badNonce.ErrorCode);
+
+        IdentityRotationVerificationResult upperNonce = IdentityRotationCodec.Verify(valid with { NonceHex = ValidNonce.ToUpperInvariant() }, oldSpki, nowMs);
+        Assert.Equal("invalid_nonce", upperNonce.ErrorCode);
 
         IdentityRotationVerificationResult wrongOldSpki = IdentityRotationCodec.Verify(valid, newKey.ExportSubjectPublicKeyInfo(), nowMs);
         Assert.Equal("old_spki_mismatch", wrongOldSpki.ErrorCode);

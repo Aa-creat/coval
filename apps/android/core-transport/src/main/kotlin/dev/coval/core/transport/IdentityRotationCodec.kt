@@ -261,7 +261,7 @@ object IdentityRotationCodec {
 
     private fun isValidNonceHex(value: String): Boolean =
         value.length in 32..128 && (value.length and 1) == 0 &&
-            value.all { (it in '0'..'9') || (it in 'a'..'f') || (it in 'A'..'F') }
+            value.all { (it in '0'..'9') || (it in 'a'..'f') }
 
     private fun fail(code: String) = IdentityRotationVerificationResult(isValid = false, errorCode = code)
 }

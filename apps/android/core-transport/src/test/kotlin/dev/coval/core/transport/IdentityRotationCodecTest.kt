@@ -116,6 +116,8 @@ class IdentityRotationCodecTest {
         assertEquals("same_device_id", IdentityRotationCodec.verify(valid.copy(newDeviceId = valid.oldDeviceId), oldSpki, nowMs).errorCode)
         assertEquals("invalid_endorsement_sig", IdentityRotationCodec.verify(valid.copy(endorsementSigBase64Url = valid.endorsementSigBase64Url + "="), oldSpki, nowMs).errorCode)
         assertEquals("invalid_nonce", IdentityRotationCodec.verify(valid.copy(nonceHex = "short"), oldSpki, nowMs).errorCode)
+        assertEquals("invalid_nonce", IdentityRotationCodec.verify(valid.copy(nonceHex = validNonce.uppercase()), oldSpki, nowMs).errorCode)
+        assertTrue(runCatching { IdentityRotationCodec.createSignedEs256Rotation(oldKp, newKp, nowMs, validNonce.uppercase()) }.isFailure)
         assertEquals("old_spki_mismatch", IdentityRotationCodec.verify(valid, newKp.public.encoded, nowMs).errorCode)
         assertNull(IdentityRotationCodec.derToIeeeP1363(byteArrayOf(0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x99.toByte())))
         // Negative ASN.1 INTEGER & non-minimal leading zero in DER must be rejected.

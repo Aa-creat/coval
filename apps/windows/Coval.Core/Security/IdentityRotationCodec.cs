@@ -236,7 +236,7 @@ public static class IdentityRotationCodec
         if (value is null || value.Length < 32 || value.Length > 128 || (value.Length & 1) != 0) return false;
         foreach (char c in value)
         {
-            bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
             if (!ok) return false;
         }
         return true;
