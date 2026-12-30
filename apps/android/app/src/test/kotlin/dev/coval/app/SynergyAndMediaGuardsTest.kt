@@ -42,7 +42,7 @@ class SynergyAndMediaGuardsTest {
         val firstPush = mgr.renewLease("peer-a", nowMonoMs = 1_000L)
         assertEquals(13_000L, firstPush)
 
-        // Immediate renew below 2s threshold suppresses redundant broadcast
+        // Immediate renew below 2s threshold suppresses redundant broadcast while updating peer-a to 13_500L
         assertNull(mgr.renewLease("peer-a", nowMonoMs = 1_500L))
 
         // Second peer extending beyond threshold triggers broadcast
@@ -50,10 +50,10 @@ class SynergyAndMediaGuardsTest {
         assertEquals(17_000L, extended)
         assertEquals(17_000L, mgr.currentEffectiveUntilMonoMs(nowMonoMs = 6_000L))
 
-        // Releasing peer-b shrinks effective deadline back to peer-a
+        // Releasing peer-b shrinks effective deadline back to peer-a's updated 13_500L lease
         val shrunk = mgr.releaseLease("peer-b", nowMonoMs = 6_100L)
         assertNotNull(shrunk)
-        assertEquals(13_000L, shrunk)
+        assertEquals(13_500L, shrunk)
 
         // Clearing all leases resets deadline to 0
         assertEquals(0L, mgr.clearAll())
