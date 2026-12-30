@@ -99,7 +99,7 @@ public sealed class EdgeDoorbellClientTests
     [Fact]
     public async Task EdgeDoorbellClient_CachesTurnIceUrls_WithinTtl()
     {
-        EdgeDoorbellClient.ClearTurnCacheForTests();
+        EdgeDoorbellClient.ClearTurnCache();
         int turnCalls = 0;
         using var http = new HttpClient(new StubHandler(_ =>
         {
@@ -118,6 +118,6 @@ public sealed class EdgeDoorbellClientTests
         Assert.Single(first);
         Assert.Equal(first, second);
         Assert.Equal(1, turnCalls);
-        EdgeDoorbellClient.ClearTurnCacheForTests();
+        EdgeDoorbellClient.ClearTurnCache();
     }
 }

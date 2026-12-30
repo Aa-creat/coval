@@ -63,7 +63,7 @@ public sealed class EdgeDoorbellClient : IDisposable
         _ownedCert = ownedCert;
     }
 
-    internal static void ClearTurnCacheForTests() => TurnCache.Clear();
+    public static void ClearTurnCache() => TurnCache.Clear();
 
     internal static bool IsWakeAccepted(int statusCode, string? responseBody)
     {
