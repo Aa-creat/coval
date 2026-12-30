@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.InteropServices;
 using Coval.Core.Media;
 
@@ -13,12 +14,14 @@ public sealed unsafe partial class WindowsAudioPlaybackEngine : IDisposable
     private const uint WhdrDone = 0x00000001;
     private const uint WhdrPrepared = 0x00000002;
     private const int RingSize = 8;
+    private const int MaxResidentScratchSamples = 16_384;
 
     private readonly object _lock = new();
     private nint _hWaveOut;
     private int _sampleRate;
     private int _channels;
     private AudioDriftResampler? _resampler;
+    private short[] _resampleScratch = [];
     private GCHandle[] _bufHandles = [];
     private byte[][] _buffers = [];
     private WaveHdr* _headers;
@@ -32,11 +35,34 @@ public sealed unsafe partial class WindowsAudioPlaybackEngine : IDisposable
         set => _muted = value;
     }
 
+    public static int AlignPcm16ByteLength(int byteLength, int channels)
+    {
+        if (byteLength <= 0 || channels < 1 || channels > 2) return 0;
+        int frameBytes = channels * sizeof(short);
+        return (byteLength / frameBytes) * frameBytes;
+    }
+
+    public static int ComputeResampleBufferSamples(int inputSamples, int channels, double ratio)
+    {
+        if (inputSamples <= 0 || channels < 1 || channels > 2) return 0;
+        int inputFrames = inputSamples / channels;
+        if (inputFrames <= 0) return 0;
+        double clampedRatio = double.IsFinite(ratio)
+            ? Math.Clamp(ratio, AudioDriftResampler.MinRatio, AudioDriftResampler.MaxRatio)
+            : 1.0;
+        double maxFramesD = Math.Ceiling(inputFrames / clampedRatio) + 8.0;
+        if (!double.IsFinite(maxFramesD) || maxFramesD > (double)(int.MaxValue / channels)) return 0;
+        return (int)maxFramesD * channels;
+    }
+
     public void EnqueuePcm16(ReadOnlySpan<byte> pcmBytes, int sampleRate, int channels)
     {
-        if (_disposed || _muted || pcmBytes.Length < 4) return;
+        if (_disposed || _muted) return;
         int sr = Math.Clamp(sampleRate <= 0 ? 48_000 : sampleRate, 8_000, 96_000);
         int ch = Math.Clamp(channels <= 0 ? 2 : channels, 1, 2);
+        int alignedBytes = AlignPcm16ByteLength(pcmBytes.Length, ch);
+        if (alignedBytes < ch * sizeof(short)) return;
+        pcmBytes = pcmBytes[..alignedBytes];
 
         lock (_lock)
         {
@@ -55,41 +81,60 @@ public sealed unsafe partial class WindowsAudioPlaybackEngine : IDisposable
             };
 
             ReadOnlySpan<short> inSamples = MemoryMarshal.Cast<byte, short>(pcmBytes);
-            int maxOutSamples = inSamples.Length + ch * 8;
-            short[] resampled = new short[maxOutSamples];
-            int outSamples = _resampler!.Resample(inSamples, ratio, resampled);
-            if (outSamples <= 0) return;
-
-            int outBytes = outSamples * sizeof(short);
-            int slot = FindAvailableSlotLocked();
-            if (slot < 0) return;
-
-            WaveHdr* hdr = &_headers[slot];
-            if ((hdr->Flags & WhdrPrepared) != 0)
+            int maxOutSamples = ComputeResampleBufferSamples(inSamples.Length, ch, ratio);
+            if (maxOutSamples <= 0) return;
+            short[]? rented = null;
+            short[] resampled;
+            if (maxOutSamples <= MaxResidentScratchSamples)
             {
-                _ = waveOutUnprepareHeader(_hWaveOut, hdr, (uint)sizeof(WaveHdr));
+                if (_resampleScratch.Length < maxOutSamples) _resampleScratch = new short[maxOutSamples];
+                resampled = _resampleScratch;
             }
-
-            if (_buffers[slot].Length < outBytes)
+            else
             {
-                if (_bufHandles[slot].IsAllocated) _bufHandles[slot].Free();
-                _buffers[slot] = new byte[outBytes];
-                _bufHandles[slot] = GCHandle.Alloc(_buffers[slot], GCHandleType.Pinned);
+                rented = ArrayPool<short>.Shared.Rent(maxOutSamples);
+                resampled = rented;
             }
-
-            MemoryMarshal.AsBytes(resampled.AsSpan(0, outSamples)).CopyTo(_buffers[slot]);
-            hdr->LpData = _bufHandles[slot].AddrOfPinnedObject();
-            hdr->BufferLength = (uint)outBytes;
-            hdr->BytesRecorded = 0;
-            hdr->User = 0;
-            hdr->Flags = 0;
-            hdr->Loops = 0;
-            hdr->Next = 0;
-            hdr->Reserved = 0;
-
-            if (waveOutPrepareHeader(_hWaveOut, hdr, (uint)sizeof(WaveHdr)) == 0)
+            try
             {
-                _ = waveOutWrite(_hWaveOut, hdr, (uint)sizeof(WaveHdr));
+                int outSamples = _resampler!.Resample(inSamples, ratio, resampled.AsSpan(0, maxOutSamples));
+                if (outSamples <= 0) return;
+
+                int outBytes = outSamples * sizeof(short);
+                int slot = FindAvailableSlotLocked();
+                if (slot < 0) return;
+
+                WaveHdr* hdr = &_headers[slot];
+                if ((hdr->Flags & WhdrPrepared) != 0)
+                {
+                    _ = waveOutUnprepareHeader(_hWaveOut, hdr, (uint)sizeof(WaveHdr));
+                }
+
+                if (_buffers[slot].Length < outBytes)
+                {
+                    if (_bufHandles[slot].IsAllocated) _bufHandles[slot].Free();
+                    _buffers[slot] = new byte[outBytes];
+                    _bufHandles[slot] = GCHandle.Alloc(_buffers[slot], GCHandleType.Pinned);
+                }
+
+                MemoryMarshal.AsBytes(resampled.AsSpan(0, outSamples)).CopyTo(_buffers[slot]);
+                hdr->LpData = _bufHandles[slot].AddrOfPinnedObject();
+                hdr->BufferLength = (uint)outBytes;
+                hdr->BytesRecorded = 0;
+                hdr->User = 0;
+                hdr->Flags = 0;
+                hdr->Loops = 0;
+                hdr->Next = 0;
+                hdr->Reserved = 0;
+
+                if (waveOutPrepareHeader(_hWaveOut, hdr, (uint)sizeof(WaveHdr)) == 0)
+                {
+                    _ = waveOutWrite(_hWaveOut, hdr, (uint)sizeof(WaveHdr));
+                }
+            }
+            finally
+            {
+                if (rented is not null) ArrayPool<short>.Shared.Return(rented);
             }
         }
     }
@@ -186,6 +231,7 @@ public sealed unsafe partial class WindowsAudioPlaybackEngine : IDisposable
         }
         _bufHandles = [];
         _buffers = [];
+        _resampleScratch = [];
         _resampler = null;
     }
 
