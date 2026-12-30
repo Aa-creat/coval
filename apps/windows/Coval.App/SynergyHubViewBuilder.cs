@@ -1,5 +1,8 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices.WindowsRuntime;
 using Coval.Core.Security;
+using Coval.Core.Vfs;
+using Windows.Storage.Streams;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -330,13 +333,7 @@ internal static class SynergyHubViewBuilder
         var img = new Image { Height = imgHeight, Width = imgHeight, Stretch = Stretch.Uniform };
         var meta1 = new TextBlock { Text = $"{SynergyOverlaysHelper.FormatSize(f.Length)} · {ext}", FontSize = 11, Foreground = AppLocalState.SecondaryTextBrush(), HorizontalAlignment = HorizontalAlignment.Center };
         var meta2 = new TextBlock { Text = $"{f.LastWriteTime:yyyy-MM-dd HH:mm:ss}", FontSize = 10, Foreground = AppLocalState.TertiaryTextBrush(), HorizontalAlignment = HorizontalAlignment.Center };
-        try
-        {
-            var bmp = new BitmapImage(new Uri(path)) { DecodePixelHeight = 360 };
-            bmp.ImageOpened += (_, _) => { if (bmp.PixelWidth > 0 && bmp.PixelHeight > 0) img.Width = Math.Clamp(imgHeight * bmp.PixelWidth / bmp.PixelHeight, 96, 224); };
-            img.Source = bmp;
-        }
-        catch { }
+        _ = LoadPhotoThumbnailAsync(img, path, imgHeight);
         card.Children.Add(new Border { CornerRadius = new CornerRadius(10), Child = img });
         card.Children.Add(meta1);
         card.Children.Add(meta2);
@@ -351,7 +348,7 @@ internal static class SynergyHubViewBuilder
             BorderThickness = new Thickness(1)
         };
         AutomationProperties.SetName(tile, $"打开照片 {f.Name}");
-        tile.Click += (_, _) => { try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { } };
+        tile.Click += (_, _) => { try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch (Exception ex) { Trace.TraceWarning($"[SynergyHubViewBuilder] Failed to open photo '{path}': {ex.Message}"); } };
         SynergyOverlaysHelper.AttachFileDragOut(tile, path);
         return tile;
     }
@@ -364,7 +361,7 @@ internal static class SynergyHubViewBuilder
         {
             if (!Directory.Exists(dir)) continue;
             try { foreach (FileInfo f in new DirectoryInfo(dir).EnumerateFiles()) if (ImageExts.Contains(f.Extension, StringComparer.OrdinalIgnoreCase)) result.Add(f); }
-            catch { }
+            catch (Exception ex) { Trace.TraceWarning($"[SynergyHubViewBuilder] Enumerate photos failed for '{dir}': {ex.Message}"); }
         }
         return result.OrderByDescending(f => f.LastWriteTimeUtc).Take(maxCount).ToList();
     }
@@ -377,8 +374,57 @@ internal static class SynergyHubViewBuilder
         {
             if (!Directory.Exists(dir)) continue;
             try { foreach (FileInfo f in new DirectoryInfo(dir).EnumerateFiles()) if (!f.Name.StartsWith('.') && !IgnoredRecentExts.Contains(f.Extension)) result.Add(f); }
-            catch { }
+            catch (Exception ex) { Trace.TraceWarning($"[SynergyHubViewBuilder] Enumerate files failed for '{dir}': {ex.Message}"); }
         }
         return result.OrderByDescending(f => f.LastWriteTimeUtc).Take(maxCount).ToList();
+    }
+
+    private static async Task LoadPhotoThumbnailAsync(Image img, string path, double imgHeight)
+    {
+        try
+        {
+            if (path.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase))
+            {
+                byte[]? exifThumb = await Task.Run(() => TryReadEmbeddedExifThumbnail(path));
+                if (exifThumb is { Length: > 0 })
+                {
+                    using var ras = new InMemoryRandomAccessStream();
+                    await ras.WriteAsync(exifThumb.AsBuffer());
+                    ras.Seek(0);
+                    var thumbBmp = new BitmapImage { DecodePixelHeight = 360 };
+                    await thumbBmp.SetSourceAsync(ras);
+                    if (thumbBmp.PixelWidth > 0 && thumbBmp.PixelHeight > 0)
+                        img.Width = Math.Clamp(imgHeight * thumbBmp.PixelWidth / thumbBmp.PixelHeight, 96, 224);
+                    img.Source = thumbBmp;
+                    return;
+                }
+            }
+            var bmp = new BitmapImage(new Uri(path)) { DecodePixelHeight = 360 };
+            bmp.ImageOpened += (_, _) => { if (bmp.PixelWidth > 0 && bmp.PixelHeight > 0) img.Width = Math.Clamp(imgHeight * bmp.PixelWidth / bmp.PixelHeight, 96, 224); };
+            img.Source = bmp;
+        }
+        catch (Exception ex) { Trace.TraceWarning($"[SynergyHubViewBuilder] Photo thumbnail load failed for '{path}': {ex.Message}"); }
+    }
+
+    private static byte[]? TryReadEmbeddedExifThumbnail(string path)
+    {
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096);
+            byte[] head = new byte[CvdtProtocol.LightHeadReadThresholdBytes];
+            int total = 0;
+            while (total < head.Length)
+            {
+                int n = fs.Read(head, total, head.Length - total);
+                if (n <= 0) break;
+                total += n;
+            }
+            return VfsEmbeddedThumbnailExtractor.TryExtractEmbeddedJpegThumbnail(head.AsSpan(0, total), out byte[] thumb) ? thumb : null;
+        }
+        catch (Exception ex)
+        {
+            Trace.TraceWarning($"[SynergyHubViewBuilder] EXIF head read failed for '{path}': {ex.Message}");
+            return null;
+        }
     }
 }
