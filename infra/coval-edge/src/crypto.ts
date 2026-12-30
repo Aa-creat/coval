@@ -5,9 +5,9 @@ export interface WakeTicketPayload {
   expMs: number;
 }
 
-interface SubtleCryptoWithTimingSafeEqual extends SubtleCrypto {
+type TimingSafeSubtle = {
   timingSafeEqual?: (a: ArrayBufferView | ArrayBuffer, b: ArrayBufferView | ArrayBuffer) => boolean;
-}
+};
 
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder();
@@ -82,7 +82,7 @@ export function constantTimeEqualBytes(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) {
     return false;
   }
-  const subtle = crypto.subtle as SubtleCryptoWithTimingSafeEqual;
+  const subtle = crypto.subtle as unknown as TimingSafeSubtle;
   if (typeof subtle.timingSafeEqual === "function") {
     return subtle.timingSafeEqual(a, b);
   }
