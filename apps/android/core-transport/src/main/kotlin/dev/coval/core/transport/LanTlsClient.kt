@@ -86,10 +86,10 @@ class LanTlsClient internal constructor(
                 socket.keepAlive = true
                 socket.soTimeout = timeoutMs
                 val supported = socket.supportedProtocols.toSet()
-                val preferred = listOf("TLSv1.3", "TLSv1.2").filter { supported.contains(it) }
-                if (preferred.isNotEmpty()) {
-                    socket.enabledProtocols = preferred.toTypedArray()
+                if (!supported.contains("TLSv1.3")) {
+                    throw SecurityException("TLSv1.3 is required by Coval spec.")
                 }
+                socket.enabledProtocols = arrayOf("TLSv1.3")
                 runCatching { lanSocketBinder?.invoke(host, socket) }
                 socket.connect(InetSocketAddress(host, port), timeoutMs)
                 socket.startHandshake()
