@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Text;
 using Coval.Core.Protocol;
 using Coval.Core.Vfs;
@@ -84,20 +85,21 @@ public sealed class CvdtDataServer
                 }
             }
         }
-        catch { }
+        catch (OperationCanceledException) { /* expected on disconnect/shutdown */ }
+        catch (Exception ex) { Trace.TraceWarning($"[CvdtDataServer] Connection loop error: {ex.Message}"); }
         finally
         {
             connCts.Cancel();
-            try { await Task.WhenAll(activeReadTasks.Keys).WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch { }
+            try { await Task.WhenAll(activeReadTasks.Keys).WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch (Exception ex) { Trace.TraceWarning($"[CvdtDataServer] Active read drain warning: {ex.Message}"); }
             // Guarantee zero FD leaks or locked local files when session drops.
             foreach (var kv in writeHandles)
             {
-                try { kv.Value.Flush(); kv.Value.Dispose(); } catch { }
+                try { kv.Value.Flush(); kv.Value.Dispose(); } catch (Exception ex) { Trace.TraceWarning($"[CvdtDataServer] Write handle cleanup failed: {ex.Message}"); }
             }
             writeHandles.Clear();
             foreach (var kv in readPool)
             {
-                try { kv.Value.Release(); } catch { }
+                try { kv.Value.Release(); } catch (Exception ex) { Trace.TraceWarning($"[CvdtDataServer] Read pool release failed: {ex.Message}"); }
             }
             readPool.Clear();
             readConcurrency.Dispose();
@@ -197,7 +199,7 @@ public sealed class CvdtDataServer
                 cancelledStreams.TryRemove(streamId, out _);
                 activeReadTasks.TryRemove(doneTcs.Task, out _);
                 doneTcs.TrySetResult();
-                try { readConcurrency.Release(); } catch { }
+                try { readConcurrency.Release(); } catch (Exception ex) { Trace.TraceWarning($"[CvdtDataServer] Read semaphore release failed: {ex.Message}"); }
             }
         }, CancellationToken.None);
         return true;
@@ -292,8 +294,9 @@ public sealed class CvdtDataServer
             lock (fs) { fs.SetLength(newSize); }
             await SendChunkAsync(stream, writeLock, new DataChunkHeader(streamId, (ulong)newSize, 0, (ushort)DataChunkFlags.Fin, 0), ReadOnlyMemory<byte>.Empty, ct).ConfigureAwait(false);
         }
-        catch
+        catch (Exception ex)
         {
+            Trace.TraceWarning($"[CvdtDataServer] Truncate failed: {ex.Message}");
             await SendErrorAsync(stream, writeLock, streamId, 0, 0, CovalFsError.Eio, ct).ConfigureAwait(false);
         }
         return true;
@@ -319,7 +322,7 @@ public sealed class CvdtDataServer
         string? physical = SingleSyncRootManager.ResolveWindowsPhysicalPath(ClipboardGuard.NormalizeSafePosixPath(Encoding.UTF8.GetString(pathBuf)));
         if (physical is not null && writeHandles.TryRemove(physical, out FileStream? fs))
         {
-            try { lock (fs) { fs.Flush(); } fs.Dispose(); } catch { }
+            try { lock (fs) { fs.Flush(); } fs.Dispose(); } catch (Exception ex) { Trace.TraceWarning($"[CvdtDataServer] Flush-close dispose failed: {ex.Message}"); }
         }
         await SendChunkAsync(stream, writeLock, new DataChunkHeader(streamId, 0, 0, (ushort)DataChunkFlags.Fin, 0), ReadOnlyMemory<byte>.Empty, ct).ConfigureAwait(false);
         return true;
@@ -358,7 +361,7 @@ public sealed class CvdtDataServer
             {
                 if (writeHandles.TryRemove(key, out FileStream? old))
                 {
-                    try { lock (old) { old.Flush(); } old.Dispose(); } catch { }
+                    try { lock (old) { old.Flush(); } old.Dispose(); } catch (Exception ex) { Trace.TraceWarning($"[CvdtDataServer] Old write handle cleanup failed: {ex.Message}"); }
                 }
             }
         }
