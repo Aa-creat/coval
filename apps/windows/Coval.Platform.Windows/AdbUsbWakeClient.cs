@@ -53,7 +53,22 @@ public sealed class AdbUsbWakeClient
         // Drain redirected stdout/stderr concurrently to avoid child-process pipe buffer deadlock.
         Task<string> stdoutTask = proc.StandardOutput.ReadToEndAsync(cancellationToken);
         Task<string> stderrTask = proc.StandardError.ReadToEndAsync(cancellationToken);
-        await Task.WhenAll(stdoutTask, stderrTask, proc.WaitForExitAsync(cancellationToken)).ConfigureAwait(false);
+        try
+        {
+            await Task.WhenAll(stdoutTask, stderrTask, proc.WaitForExitAsync(cancellationToken)).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            try
+            {
+                if (!proc.HasExited) proc.Kill(entireProcessTree: true);
+            }
+            catch
+            {
+                // Ignore race if process exited concurrently.
+            }
+            throw;
+        }
         return proc.ExitCode == 0 && await IsAdbServerListeningAsync(cancellationToken).ConfigureAwait(false);
     }
 

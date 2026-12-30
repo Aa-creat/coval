@@ -31,6 +31,11 @@ public sealed class AdbUsbWakeClientTests
 
         Assert.Throws<IOException>(() => AdbUsbWakeClient.ParseHexLength(""));
         Assert.Throws<IOException>(() => AdbUsbWakeClient.ParseHexLength("001"));
+        Assert.Throws<IOException>(() => AdbUsbWakeClient.ParseHexLength("00001"));
+        Assert.Throws<IOException>(() => AdbUsbWakeClient.ParseHexLength(" 001"));
+        Assert.Throws<IOException>(() => AdbUsbWakeClient.ParseHexLength("001 "));
+        Assert.Throws<IOException>(() => AdbUsbWakeClient.ParseHexLength("-001"));
+        Assert.Throws<IOException>(() => AdbUsbWakeClient.ParseHexLength("+001"));
         Assert.Throws<IOException>(() => AdbUsbWakeClient.ParseHexLength("ZZZZ"));
     }
 
