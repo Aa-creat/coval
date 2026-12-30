@@ -56,7 +56,8 @@ internal sealed partial class WindowsScreenCastWindow
     private bool _suppressSliderSend;
     private bool _drawerOpen;
     private WinCastImeSink? _imeSink;
-    private long _lastSliderSendMonoMs;
+    private long _lastSliderSendMonoMs, _lastSampleErrLogMonoMs;
+    private int _suppressedSampleErrs;
     private volatile bool _closed;
 
     public bool IsClosed => _closed;
@@ -418,7 +419,7 @@ internal sealed partial class WindowsScreenCastWindow
             }
             request.Sample = null;
         }
-        catch (Exception ex) { Phase3MediaUiHelper.LogDiag($"CastWindow OnSampleRequested EX: {ex.Message}"); request.Sample = null; }
+        catch (Exception ex) { long now = Environment.TickCount64; if (now - _lastSampleErrLogMonoMs >= 1_000) { int sup = Interlocked.Exchange(ref _suppressedSampleErrs, 0); _lastSampleErrLogMonoMs = now; Phase3MediaUiHelper.LogDiag($"CastWindow OnSampleRequested EX: {ex.Message} (suppressed={sup})"); } else { Interlocked.Increment(ref _suppressedSampleErrs); } request.Sample = null; }
         finally { deferral.Complete(); }
     }
 
