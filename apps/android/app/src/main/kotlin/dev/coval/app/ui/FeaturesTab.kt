@@ -40,6 +40,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,12 +73,12 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
     val trustedPeers = remember(connectedIds) { AndroidTrustStore.loadAll(context) }
     val onlinePeers = remember(trustedPeers, connectedIds) { trustedPeers.filter { connectedIds.contains(it.deviceId) } }
 
-    var selectedPeerId by remember { mutableStateOf<String?>(null) }
+    var selectedPeerId by rememberSaveable { mutableStateOf<String?>(null) }
     val activePeer = onlinePeers.firstOrNull { it.deviceId == selectedPeerId } ?: onlinePeers.firstOrNull()
     var feedbackBanner by remember { mutableStateOf<String?>(null) }
 
-    var activePage by remember(activePeer?.deviceId) { mutableStateOf(FeatureSecondaryPage.NONE) }
-    var activeOverlay by remember { mutableStateOf(FeatureOverlayCard.NONE) }
+    var activePage by rememberSaveable(activePeer?.deviceId) { mutableStateOf(FeatureSecondaryPage.NONE) }
+    var activeOverlay by rememberSaveable { mutableStateOf(FeatureOverlayCard.NONE) }
 
     var rootFolders by remember { mutableStateOf<List<RemoteVfsEntry>>(emptyList()) }
     var galleryPhotos by remember { mutableStateOf<List<RemoteVfsEntry>>(emptyList()) }
