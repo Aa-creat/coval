@@ -218,12 +218,16 @@ class CovalDocumentsProvider : DocumentsProvider() {
             streamExecutor.execute {
                 ParcelFileDescriptor.AutoCloseInputStream(readEnd).use { input ->
                     val buf = ByteArray(AndroidSynergyHub.MAX_READ_CHUNK_BYTES)
+                    val shouldTruncate = !mode.contains("a")
                     var offset = 0L
                     while (true) {
                         val n = input.read(buf)
-                        if (n <= 0) break
+                        if (n <= 0) {
+                            if (offset == 0L && shouldTruncate) AndroidSynergyHub.requestRemoteVfsMutateBlocking(peerId, "write_chunk", posixPath, offset = 0L, data = ByteArray(0), truncate = true)
+                            break
+                        }
                         val chunk = if (n == buf.size) buf else buf.copyOf(n)
-                        if (!AndroidSynergyHub.requestRemoteVfsMutateBlocking(peerId, "write_chunk", posixPath, offset = offset, data = chunk)) break
+                        if (!AndroidSynergyHub.requestRemoteVfsMutateBlocking(peerId, "write_chunk", posixPath, offset = offset, data = chunk, truncate = (offset == 0L && shouldTruncate))) break
                         offset += n
                     }
                 }
@@ -251,7 +255,7 @@ class CovalDocumentsProvider : DocumentsProvider() {
         val ok = if (mimeType == Document.MIME_TYPE_DIR) {
             AndroidSynergyHub.requestRemoteVfsMutateBlocking(peerId, "mkdir", childPath)
         } else {
-            AndroidSynergyHub.requestRemoteVfsMutateBlocking(peerId, "write_chunk", childPath, offset = 0L, data = ByteArray(0))
+            AndroidSynergyHub.requestRemoteVfsMutateBlocking(peerId, "write_chunk", childPath, offset = 0L, data = ByteArray(0), truncate = true)
         }
         if (!ok) throw FileNotFoundException("Failed to create $childPath")
         CvdtDataClientPool.invalidatePath(peerId, childPath)
@@ -323,7 +327,7 @@ class CovalDocumentsProvider : DocumentsProvider() {
                 val truncatedOk = if (CvdtDataClientPool.hasEndpoint(peerId)) {
                     CvdtDataClientPool.truncateBlocking(peerId, posixPath, 0L) == 0
                 } else {
-                    AndroidSynergyHub.requestRemoteVfsMutateBlocking(peerId, "write_chunk", posixPath, offset = 0L, data = ByteArray(0))
+                    AndroidSynergyHub.requestRemoteVfsMutateBlocking(peerId, "write_chunk", posixPath, offset = 0L, data = ByteArray(0), truncate = true)
                 }
                 if (!truncatedOk) {
                     throw ErrnoException("truncateOnOpen", OsConstants.EIO)

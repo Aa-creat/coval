@@ -288,7 +288,7 @@ object AndroidSynergyHub {
         }
     }
 
-    fun requestRemoteVfsMutateBlocking(peerId: String, op: String, rawPath: String, targetPath: String? = null, offset: Long = 0L, data: ByteArray? = null): Boolean {
+    fun requestRemoteVfsMutateBlocking(peerId: String, op: String, rawPath: String, targetPath: String? = null, offset: Long = 0L, data: ByteArray? = null, truncate: Boolean = false): Boolean {
         val sender = activeSenders[peerId] ?: return false
         val reqId = "vm-${msgSeq.incrementAndGet()}"
         val future = CompletableFuture<Boolean>()
@@ -299,6 +299,7 @@ object AndroidSynergyHub {
             if (targetPath != null) put("targetPath", normalizeSafePosixPath(targetPath))
             if (offset > 0L) put("offset", offset)
             if (data != null) put("dataB64", Base64.encodeToString(data, Base64.NO_WRAP))
+            if (truncate) put("truncate", true)
         }
         val frame = buildEnvelope("vfs_mutate", payload, explicitId = reqId)
         return try {
