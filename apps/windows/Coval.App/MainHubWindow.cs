@@ -30,6 +30,7 @@ public sealed class MainHubWindow : Window
     private string _currentPageTag;
     private bool _isInitialized;
     private bool _isNarrowLayout;
+    private bool _suppressThemeRebuild;
     private bool _isWindowVisible = true;
     private bool _pendingUiRefresh;
     private ContentDialog? _activeAddDeviceDialog;
@@ -114,7 +115,7 @@ public sealed class MainHubWindow : Window
         _navView.SelectionChanged += OnNavSelectionChanged;
         _navView.PaneOpened += (_, _) => { UpdateResponsiveLayout(); PersistCurrentSettings(); };
         _navView.PaneClosed += (_, _) => { UpdateResponsiveLayout(); PersistCurrentSettings(); };
-        _navView.ActualThemeChanged += (_, _) => { AppLocalState.CurrentEffectiveTheme = _navView.ActualTheme; _navView.PaneHeader = AppLocalState.CreateSidebarBrandHeader(); if (_isInitialized && _isWindowVisible) RenderCurrentPage(); };
+        _navView.ActualThemeChanged += (_, _) => { AppLocalState.CurrentEffectiveTheme = _navView.ActualTheme; _navView.PaneHeader = AppLocalState.CreateSidebarBrandHeader(); if (_isInitialized && _isWindowVisible && !_suppressThemeRebuild) RenderCurrentPage(preserveScroll: true); };
         Content = _navView;
         ApplyTheme(_themeMode);
 
@@ -182,16 +183,21 @@ public sealed class MainHubWindow : Window
 
     private void ApplyTheme(ElementTheme theme)
     {
-        if (_navView is not null) _navView.RequestedTheme = theme;
-        AppLocalState.CurrentEffectiveTheme = theme == ElementTheme.Default ? (_navView?.ActualTheme ?? ElementTheme.Default) : theme;
-        if (_navView is not null) _navView.PaneHeader = AppLocalState.CreateSidebarBrandHeader();
-        ApplyBackdrop(_backdropMode);
-        AppWindow.TitleBar.ButtonForegroundColor = theme switch
+        _suppressThemeRebuild = true;
+        try
         {
-            ElementTheme.Light => Microsoft.UI.Colors.Black,
-            ElementTheme.Dark => Microsoft.UI.Colors.White,
-            _ => null
-        };
+            if (_navView is not null) _navView.RequestedTheme = theme;
+            AppLocalState.CurrentEffectiveTheme = theme == ElementTheme.Default ? (_navView?.ActualTheme ?? ElementTheme.Default) : theme;
+            if (_navView is not null) _navView.PaneHeader = AppLocalState.CreateSidebarBrandHeader();
+            ApplyBackdrop(_backdropMode);
+            AppWindow.TitleBar.ButtonForegroundColor = theme switch
+            {
+                ElementTheme.Light => Microsoft.UI.Colors.Black,
+                ElementTheme.Dark => Microsoft.UI.Colors.White,
+                _ => null
+            };
+        }
+        finally { _suppressThemeRebuild = false; }
     }
 
     private async void ShowSasVerificationDialogAsync(string peerId, string peerName, string sasCode)
@@ -258,15 +264,15 @@ public sealed class MainHubWindow : Window
         RenderFeaturesView(preserveScroll: true);
     }
 
-    private void RenderCurrentPage()
+    private void RenderCurrentPage(bool preserveScroll = false)
     {
         _lastDevicesSignature = string.Empty;
         _lastFeaturesSignature = string.Empty;
         switch (_currentPageTag)
         {
-            case "features": RenderFeaturesView(preserveScroll: false); break;
-            case "settings": RenderSettingsView(preserveScroll: false); break;
-            default: RenderDevicesView(preserveScroll: false); break;
+            case "features": RenderFeaturesView(preserveScroll: preserveScroll); break;
+            case "settings": RenderSettingsView(preserveScroll: preserveScroll); break;
+            default: RenderDevicesView(preserveScroll: preserveScroll); break;
         }
     }
 

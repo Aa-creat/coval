@@ -176,14 +176,21 @@ internal static class AppLocalState
         return false;
     }
 
+    private static bool IsHighContrastEnabled() { try { return new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast; } catch { return false; } }
+
     public static Brush? TryThemeBrush(string key)
     {
-        string themeKey = CurrentEffectiveTheme == ElementTheme.Dark ||
-            (CurrentEffectiveTheme == ElementTheme.Default && Application.Current.RequestedTheme == ApplicationTheme.Dark)
-            ? "Dark"
-            : "Light";
-        if (TryFindBrushInDict(Application.Current.Resources, themeKey, key, out Brush? themed)) return themed;
-        return Application.Current.Resources.TryGetValue(key, out object? v) && v is Brush b ? b : null;
+        ResourceDictionary res = Application.Current.Resources;
+        if (IsHighContrastEnabled() && TryFindBrushInDict(res, "HighContrast", key, out Brush? hc)) return hc;
+        bool wantDark = CurrentEffectiveTheme == ElementTheme.Dark || (CurrentEffectiveTheme == ElementTheme.Default && Application.Current.RequestedTheme == ApplicationTheme.Dark);
+        if (wantDark)
+        {
+            if (TryFindBrushInDict(res, "Dark", key, out Brush? dark)) return dark;
+            if (TryFindBrushInDict(res, "Default", key, out Brush? def)) return def;
+        }
+        else if (TryFindBrushInDict(res, "Light", key, out Brush? light)) return light;
+        bool appIsDark = Application.Current.RequestedTheme == ApplicationTheme.Dark;
+        return wantDark == appIsDark && res.TryGetValue(key, out object? v) && v is Brush b ? b : null;
     }
     public static Brush? SecondaryTextBrush() => TryThemeBrush("TextFillColorSecondaryBrush");
     public static Brush? TertiaryTextBrush() => TryThemeBrush("TextFillColorTertiaryBrush") ?? SecondaryTextBrush();
