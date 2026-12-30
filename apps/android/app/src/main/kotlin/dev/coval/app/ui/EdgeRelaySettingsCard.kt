@@ -93,17 +93,21 @@ object EdgeRelayConfigStore {
         val url = config.baseUrl.trim()
         val token = config.issueToken.trim()
         prefs.edit().apply {
-            remove(KEY_TOKEN_LEGACY)
             if (url.isEmpty() && token.isEmpty()) {
                 remove(KEY_URL)
                 remove(KEY_TOKEN_ENC)
+                remove(KEY_TOKEN_LEGACY)
             } else {
                 putString(KEY_URL, url)
                 if (token.isEmpty()) {
                     remove(KEY_TOKEN_ENC)
+                    remove(KEY_TOKEN_LEGACY)
                 } else {
                     val encrypted = runCatching { AndroidEdgeCredentialStore.encryptToken(token) }.getOrDefault("")
-                    if (encrypted.isNotEmpty()) putString(KEY_TOKEN_ENC, encrypted)
+                    if (encrypted.isNotEmpty()) {
+                        putString(KEY_TOKEN_ENC, encrypted)
+                        remove(KEY_TOKEN_LEGACY)
+                    }
                 }
             }
             putBoolean(KEY_LOCAL_STANDBY, config.localStandbyListenerEnabled)

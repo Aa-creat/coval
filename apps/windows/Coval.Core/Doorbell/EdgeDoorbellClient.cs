@@ -86,7 +86,14 @@ public sealed class EdgeDoorbellClient : IDisposable
         byte[] pfxBytes = ClientCertBytesLoader is not null
             ? ClientCertBytesLoader(pfxPath)
             : File.ReadAllBytes(pfxPath);
-        return X509CertificateLoader.LoadPkcs12(pfxBytes, password, X509KeyStorageFlags.UserKeySet);
+        try
+        {
+            return X509CertificateLoader.LoadPkcs12(pfxBytes, password, X509KeyStorageFlags.UserKeySet);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(pfxBytes);
+        }
     }
 
     private static (HttpClient Http, X509Certificate2? Cert) CreateHttpClientAndCert(string? pfxPath, string password)

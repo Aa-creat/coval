@@ -94,6 +94,13 @@ public sealed class WindowsEdgeCredentialProtectorTests
 
             Assert.Throws<InvalidOperationException>(() => WindowsEdgeCredentialProtector.LoadOrMigratePfxBytes(pfxPath));
             Assert.Equal(corrupted, File.ReadAllBytes(pfxPath));
+
+            // Exact 5-byte truncated "CVDP1" header must also fail closed without overwriting.
+            byte[] truncatedMagic = "CVDP1"u8.ToArray();
+            Assert.True(WindowsEdgeCredentialProtector.HasCvdp1Header(truncatedMagic));
+            File.WriteAllBytes(pfxPath, truncatedMagic);
+            Assert.Throws<InvalidOperationException>(() => WindowsEdgeCredentialProtector.LoadOrMigratePfxBytes(pfxPath));
+            Assert.Equal(truncatedMagic, File.ReadAllBytes(pfxPath));
         }
         finally
         {

@@ -69,7 +69,22 @@ internal static class EdgeSettingsStore
             return;
         }
         string protectedToken = string.IsNullOrEmpty(token) ? string.Empty : WindowsEdgeCredentialProtector.ProtectString(token);
-        File.WriteAllLines(ConfigPath, [$"base_url={url}", $"issue_token_dpapi={protectedToken}", $"local_standby_enabled={(settings.LocalStandbyListenerEnabled ? "1" : "0")}"]);
+        if (!string.IsNullOrEmpty(token) && string.IsNullOrEmpty(protectedToken))
+        {
+            throw new InvalidOperationException("Failed to protect Edge issue token with DPAPI; refusing to overwrite settings.");
+        }
+        string[] lines = [$"base_url={url}", $"issue_token_dpapi={protectedToken}", $"local_standby_enabled={(settings.LocalStandbyListenerEnabled ? "1" : "0")}"];
+        string tmp = $"{ConfigPath}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllLines(tmp, lines);
+            File.Move(tmp, ConfigPath, overwrite: true);
+        }
+        catch
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            throw;
+        }
     }
 
     internal static string UnprotectDpapiBase64(string b64) =>
@@ -162,8 +177,17 @@ internal static class EdgeSettingsStore
                 return;
             }
             string effectiveToken = string.IsNullOrEmpty(tokenBox.Password) ? current.IssueToken : tokenBox.Password;
-            current = new EdgeRelaySettings(trimmedUrl, effectiveToken, localStandbyToggle.IsOn);
-            Save(current);
+            var updated = new EdgeRelaySettings(trimmedUrl, effectiveToken, localStandbyToggle.IsOn);
+            try
+            {
+                Save(updated);
+                current = updated;
+            }
+            catch (Exception ex)
+            {
+                statusText.Text = $"保存失败（凭据加密异常，未覆写原配置）：{ex.Message}";
+                return;
+            }
             tokenBox.Password = string.Empty;
             tokenBox.PlaceholderText = string.IsNullOrEmpty(current.IssueToken) ? EmptyTokenPlaceholder : SavedTokenPlaceholder;
             statusText.Text = string.IsNullOrEmpty(trimmedUrl) ? "已清空并切回纯局域网模式" : "已保存自托管配置";

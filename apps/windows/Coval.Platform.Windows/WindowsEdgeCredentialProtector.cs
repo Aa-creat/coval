@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace Coval.Platform.Windows;
@@ -19,8 +20,16 @@ public static partial class WindowsEdgeCredentialProtector
     public static string ProtectString(string plain, byte[]? entropy = null)
     {
         if (string.IsNullOrEmpty(plain)) return string.Empty;
-        byte[] cipher = ProtectBytes(Encoding.UTF8.GetBytes(plain), entropy ?? TokenEntropy);
-        return cipher.Length == 0 ? string.Empty : Convert.ToBase64String(cipher);
+        byte[] raw = Encoding.UTF8.GetBytes(plain);
+        try
+        {
+            byte[] cipher = ProtectBytes(raw, entropy ?? TokenEntropy);
+            return cipher.Length == 0 ? string.Empty : Convert.ToBase64String(cipher);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(raw);
+        }
     }
 
     public static bool TryUnprotectString(
@@ -37,8 +46,15 @@ public static partial class WindowsEdgeCredentialProtector
             byte[] cipher = Convert.FromBase64String(b64);
             if (!TryUnprotectBytes(cipher, out byte[] raw, out usedLegacyNoEntropy, entropy ?? TokenEntropy))
                 return false;
-            plain = Encoding.UTF8.GetString(raw);
-            return true;
+            try
+            {
+                plain = Encoding.UTF8.GetString(raw);
+                return true;
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(raw);
+            }
         }
         catch
         {
@@ -120,7 +136,7 @@ public static partial class WindowsEdgeCredentialProtector
     }
 
     public static bool HasCvdp1Header(ReadOnlySpan<byte> data) =>
-        data.Length > DpapiMagic.Length && data[..DpapiMagic.Length].SequenceEqual(DpapiMagic);
+        data.Length >= DpapiMagic.Length && data[..DpapiMagic.Length].SequenceEqual(DpapiMagic);
 
     private static void TryWriteCvdp1Atomic(string path, byte[] plain)
     {
