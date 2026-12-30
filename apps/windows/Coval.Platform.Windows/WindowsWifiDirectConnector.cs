@@ -73,12 +73,10 @@ public static class WindowsWifiDirectConnector
         string profilePath = Path.Combine(Path.GetTempPath(), $"coval-p2p-{Guid.NewGuid():N}.xml");
         bool profileAdded = false;
         bool connected = false;
-        int xmlByteLen = 0;
         try
         {
             string xml = BuildWpa2ProfileXml(creds.Ssid, creds.Passphrase);
             byte[] xmlBytes = Encoding.UTF8.GetBytes(xml);
-            xmlByteLen = xmlBytes.Length;
             await File.WriteAllBytesAsync(profilePath, xmlBytes, ct).ConfigureAwait(false);
             (int addCode, string addOut) = await RunNetshCaptureAsync(["wlan", "add", "profile", $"filename={profilePath}", "user=current"], ct).ConfigureAwait(false);
             LogDiag($"netsh add profile ssid={creds.Ssid} code={addCode} out={addOut.Trim().ReplaceLineEndings(" ")}");
@@ -134,10 +132,15 @@ public static class WindowsWifiDirectConnector
         }
         finally
         {
-            ZeroAndDeleteTempFile(profilePath, xmlByteLen);
+            ZeroAndDeleteTempFile(profilePath);
             if (profileAdded && !connected)
             {
-                try { await DeleteProfileAsync(creds.Ssid, CancellationToken.None).ConfigureAwait(false); } catch { }
+                try
+                {
+                    using var cleanupCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    await DeleteProfileAsync(creds.Ssid, cleanupCts.Token).ConfigureAwait(false);
+                }
+                catch { }
             }
         }
     }
@@ -165,22 +168,38 @@ public static class WindowsWifiDirectConnector
             _ = await RunNetshCaptureAsync(["wlan", "disconnect"], ct).ConfigureAwait(false);
         }
         catch { }
-        await DeleteProfileAsync(ssid, ct).ConfigureAwait(false);
+        using var cleanupCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await DeleteProfileAsync(ssid, cleanupCts.Token).ConfigureAwait(false);
     }
 
     public static async Task<bool> ConnectToDirectGroupAsync(WifiDirectPeerCredentials creds, CancellationToken ct) =>
         (await ConnectToDirectGroupDetailedAsync(creds, ct).ConfigureAwait(false)).Success;
 
-    private static void ZeroAndDeleteTempFile(string path, int byteLen)
+    private static void ZeroAndDeleteTempFile(string path)
     {
         try
         {
             if (!File.Exists(path)) return;
-            if (byteLen > 0)
+            try
             {
-                File.WriteAllBytes(path, new byte[byteLen]);
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.None);
+                long remaining = fs.Length;
+                if (remaining > 0)
+                {
+                    byte[] zeros = new byte[(int)Math.Min(remaining, 4096)];
+                    while (remaining > 0)
+                    {
+                        int chunk = (int)Math.Min(remaining, zeros.Length);
+                        fs.Write(zeros, 0, chunk);
+                        remaining -= chunk;
+                    }
+                    fs.Flush(flushToDisk: true);
+                }
             }
-            File.Delete(path);
+            finally
+            {
+                try { File.Delete(path); } catch { }
+            }
         }
         catch { }
     }
