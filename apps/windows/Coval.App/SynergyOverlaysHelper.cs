@@ -71,8 +71,8 @@ internal static class SynergyOverlaysHelper
         Grid.SetRow(scroller, 1);
         container.Children.Add(scroller);
 
-        Brush cardBg = AppLocalState.TryThemeBrush("SolidBackgroundFillColorBaseBrush") ?? AppLocalState.CardBackgroundBrush();
-        Brush cardBorder = AppLocalState.CardBorderBrush();
+        Brush? cardBg = AppLocalState.TryThemeBrush("SolidBackgroundFillColorBaseBrush") ?? AppLocalState.CardBackgroundBrush();
+        Brush? cardBorder = AppLocalState.CardBorderBrush();
 
         var card = new Border
         {
