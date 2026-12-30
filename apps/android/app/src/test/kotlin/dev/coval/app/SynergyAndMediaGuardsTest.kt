@@ -22,7 +22,7 @@ class SynergyAndMediaGuardsTest {
 
     @Test
     fun imagePerceptualDedupDetectsNearDuplicatesWithinWindowAndExpiresAfter() {
-        val dedup = ImagePerceptualDedup(windowMs = 4_000L, maxHamming = 6)
+        val dedup = ImagePerceptualDedup(windowMs = 4_000L, maxHammingDistance = 6)
         val gradient = IntArray(72) { idx -> (idx % 9) * 28 }
         val dHash = ImagePerceptualDedup.computeDHashFromLuma9x8(gradient)
         assertEquals(0, ImagePerceptualDedup.hammingDistance(dHash, dHash))
@@ -38,7 +38,7 @@ class SynergyAndMediaGuardsTest {
 
     @Test
     fun imeHideLeaseManagerTracksMultiPeerLeasesAndExpiry() {
-        val mgr = ImeHideLeaseManager(defaultLeaseDurationMs = 12_000L, renewPushThresholdMs = 2_000L)
+        val mgr = ImeHideLeaseManager(defaultLeaseDurationMs = 12_000L)
         val firstPush = mgr.renewLease("peer-a", nowMonoMs = 1_000L)
         assertEquals(13_000L, firstPush)
 
