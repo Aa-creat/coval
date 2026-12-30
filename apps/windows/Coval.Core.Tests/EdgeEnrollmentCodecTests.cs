@@ -46,17 +46,37 @@ public sealed class EdgeEnrollmentCodecTests
         long nowMs = 1_797_998_400_000L;
         EdgeEnrollmentRequest valid = EdgeEnrollmentCodec.CreateEs256EnrollRequest(key, nowMs);
 
-        // 400: unsupported algorithm
+        // 400: unsupported algorithm & malformed nonceHex
         EdgeEnrollmentVerifyResult badAlg = EdgeEnrollmentCodec.VerifyEnrollRequest(
             valid with { Alg = "RSA-PSS" }, nowMs);
         Assert.False(badAlg.IsValid);
         Assert.Equal(400, badAlg.SuggestedHttpStatus);
 
-        // 409: clock skew exceeds 60s window
-        EdgeEnrollmentVerifyResult skewed = EdgeEnrollmentCodec.VerifyEnrollRequest(
+        EdgeEnrollmentVerifyResult badNonceShort = EdgeEnrollmentCodec.VerifyEnrollRequest(
+            valid with { NonceHex = "abcd" }, nowMs);
+        Assert.False(badNonceShort.IsValid);
+        Assert.Equal(400, badNonceShort.SuggestedHttpStatus);
+
+        EdgeEnrollmentVerifyResult badNonceUpper = EdgeEnrollmentCodec.VerifyEnrollRequest(
+            valid with { NonceHex = new string('A', 32) }, nowMs);
+        Assert.False(badNonceUpper.IsValid);
+        Assert.Equal(400, badNonceUpper.SuggestedHttpStatus);
+
+        // 409: positive skew, negative skew, and signed 64-bit overflow edge (long.MinValue + nowMs)
+        EdgeEnrollmentVerifyResult skewedPos = EdgeEnrollmentCodec.VerifyEnrollRequest(
             valid, nowMs + 60_001L);
-        Assert.False(skewed.IsValid);
-        Assert.Equal(409, skewed.SuggestedHttpStatus);
+        Assert.False(skewedPos.IsValid);
+        Assert.Equal(409, skewedPos.SuggestedHttpStatus);
+
+        EdgeEnrollmentVerifyResult skewedNeg = EdgeEnrollmentCodec.VerifyEnrollRequest(
+            valid, nowMs - 60_001L);
+        Assert.False(skewedNeg.IsValid);
+        Assert.Equal(409, skewedNeg.SuggestedHttpStatus);
+
+        EdgeEnrollmentVerifyResult overflowTs = EdgeEnrollmentCodec.VerifyEnrollRequest(
+            valid with { TimestampMs = unchecked(long.MinValue + nowMs) }, nowMs);
+        Assert.False(overflowTs.IsValid);
+        Assert.Equal(409, overflowTs.SuggestedHttpStatus);
 
         // 403: deviceId does not match SPKI fingerprint
         EdgeEnrollmentVerifyResult wrongId = EdgeEnrollmentCodec.VerifyEnrollRequest(
@@ -70,6 +90,18 @@ public sealed class EdgeEnrollmentCodecTests
             valid with { PopSignatureB64Url = EdgeEnrollmentCodec.Base64UrlEncode(tamperedSig) }, nowMs);
         Assert.False(badSig.IsValid);
         Assert.Equal(403, badSig.SuggestedHttpStatus);
+    }
+
+    [Fact]
+    public void TryBase64UrlDecode_RejectsStandardBase64PaddingAndWhitespace()
+    {
+        Assert.False(EdgeEnrollmentCodec.TryBase64UrlDecode("ab+d", out _));
+        Assert.False(EdgeEnrollmentCodec.TryBase64UrlDecode("ab/d", out _));
+        Assert.False(EdgeEnrollmentCodec.TryBase64UrlDecode("YQ==", out _));
+        Assert.False(EdgeEnrollmentCodec.TryBase64UrlDecode(" abcd", out _));
+        Assert.False(EdgeEnrollmentCodec.TryBase64UrlDecode("ab\ncd", out _));
+        Assert.True(EdgeEnrollmentCodec.TryBase64UrlDecode("YQ", out byte[] ok));
+        Assert.Equal([(byte)'a'], ok);
     }
 
     [Fact]
@@ -89,6 +121,11 @@ public sealed class EdgeEnrollmentCodecTests
             TimestampMs: nowMs,
             NonceHex: "11111111111111111111111111111111",
             PopSignatureB64Url: EdgeEnrollmentCodec.Base64UrlEncode(fakeMlDsaSig));
+
+        EdgeEnrollmentVerifyResult missingVerifier = EdgeEnrollmentCodec.VerifyEnrollRequest(req, nowMs);
+        Assert.False(missingVerifier.IsValid);
+        Assert.Equal(403, missingVerifier.SuggestedHttpStatus);
+        Assert.Equal("verifier_unavailable", missingVerifier.ErrorCode);
 
         int observedSigLen = 0;
         EdgeEnrollmentVerifyResult ok = EdgeEnrollmentCodec.VerifyEnrollRequest(

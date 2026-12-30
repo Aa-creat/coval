@@ -125,7 +125,7 @@ public static class EdgeEnrollmentCodec
         if (!TryBase64UrlDecode(request.PopSignatureB64Url, out byte[] sigBytes) || sigBytes.Length == 0)
             return new EdgeEnrollmentVerifyResult(false, 400, "invalid_signature_encoding");
 
-        if (Math.Abs(nowMs - request.TimestampMs) > maxClockSkewMs)
+        if (!IsWithinClockSkew(nowMs, request.TimestampMs, maxClockSkewMs))
             return new EdgeEnrollmentVerifyResult(false, 409, "timestamp_out_of_window");
 
         string expectedDeviceId = ComputeDeviceIdFromSpki(spkiBytes);
@@ -201,6 +201,15 @@ public static class EdgeEnrollmentCodec
         if (string.IsNullOrEmpty(encoded)) return false;
         int mod = encoded.Length % 4;
         if (mod == 1) return false;
+        foreach (char c in encoded)
+        {
+            bool valid = (c >= 'A' && c <= 'Z')
+                || (c >= 'a' && c <= 'z')
+                || (c >= '0' && c <= '9')
+                || c == '-'
+                || c == '_';
+            if (!valid) return false;
+        }
         string padded = encoded.Replace('-', '+').Replace('_', '/') + (mod switch { 2 => "==", 3 => "=", _ => "" });
         try
         {
@@ -211,6 +220,15 @@ public static class EdgeEnrollmentCodec
         {
             return false;
         }
+    }
+
+    private static bool IsWithinClockSkew(long nowMs, long timestampMs, long maxClockSkewMs)
+    {
+        if (maxClockSkewMs < 0) return false;
+        ulong diff = nowMs >= timestampMs
+            ? unchecked((ulong)(nowMs - timestampMs))
+            : unchecked((ulong)(timestampMs - nowMs));
+        return diff <= (ulong)maxClockSkewMs;
     }
 
     private static bool IsLowerHex(string? value, int expectedLength)

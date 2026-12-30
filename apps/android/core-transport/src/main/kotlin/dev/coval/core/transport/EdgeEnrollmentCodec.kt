@@ -12,7 +12,6 @@ import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
-import kotlin.math.abs
 
 @Serializable
 data class EdgeEnrollmentRequest(
@@ -152,7 +151,7 @@ object EdgeEnrollmentCodec {
             ?: return EdgeEnrollmentVerifyResult(false, 400, "invalid_signature_encoding")
         if (sigBytes.isEmpty()) return EdgeEnrollmentVerifyResult(false, 400, "invalid_signature_encoding")
 
-        if (abs(nowMs - request.timestampMs) > maxClockSkewMs) {
+        if (!isWithinClockSkew(nowMs, request.timestampMs, maxClockSkewMs)) {
             return EdgeEnrollmentVerifyResult(false, 409, "timestamp_out_of_window")
         }
 
@@ -216,22 +215,46 @@ object EdgeEnrollmentCodec {
 
     fun tryBase64UrlDecode(encoded: String?): ByteArray? {
         if (encoded.isNullOrEmpty() || encoded.length % 4 == 1) return null
+        val validChars = encoded.all {
+            (it in 'A'..'Z') || (it in 'a'..'z') || (it in '0'..'9') || it == '-' || it == '_'
+        }
+        if (!validChars) return null
         return runCatching { Base64.getUrlDecoder().decode(encoded) }.getOrNull()
     }
 
     internal fun derToIeeeP1363(der: ByteArray, componentLen: Int = 32): ByteArray {
         require(der.size >= 8 && der[0] == 0x30.toByte()) { "Invalid ECDSA DER sequence." }
-        var offset = 2
-        if ((der[1].toInt() and 0x80) != 0) {
-            offset += (der[1].toInt() and 0x7F)
+        var offset = 1
+        val seqLenByte = der[offset++].toInt() and 0xFF
+        val seqLen = if ((seqLenByte and 0x80) == 0) {
+            seqLenByte
+        } else {
+            val lenOctets = seqLenByte and 0x7F
+            require(lenOctets in 1..2 && offset + lenOctets <= der.size) { "Invalid DER sequence length octets." }
+            var acc = 0
+            for (i in 0 until lenOctets) {
+                val b = der[offset++].toInt() and 0xFF
+                require(i > 0 || b != 0) { "Non-canonical DER sequence length." }
+                acc = (acc shl 8) or b
+            }
+            require(acc >= 128) { "Non-canonical long-form DER length." }
+            acc
         }
-        require(der[offset++] == 0x02.toByte()) { "Expected ASN.1 INTEGER for r." }
+        require(offset + seqLen == der.size) { "DER sequence length mismatch or trailing bytes." }
+
+        require(offset + 2 <= der.size && der[offset++] == 0x02.toByte()) { "Expected ASN.1 INTEGER for r." }
         val rLen = der[offset++].toInt() and 0xFF
+        require(rLen in 1..(componentLen + 1) && offset + rLen <= der.size) { "Invalid DER r integer length." }
         val rBytes = der.copyOfRange(offset, offset + rLen)
         offset += rLen
-        require(der[offset++] == 0x02.toByte()) { "Expected ASN.1 INTEGER for s." }
+
+        require(offset + 2 <= der.size && der[offset++] == 0x02.toByte()) { "Expected ASN.1 INTEGER for s." }
         val sLen = der[offset++].toInt() and 0xFF
+        require(sLen in 1..(componentLen + 1) && offset + sLen <= der.size) { "Invalid DER s integer length." }
         val sBytes = der.copyOfRange(offset, offset + sLen)
+        offset += sLen
+
+        require(offset == der.size) { "Unexpected trailing bytes after DER s integer." }
 
         val out = ByteArray(componentLen * 2)
         copyFixedWidth(rBytes, out, 0, componentLen)
@@ -250,6 +273,16 @@ object EdgeEnrollmentCodec {
         System.arraycopy(rDer, 0, out, 2, rDer.size)
         System.arraycopy(sDer, 0, out, 2 + rDer.size, sDer.size)
         return out
+    }
+
+    private fun isWithinClockSkew(nowMs: Long, timestampMs: Long, maxClockSkewMs: Long): Boolean {
+        if (maxClockSkewMs < 0L) return false
+        val diff: ULong = if (nowMs >= timestampMs) {
+            (nowMs - timestampMs).toULong()
+        } else {
+            (timestampMs - nowMs).toULong()
+        }
+        return diff <= maxClockSkewMs.toULong()
     }
 
     private fun copyFixedWidth(src: ByteArray, dst: ByteArray, dstOffset: Int, width: Int) {

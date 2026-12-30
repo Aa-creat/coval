@@ -1,8 +1,10 @@
 package dev.coval.core.transport
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.security.KeyPairGenerator
@@ -51,15 +53,30 @@ class EdgeEnrollmentCodecTest {
         val nowMs = 1_797_998_400_000L
         val valid = EdgeEnrollmentCodec.createEs256EnrollRequest(kp, nowMs)
 
-        // 400: unsupported algorithm
+        // 400: unsupported algorithm & malformed nonceHex
         val badAlg = EdgeEnrollmentCodec.verifyEnrollRequest(valid.copy(alg = "RSA-PSS"), nowMs)
         assertFalse(badAlg.isValid)
         assertEquals(400, badAlg.suggestedHttpStatus)
 
-        // 409: clock skew exceeds 60s window
-        val skewed = EdgeEnrollmentCodec.verifyEnrollRequest(valid, nowMs + 60_001L)
-        assertFalse(skewed.isValid)
-        assertEquals(409, skewed.suggestedHttpStatus)
+        val badNonce = EdgeEnrollmentCodec.verifyEnrollRequest(valid.copy(nonceHex = "abcd"), nowMs)
+        assertFalse(badNonce.isValid)
+        assertEquals(400, badNonce.suggestedHttpStatus)
+
+        // 409: positive skew, negative skew, and signed 64-bit overflow edge (Long.MIN_VALUE + nowMs)
+        val skewedPos = EdgeEnrollmentCodec.verifyEnrollRequest(valid, nowMs + 60_001L)
+        assertFalse(skewedPos.isValid)
+        assertEquals(409, skewedPos.suggestedHttpStatus)
+
+        val skewedNeg = EdgeEnrollmentCodec.verifyEnrollRequest(valid, nowMs - 60_001L)
+        assertFalse(skewedNeg.isValid)
+        assertEquals(409, skewedNeg.suggestedHttpStatus)
+
+        val overflowTs = EdgeEnrollmentCodec.verifyEnrollRequest(
+            valid.copy(timestampMs = Long.MIN_VALUE + nowMs),
+            nowMs
+        )
+        assertFalse(overflowTs.isValid)
+        assertEquals(409, overflowTs.suggestedHttpStatus)
 
         // 403: deviceId does not match SPKI fingerprint
         val wrongId = EdgeEnrollmentCodec.verifyEnrollRequest(valid.copy(deviceId = "0".repeat(64)), nowMs)
@@ -73,6 +90,34 @@ class EdgeEnrollmentCodecTest {
         )
         assertFalse(badSig.isValid)
         assertEquals(403, badSig.suggestedHttpStatus)
+    }
+
+    @Test
+    fun derAndIeeeP1363ConversionHandlesSignPaddingShortIntsAndMalformedDer() {
+        // r has high bit set (requires 33B leading 0x00 in DER); s is short (< 32B, requires left zero-pad in P1363)
+        val raw = ByteArray(64)
+        raw[0] = 0x80.toByte()
+        raw[31] = 0x11
+        raw[63] = 0x22
+
+        val der = EdgeEnrollmentCodec.ieeeP1363ToDer(raw, 32)
+        // r integer length should be 33 (0x21) due to 0x00 sign pad; s integer length should be 1
+        assertEquals(0x30.toByte(), der[0])
+        assertEquals(0x02.toByte(), der[2])
+        assertEquals(33.toByte(), der[3])
+        assertEquals(0x00.toByte(), der[4])
+
+        val roundTripped = EdgeEnrollmentCodec.derToIeeeP1363(der, 32)
+        assertArrayEquals(raw, roundTripped)
+
+        // Truncated DER throws IllegalArgumentException (never IndexOutOfBoundsException)
+        assertThrows(IllegalArgumentException::class.java) {
+            EdgeEnrollmentCodec.derToIeeeP1363(der.copyOf(der.size - 2), 32)
+        }
+        // Trailing garbage byte rejected
+        assertThrows(IllegalArgumentException::class.java) {
+            EdgeEnrollmentCodec.derToIeeeP1363(der + byteArrayOf(0x00), 32)
+        }
     }
 
     @Test
@@ -91,6 +136,11 @@ class EdgeEnrollmentCodecTest {
             nonceHex = "11111111111111111111111111111111",
             popSignatureB64Url = EdgeEnrollmentCodec.base64UrlEncode(fakeMlDsaSig)
         )
+
+        val missingVerifier = EdgeEnrollmentCodec.verifyEnrollRequest(req, nowMs)
+        assertFalse(missingVerifier.isValid)
+        assertEquals(403, missingVerifier.suggestedHttpStatus)
+        assertEquals("verifier_unavailable", missingVerifier.errorCode)
 
         var observedSigLen = 0
         val ok = EdgeEnrollmentCodec.verifyEnrollRequest(
