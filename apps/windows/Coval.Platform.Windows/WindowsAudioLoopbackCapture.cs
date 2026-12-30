@@ -140,10 +140,12 @@ public sealed unsafe partial class WindowsAudioLoopbackCapture : IDisposable
                         int frames = (int)numFrames;
                         if (frames > 0)
                         {
-                            while (resamplePos < frames)
+                            // Delay interpolation by 1 source frame (stop at frames - 1) so resamplePos -= frames
+                            // enters the next packet in [-1, 0), bridging prevL/prevR -> frame[0] with zero ZOH step.
+                            while (resamplePos < frames - 1)
                             {
                                 short l = 0, r = 0;
-                                if (!silent)
+                                if (!silent || (hasPrev && resamplePos < 0.0))
                                 {
                                     int idx0 = (int)Math.Floor(resamplePos);
                                     double frac = resamplePos - idx0;
@@ -152,15 +154,13 @@ public sealed unsafe partial class WindowsAudioLoopbackCapture : IDisposable
                                     {
                                         l0 = hasPrev ? prevL : (short)0;
                                         r0 = hasPrev ? prevR : (short)0;
-                                        ReadStereoSample(pData, 0, srcCh, isFloat, pMix->BitsPerSample, out l1, out r1);
+                                        if (silent) { l1 = 0; r1 = 0; }
+                                        else ReadStereoSample(pData, 0, srcCh, isFloat, pMix->BitsPerSample, out l1, out r1);
                                     }
                                     else
                                     {
-                                        int c0 = Math.Min(idx0, frames - 1);
-                                        int c1 = Math.Min(idx0 + 1, frames - 1);
-                                        ReadStereoSample(pData, c0, srcCh, isFloat, pMix->BitsPerSample, out l0, out r0);
-                                        if (c1 == c0) { l1 = l0; r1 = r0; }
-                                        else ReadStereoSample(pData, c1, srcCh, isFloat, pMix->BitsPerSample, out l1, out r1);
+                                        ReadStereoSample(pData, idx0, srcCh, isFloat, pMix->BitsPerSample, out l0, out r0);
+                                        ReadStereoSample(pData, idx0 + 1, srcCh, isFloat, pMix->BitsPerSample, out l1, out r1);
                                     }
                                     l = (short)Math.Clamp((int)Math.Round(l0 + (l1 - l0) * frac), short.MinValue, short.MaxValue);
                                     r = (short)Math.Clamp((int)Math.Round(r0 + (r1 - r0) * frac), short.MinValue, short.MaxValue);

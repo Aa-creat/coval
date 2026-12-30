@@ -49,18 +49,17 @@ bool DxgiDesktopCapture::Init(int* outSrcW, int* outSrcH) {
     for (UINT idx = 0;; ++idx) {
         ComPtr<IDXGIOutput> candidate;
         if (FAILED(adapter->EnumOutputs(idx, &candidate)) || !candidate) break;
-        if (!fallbackOutput) fallbackOutput = candidate;
         DXGI_OUTPUT_DESC od{};
-        if (SUCCEEDED(candidate->GetDesc(&od))) {
-            MONITORINFO mi{};
-            mi.cbSize = sizeof(mi);
-            if (od.Monitor && GetMonitorInfoW(od.Monitor, &mi) && (mi.dwFlags & MONITORINFOF_PRIMARY)) {
-                selectedOutput = candidate;
-                break;
-            }
-            if (!selectedOutput && od.DesktopCoordinates.left == 0 && od.DesktopCoordinates.top == 0) {
-                selectedOutput = candidate;
-            }
+        if (FAILED(candidate->GetDesc(&od)) || !od.AttachedToDesktop) continue;
+        if (!fallbackOutput) fallbackOutput = candidate;
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (od.Monitor && GetMonitorInfoW(od.Monitor, &mi) && (mi.dwFlags & MONITORINFOF_PRIMARY)) {
+            selectedOutput = candidate;
+            break;
+        }
+        if (!selectedOutput && od.DesktopCoordinates.left == 0 && od.DesktopCoordinates.top == 0) {
+            selectedOutput = candidate;
         }
     }
     if (!selectedOutput) selectedOutput = fallbackOutput;
