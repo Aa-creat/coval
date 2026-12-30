@@ -37,8 +37,7 @@ public sealed class WinFspWriteBuffer : IDisposable
         if (data.Length == 0) return CovalFsError.Ok;
 
         var key = new PathKey(peerId, posixPath);
-        PathSlot slot = _slots.GetOrAdd(key, static _ => new PathSlot());
-        await slot.Gate.WaitAsync().ConfigureAwait(false);
+        PathSlot slot = await AcquireLiveSlotAsync(key).ConfigureAwait(false);
         try
         {
             if (slot.Run is { } existing)
@@ -84,29 +83,37 @@ public sealed class WinFspWriteBuffer : IDisposable
     public async Task<CovalFsError> FlushAsync(string peerId, string posixPath)
     {
         var key = new PathKey(peerId, posixPath);
-        if (!_slots.TryGetValue(key, out PathSlot? slot)) return CovalFsError.Ok;
-
-        await slot.Gate.WaitAsync().ConfigureAwait(false);
-        try
+        while (true)
         {
-            if (slot.Run is null || slot.Run.Length == 0)
-            {
-                slot.Run = null;
-                return CovalFsError.Ok;
-            }
+            if (!_slots.TryGetValue(key, out PathSlot? slot)) return CovalFsError.Ok;
 
-            byte[] toFlush = slot.Run.Snapshot();
-            long flushOffset = slot.Run.StartOffset;
-            CovalFsError err = await _flushWriter(peerId, posixPath, flushOffset, toFlush).ConfigureAwait(false);
-            if (err == CovalFsError.Ok)
+            await slot.Gate.WaitAsync().ConfigureAwait(false);
+            if (slot.Removed || !_slots.TryGetValue(key, out PathSlot? current) || !ReferenceEquals(current, slot))
             {
-                slot.Run = null;
+                slot.Gate.Release();
+                continue;
             }
-            return err;
-        }
-        finally
-        {
-            slot.Gate.Release();
+            try
+            {
+                if (slot.Run is null || slot.Run.Length == 0)
+                {
+                    slot.Run = null;
+                    return CovalFsError.Ok;
+                }
+
+                byte[] toFlush = slot.Run.Snapshot();
+                long flushOffset = slot.Run.StartOffset;
+                CovalFsError err = await _flushWriter(peerId, posixPath, flushOffset, toFlush).ConfigureAwait(false);
+                if (err == CovalFsError.Ok)
+                {
+                    slot.Run = null;
+                }
+                return err;
+            }
+            finally
+            {
+                slot.Gate.Release();
+            }
         }
     }
 
@@ -124,34 +131,58 @@ public sealed class WinFspWriteBuffer : IDisposable
     public void ReleaseSlot(string peerId, string posixPath)
     {
         var key = new PathKey(peerId, posixPath);
-        if (!_slots.TryGetValue(key, out PathSlot? slot)) return;
-        slot.Gate.Wait();
-        try
+        while (_slots.TryGetValue(key, out PathSlot? slot))
         {
-            if (slot.Run is null || slot.Run.Length == 0)
+            slot.Gate.Wait();
+            try
             {
-                slot.Run = null;
-                _slots.TryRemove(new KeyValuePair<PathKey, PathSlot>(key, slot));
+                if (slot.Removed || !_slots.TryGetValue(key, out PathSlot? current) || !ReferenceEquals(current, slot))
+                    continue;
+                if (slot.Run is null || slot.Run.Length == 0)
+                {
+                    slot.Run = null;
+                    slot.Removed = true;
+                    _slots.TryRemove(new KeyValuePair<PathKey, PathSlot>(key, slot));
+                }
+                return;
             }
-        }
-        finally
-        {
-            slot.Gate.Release();
+            finally
+            {
+                slot.Gate.Release();
+            }
         }
     }
 
     public void Discard(string peerId, string posixPath)
     {
         var key = new PathKey(peerId, posixPath);
-        if (!_slots.TryGetValue(key, out PathSlot? slot)) return;
-        slot.Gate.Wait();
-        try
+        while (_slots.TryGetValue(key, out PathSlot? slot))
         {
-            slot.Run = null;
-            _slots.TryRemove(new KeyValuePair<PathKey, PathSlot>(key, slot));
+            slot.Gate.Wait();
+            try
+            {
+                if (slot.Removed || !_slots.TryGetValue(key, out PathSlot? current) || !ReferenceEquals(current, slot))
+                    continue;
+                slot.Run = null;
+                slot.Removed = true;
+                _slots.TryRemove(new KeyValuePair<PathKey, PathSlot>(key, slot));
+                return;
+            }
+            finally
+            {
+                slot.Gate.Release();
+            }
         }
-        finally
+    }
+
+    private async Task<PathSlot> AcquireLiveSlotAsync(PathKey key)
+    {
+        while (true)
         {
+            PathSlot slot = _slots.GetOrAdd(key, static _ => new PathSlot());
+            await slot.Gate.WaitAsync().ConfigureAwait(false);
+            if (!slot.Removed && _slots.TryGetValue(key, out PathSlot? current) && ReferenceEquals(current, slot))
+                return slot;
             slot.Gate.Release();
         }
     }
@@ -168,6 +199,7 @@ public sealed class WinFspWriteBuffer : IDisposable
     {
         public SemaphoreSlim Gate { get; } = new(1, 1);
         public PendingRun? Run;
+        public bool Removed;
     }
 
     private sealed class PendingRun

@@ -54,4 +54,36 @@ public sealed class VfsLoopbackAndWriteBufferTests
         buf.Discard("peer1", "/b.bin");
         Assert.Equal(0, buf.SlotCount);
     }
+
+    [Fact]
+    public async Task WinFspWriteBuffer_ConcurrentReleaseSlotAndWriteNeverOrphansData()
+    {
+        long totalFlushedBytes = 0;
+        using var buf = new WinFspWriteBuffer((peer, path, off, data) =>
+        {
+            Interlocked.Add(ref totalFlushedBytes, data.Length);
+            return Task.FromResult(CovalFsError.Ok);
+        });
+
+        const int iterations = 200;
+        Task writerTask = Task.Run(async () =>
+        {
+            for (int i = 0; i < iterations; i++)
+            {
+                Assert.Equal(CovalFsError.Ok, await buf.WriteAsync("peer1", "/race.bin", i * 16L, new byte[16]));
+            }
+        });
+        Task releaserTask = Task.Run(async () =>
+        {
+            for (int i = 0; i < iterations; i++)
+            {
+                Assert.Equal(CovalFsError.Ok, await buf.FlushAsync("peer1", "/race.bin"));
+                buf.ReleaseSlot("peer1", "/race.bin");
+            }
+        });
+
+        await Task.WhenAll(writerTask, releaserTask);
+        Assert.Equal(CovalFsError.Ok, await buf.FlushAsync("peer1", "/race.bin"));
+        Assert.Equal(iterations * 16L, Interlocked.Read(ref totalFlushedBytes));
+    }
 }
