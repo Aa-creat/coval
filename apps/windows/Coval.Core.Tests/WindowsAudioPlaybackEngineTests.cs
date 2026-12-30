@@ -1,3 +1,4 @@
+using Coval.Core.Media;
 using Coval.Platform.Windows;
 using Xunit;
 
@@ -41,11 +42,42 @@ public sealed class WindowsAudioPlaybackEngineTests
         Assert.Equal(0, WindowsAudioPlaybackEngine.ComputeResampleBufferSamples(inputSamples, channels, ratio));
     }
 
-    [Fact]
-    public void ComputeResampleBufferSamples_NonFiniteRatioFallsBackToUnity()
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void ComputeResampleBufferSamples_NonFiniteRatioFallsBackToUnity(double nonFinite)
     {
-        int nanSamples = WindowsAudioPlaybackEngine.ComputeResampleBufferSamples(1920, 2, double.NaN);
-        int unitySamples = WindowsAudioPlaybackEngine.ComputeResampleBufferSamples(1920, 2, 1.0);
-        Assert.Equal(unitySamples, nanSamples);
+        int actual = WindowsAudioPlaybackEngine.ComputeResampleBufferSamples(1920, 2, nonFinite);
+        int unity = WindowsAudioPlaybackEngine.ComputeResampleBufferSamples(1920, 2, 1.0);
+        Assert.Equal(unity, actual);
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(-1.0)]
+    [InlineData(0.1)]
+    public void ComputeResampleBufferSamples_LowExtremeRatioClampsToMinRatio(double lowRatio)
+    {
+        int actual = WindowsAudioPlaybackEngine.ComputeResampleBufferSamples(1920, 2, lowRatio);
+        int atMin = WindowsAudioPlaybackEngine.ComputeResampleBufferSamples(1920, 2, AudioDriftResampler.MinRatio);
+        Assert.Equal(atMin, actual);
+    }
+
+    [Fact]
+    public void ComputeResampleBufferSamples_HighExtremeRatioClampsToMaxRatio()
+    {
+        int actual = WindowsAudioPlaybackEngine.ComputeResampleBufferSamples(1920, 2, 5.0);
+        int atMax = WindowsAudioPlaybackEngine.ComputeResampleBufferSamples(1920, 2, AudioDriftResampler.MaxRatio);
+        Assert.Equal(atMax, actual);
+    }
+
+    [Theory]
+    [InlineData(int.MaxValue, 1, 0.5)]
+    [InlineData(int.MaxValue, 2, 0.5)]
+    [InlineData(int.MaxValue - 1, 2, 0.997)]
+    public void ComputeResampleBufferSamples_OverflowReturnsZeroInsteadOfNegative(int inputSamples, int channels, double ratio)
+    {
+        Assert.Equal(0, WindowsAudioPlaybackEngine.ComputeResampleBufferSamples(inputSamples, channels, ratio));
     }
 }
