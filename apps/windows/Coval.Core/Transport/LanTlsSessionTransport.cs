@@ -52,9 +52,11 @@ public sealed class LanTlsSessionTransport : ISessionTransport
     {
         var tcp = new TcpClient { NoDelay = true, SendBufferSize = 1024 * 1024, ReceiveBufferSize = 1024 * 1024 };
         ConfigureTcpKeepAlive(tcp.Client);
+        using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        connectCts.CancelAfter(TimeSpan.FromSeconds(10));
         try
         {
-            await tcp.ConnectAsync(host, port, cancellationToken).ConfigureAwait(false);
+            await tcp.ConnectAsync(host, port, connectCts.Token).ConfigureAwait(false);
             byte[]? capturedRemoteFp = null;
 
             var ssl = new SslStream(
@@ -71,14 +73,14 @@ public sealed class LanTlsSessionTransport : ISessionTransport
             var options = new SslClientAuthenticationOptions
             {
                 TargetHost = "coval.local",
-                EnabledSslProtocols = SslProtocols.Tls13 | SslProtocols.Tls12,
+                EnabledSslProtocols = SslProtocols.Tls13,
                 ClientCertificateContext = clientCertContext,
                 ClientCertificates = new X509CertificateCollection { localIdentity.Certificate },
                 LocalCertificateSelectionCallback = (_, _, _, _, _) => localIdentity.Certificate,
                 CertificateRevocationCheckMode = X509RevocationMode.NoCheck
             };
 
-            await ssl.AuthenticateAsClientAsync(options, cancellationToken).ConfigureAwait(false);
+            await ssl.AuthenticateAsClientAsync(options, connectCts.Token).ConfigureAwait(false);
             if (capturedRemoteFp is null)
             {
                 throw new AuthenticationException("Remote peer did not present a valid certificate.");
@@ -123,7 +125,7 @@ public sealed class LanTlsSessionTransport : ISessionTransport
             {
                 ServerCertificateContext = serverCertContext,
                 ClientCertificateRequired = true,
-                EnabledSslProtocols = SslProtocols.Tls13 | SslProtocols.Tls12,
+                EnabledSslProtocols = SslProtocols.Tls13,
                 CertificateRevocationCheckMode = X509RevocationMode.NoCheck
             };
 

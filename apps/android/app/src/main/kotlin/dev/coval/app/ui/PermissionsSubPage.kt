@@ -132,8 +132,8 @@ fun PermissionsSubPage(
                 }
             ),
             PermissionStatusItem(
-                title = "麦克风权限（投屏伴音与虚拟麦克风）",
-                description = "用于投屏同步本机系统声音，以及向电脑传输实时语音",
+                title = "麦克风权限（投屏伴音）",
+                description = "用于投屏时同步采集本机系统声音",
                 granted = isRecordAudioPermissionGranted(context),
                 actionLabel = "前往授权",
                 onAction = {

@@ -49,10 +49,10 @@ class LanTlsServer private constructor(
             srv.reuseAddress = true
             srv.needClientAuth = true
             val supported = srv.supportedProtocols.toSet()
-            val preferred = listOf("TLSv1.3", "TLSv1.2").filter { supported.contains(it) }
-            if (preferred.isNotEmpty()) {
-                srv.enabledProtocols = preferred.toTypedArray()
+            if (!supported.contains("TLSv1.3")) {
+                throw SecurityException("TLSv1.3 is required by Coval spec.")
             }
+            srv.enabledProtocols = arrayOf("TLSv1.3")
             runCatching { srv.receiveBufferSize = 1024 * 1024 }
             srv.bind(InetSocketAddress(port))
             return LanTlsServer(srv, isRevoked)
