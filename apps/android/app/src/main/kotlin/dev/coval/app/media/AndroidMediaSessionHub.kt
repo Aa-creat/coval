@@ -41,6 +41,10 @@ object AndroidMediaSessionHub {
     private val _vcamStopTick = MutableStateFlow(0L)
     val vcamStopTick: StateFlow<Long> = _vcamStopTick.asStateFlow()
     val wanBackoff = WanBackoffScheduler()
+    private val deadmanWatchdog = InputDeadmanWatchdog(
+        hasActiveGuards = { sessions.values.any { it.inputGuard.isActive } },
+        onTick = { tickDeadmanGuards() }
+    )
 
     fun setVirtualCamActive(active: Boolean) {
         _isVirtualCamActive.value = active
@@ -326,6 +330,7 @@ object AndroidMediaSessionHub {
                 dev.coval.app.service.CovalAccessibilityService.onRemoteInput(payload)
             }
         }
+        if (rt.inputGuard.isActive) deadmanWatchdog.wake()
     }
 
     fun tickDeadmanGuards() {

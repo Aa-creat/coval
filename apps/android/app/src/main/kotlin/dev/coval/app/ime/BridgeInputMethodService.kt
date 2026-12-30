@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.inputmethodservice.InputMethodService
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import dev.coval.app.service.AndroidSynergyHub
@@ -94,8 +95,27 @@ class BridgeInputMethodService : InputMethodService() {
 
         @Volatile private var activeInstance: BridgeInputMethodService? = null
 
+        internal fun isSelectedDefaultIme(defaultIme: String?, packageName: String): Boolean {
+            if (defaultIme.isNullOrBlank() || packageName.isBlank()) return false
+            val normalized = defaultIme.trim()
+            val shortForm = "$packageName/.ime.BridgeInputMethodService"
+            val fullForm = "$packageName/${BridgeInputMethodService::class.java.name}"
+            return normalized == shortForm ||
+                normalized == fullForm ||
+                (normalized.startsWith("$packageName/") && normalized.endsWith(".BridgeInputMethodService"))
+        }
+
+        internal fun isActiveBridgeIme(context: Context): Boolean {
+            if (activeInstance != null) return true
+            val defaultIme = runCatching {
+                Settings.Secure.getString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+            }.getOrNull()
+            return isSelectedDefaultIme(defaultIme, context.packageName)
+        }
+
         private fun sendIpc(extras: Intent.() -> Unit): Boolean {
             val ctx = AndroidSynergyHub.getAppContext() ?: return false
+            if (!isActiveBridgeIme(ctx)) return false
             val intent = Intent(ACTION_IME_IPC).setPackage(ctx.packageName).apply(extras)
             return runCatching { ctx.sendBroadcast(intent); true }.getOrDefault(false)
         }

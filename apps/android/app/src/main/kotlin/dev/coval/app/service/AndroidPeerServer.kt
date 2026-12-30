@@ -9,7 +9,10 @@ import dev.coval.app.security.AndroidIdentityStore
 import dev.coval.app.security.AndroidTrustStore
 import dev.coval.app.vfs.CvdtDataClientPool
 import dev.coval.app.vfs.CvdtDataServer
+import dev.coval.core.session.ArbitrationDecision
 import dev.coval.core.session.BlackBoxLogger
+import dev.coval.core.session.ConnectionDescriptor
+import dev.coval.core.session.SessionArbitrator
 import dev.coval.core.transport.CvdtProtocol
 import dev.coval.core.transport.LanTlsClient
 import dev.coval.core.transport.LanTlsServer
@@ -42,6 +45,13 @@ class AndroidPeerServer(
         private val pendingInboundSas = ConcurrentHashMap<String, PendingInboundSas>()
 
         fun hasActiveInbound(peerDeviceId: String): Boolean = activeInboundClients.containsKey(peerDeviceId)
+
+        internal fun shouldKeepExistingOutbound(localDeviceId: String, peerId: String): Boolean {
+            val existing = ConnectionDescriptor(localDeviceId, peerId, "", 1uL)
+            val incoming = ConnectionDescriptor(peerId, localDeviceId, "", 1uL)
+            return SessionArbitrator.arbitrate(existing, incoming) ==
+                ArbitrationDecision.KEEP_EXISTING_CLOSE_INCOMING_DUPLICATE
+        }
 
         fun confirmInboundPairing(peerDeviceId: String, sasCode: String) {
             val entry = pendingInboundSas[peerDeviceId] ?: return
@@ -255,8 +265,8 @@ class AndroidPeerServer(
                     UsbHandshakeRunner.clearUserDisconnected(peerId)
                     AndroidTrustStore.saveOrUpdate(context, dev.coval.app.security.TrustedPeer(peerId, peerName, remotePlatform, remoteHost, 47820))
                     if (isMobilePeer && UsbHandshakeRunner.hasActiveClient(peerId)) {
-                        if (localDeviceId > peerId) {
-                            // Higher deviceId keeps its outbound connection; close duplicate inbound.
+                        if (shouldKeepExistingOutbound(localDeviceId, peerId)) {
+                            // Spec §2.2 / SessionArbitrator: lower deviceId keeps its outbound connection; close duplicate inbound.
                             return@use
                         } else {
                             // Register inbound before closing outbound so outbound finally never wipes CVDT.
