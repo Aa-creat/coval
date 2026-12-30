@@ -49,7 +49,7 @@ internal sealed class LanHubEngine : IDisposable
     {
         _identity = identity; _trustStore = trustStore; _synergyHub = synergyHub; _sessionMgr = sessionMgr;
         _knownEndpoints = UiLayoutHelpers.LoadPeerEndpoints();
-        _bleClient = new WindowsBleDoorbellClient(() => _trustStore.ListTrusted().Select(p => p.DeviceId).ToList(), () => IsDeepStandby, () => EdgeSettingsStore.Load().LocalStandbyListenerEnabled, _identity.DeviceId, peerId => WanAutoDialCoordinator.DerivePairKey32(_identity.DeviceId, peerId, _trustStore));
+        _bleClient = new WindowsBleDoorbellClient(() => _trustStore.ListTrusted().Select(p => p.DeviceId).ToList(), () => IsDeepStandby, () => EdgeSettingsStore.Load().LocalStandbyListenerEnabled, _identity.DeviceId, peerId => WanAutoDialCoordinator.TryDerivePairKey32(_identity.DeviceId, peerId, _trustStore));
         (_localLanIp, _subnetBroadcastIp) = AppLocalState.ResolvePhysicalLanIpv4();
         NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
     }
@@ -92,20 +92,28 @@ internal sealed class LanHubEngine : IDisposable
         SetStatus($"已断开与「{displayName}」的连接");
     }
 
+    public async Task ConfirmSasPairingAsync(string peerId, string peerName, string sasCode)
+    {
+        if (await LanPeerSasHelper.ConfirmLocalSasAsync(peerId, peerName, sasCode, _trustStore, () => AppLocalState.SaveTrustStore(_trustStore)))
+            MarkTrustedPeerConnected(peerId, peerName);
+    }
+
+    public Task RejectSasPairingAsync(string peerId) => LanPeerSasHelper.RejectLocalSasAsync(peerId);
+
     public void OnPeerRevoked(string deviceId, string displayName)
     {
         lock (_userDisconnectedPeers) { _userDisconnectedPeers.Add(deviceId); }
         WanAutoDialCoordinator.CloseWanSession(deviceId);
-        _ = CloseActivePeerLinkAsync(deviceId, sendDisconnectFrame: true);
+        _ = CloseActivePeerLinkAsync(deviceId, sendDisconnectFrame: true, frameType: "unpair", reason: "user_unpair");
         _synergyHub.ForceUnmountPeer(deviceId);
         SetStatus($"已取消与「{displayName}」的配对");
     }
 
-    private Task CloseActivePeerLinkAsync(string deviceId, bool sendDisconnectFrame)
+    private Task CloseActivePeerLinkAsync(string deviceId, bool sendDisconnectFrame, string frameType = "disconnect", string reason = "user_disconnect")
     {
         CancellationTokenSource? cts = null; LanTlsSessionTransport? transport = null;
         lock (_activePeerLinks) { if (_activePeerLinks.TryGetValue(deviceId, out var link)) { cts = link.Cts; transport = link.Transport; _activePeerLinks.Remove(deviceId); } }
-        return LanPeerSasHelper.SendDisconnectAndCloseAsync(cts, transport, sendDisconnectFrame);
+        return LanPeerSasHelper.SendDisconnectAndCloseAsync(cts, transport, sendDisconnectFrame, frameType, reason);
     }
 
     private void RememberPeerEndpoint(string deviceId, string host, int port)
@@ -291,7 +299,7 @@ internal sealed class LanHubEngine : IDisposable
 
     private async Task<bool> HandleSasPairingAsync(LanTlsSessionTransport transport, ControlEnvelope commitEnv, string peerId, string peerName, CancellationToken ct)
     {
-        string? sasCode = await LanPeerSasHelper.HandleResponderSasAsync(_identity, _sessionMgr, transport, commitEnv, ct);
+        string? sasCode = await LanPeerSasHelper.HandleResponderSasAsync(_identity, _sessionMgr, transport, commitEnv, peerName, ct);
         if (sasCode is null) return false;
         if (!_trustStore.IsTrusted(peerId)) SasVerificationRequested?.Invoke(peerId, peerName, sasCode);
         return true;
@@ -330,7 +338,7 @@ internal sealed class LanHubEngine : IDisposable
 
                 if (!_trustStore.IsTrusted(peerId))
                 {
-                    string? sasCode = await LanPeerSasHelper.PerformInitiatorSasAsync(_identity, _sessionMgr, transport, connCts.Token);
+                    string? sasCode = await LanPeerSasHelper.PerformInitiatorSasAsync(_identity, _sessionMgr, transport, peerName, connCts.Token);
                     if (sasCode is null) return;
                     SetStatus($"等待确认「{peerName}」");
                     SasVerificationRequested?.Invoke(peerId, peerName, sasCode);
@@ -383,10 +391,13 @@ internal sealed class LanHubEngine : IDisposable
             while (!connCt.IsCancellationRequested)
             {
                 using var readCts = CancellationTokenSource.CreateLinkedTokenSource(connCt);
-                readCts.CancelAfter(IdleReadTimeout);
+                readCts.CancelAfter(LanPeerSasHelper.HasPendingSas(peerId) ? TimeSpan.FromSeconds(60) : IdleReadTimeout);
                 ControlEnvelope? env = await transport.ReceiveControlAsync(readCts.Token);
                 if (env is null) break;
                 if (allowSas && env.Type == "sas_commit") { if (!await HandleSasPairingAsync(transport, env, peerId, peerName, connCt)) break; }
+                else if (env.Type == "pairing_confirm") { if (!LanPeerSasHelper.TryAcceptRemotePairingConfirm(peerId, peerName, env, _trustStore, () => AppLocalState.SaveTrustStore(_trustStore))) { await LanPeerSasHelper.RejectLocalSasAsync(peerId, "sas_mismatch"); break; } EnsureTrustedOnlineState(peerId, peerName, myToken, connCts, transport); EnsureTrustedSynergy(); }
+                else if (env.Type == "pairing_reject") { LanPeerSasHelper.ClearPendingSas(peerId, transport); break; }
+                else if (env.Type == "unpair") { _trustStore.Revoke(peerId); AppLocalState.SaveTrustStore(_trustStore); WanAutoDialCoordinator.CloseWanSession(peerId); _synergyHub.ForceUnmountPeer(peerId); break; }
                 else if (env.Type == "ping")
                 {
                     using JsonDocument pongDoc = JsonDocument.Parse("{\"origin\":\"windows\"}");
@@ -400,7 +411,7 @@ internal sealed class LanHubEngine : IDisposable
                 else if (_trustStore.IsTrusted(peerId)) { await _synergyHub.HandleIncomingControlAsync(peerId, peerName, transport, env, connCt); }
             }
         }
-        finally { _synergyHub.UnregisterTransport(peerId, transport); await connCts.CancelAsync(); await awaitHeartbeat(); }
+        finally { LanPeerSasHelper.ClearPendingSas(peerId, transport); _synergyHub.UnregisterTransport(peerId, transport); await connCts.CancelAsync(); await awaitHeartbeat(); }
     }
 
     private void CleanupPeerToken(string? peerId, string? peerName, long myToken)

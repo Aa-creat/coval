@@ -190,7 +190,10 @@ class MainActivity : ComponentActivity() {
                         val nextKinds = LivePeerRegistry.linkKindSnapshot()
                         val nextSas = LivePeerRegistry.pendingSas
                         if (discoveredPeers != list) discoveredPeers = list
-                        if (connectedIds != nextConn) connectedIds = nextConn
+                        if (connectedIds != nextConn) {
+                            connectedIds = nextConn
+                            trustedPeers = AndroidTrustStore.loadAll(this@MainActivity)
+                        }
                         if (peerLinkKinds != nextKinds) peerLinkKinds = nextKinds
                         if (pendingSas != nextSas) pendingSas = nextSas
                     }
@@ -301,7 +304,7 @@ class MainActivity : ComponentActivity() {
                                     scope.launch { snackbarHostState.showSnackbar("已断开与「${peer.deviceName}」的连接") }
                                 },
                                 onRemoveTrustedPeer = { peer ->
-                                    UsbHandshakeRunner.disconnectPeer(peer.deviceId)
+                                    UsbHandshakeRunner.unpairPeer(peer.deviceId)
                                     AndroidTrustStore.revoke(this@MainActivity, peer.deviceId)
                                     trustedPeers = AndroidTrustStore.loadAll(this@MainActivity)
                                     connectedIds = LivePeerRegistry.connectedSnapshot()
@@ -377,26 +380,16 @@ class MainActivity : ComponentActivity() {
                             peerName = prompt.peerName,
                             sasCode = prompt.sasCode,
                             onConfirm = {
-                                AndroidTrustStore.clearRevoked(this@MainActivity, prompt.peerDeviceId)
-                                AndroidTrustStore.saveOrUpdate(
-                                    this@MainActivity,
-                                    TrustedPeer(
-                                        deviceId = prompt.peerDeviceId,
-                                        deviceName = prompt.peerName,
-                                        platform = prompt.platform,
-                                        lastHostAddress = prompt.hostAddress,
-                                        controlPort = prompt.controlPort
-                                    )
+                                val finalized = dev.coval.app.service.AndroidSasCoordinator.confirmLocal(
+                                    this@MainActivity, prompt.peerDeviceId, prompt.sasCode
                                 )
-                                dev.coval.app.service.AndroidPeerServer.confirmInboundPairing(prompt.peerDeviceId, prompt.sasCode)
-                                LivePeerRegistry.markConnected(prompt.peerDeviceId, "已连接「${prompt.peerName}」")
                                 trustedPeers = AndroidTrustStore.loadAll(this@MainActivity)
                                 connectedIds = LivePeerRegistry.connectedSnapshot()
-                                scope.launch { snackbarHostState.showSnackbar("已配对并连接「${prompt.peerName}」") }
+                                val msg = if (finalized) "已配对并连接「${prompt.peerName}」" else "已确认，等待对方确认「${prompt.peerName}」"
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
                             },
                             onDismiss = {
-                                dev.coval.app.service.AndroidPeerServer.rejectInboundPairing(prompt.peerDeviceId, "user_rejected")
-                                LivePeerRegistry.clearSasPrompt()
+                                dev.coval.app.service.AndroidSasCoordinator.rejectLocal(prompt.peerDeviceId, "user_rejected")
                             }
                         )
                     }

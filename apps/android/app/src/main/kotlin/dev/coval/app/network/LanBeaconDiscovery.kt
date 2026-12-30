@@ -34,7 +34,8 @@ data class PendingSasPrompt(
     val platform: String,
     val hostAddress: String,
     val controlPort: Int,
-    val sasCode: String
+    val sasCode: String,
+    val pairSecretHex: String = ""
 )
 
 object LivePeerRegistry {

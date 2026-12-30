@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Text.Json;
 using Coval.Core.Pairing;
@@ -9,22 +10,99 @@ using Coval.Platform.Windows;
 
 namespace Coval.App;
 
+internal sealed class PendingWindowsSas
+{
+    public required LanTlsSessionTransport Transport { get; init; }
+    public required PeerSessionManager SessionMgr { get; init; }
+    public required string PeerName { get; init; }
+    public required string SasCode { get; init; }
+    public required string PairSecretHex { get; init; }
+    public bool LocalConfirmed { get; set; }
+    public bool RemoteConfirmed { get; set; }
+}
+
 internal static class LanPeerSasHelper
 {
+    private static readonly ConcurrentDictionary<string, PendingWindowsSas> PendingSas = new(StringComparer.Ordinal);
+
+    public static void ClearPendingSas(string peerId, LanTlsSessionTransport transport)
+    {
+        if (PendingSas.TryGetValue(peerId, out var cur) && ReferenceEquals(cur.Transport, transport))
+            PendingSas.TryRemove(peerId, out _);
+    }
+
+    public static bool HasPendingSas(string peerId) => PendingSas.ContainsKey(peerId);
+
+    public static async Task<bool> ConfirmLocalSasAsync(
+        string peerId,
+        string peerName,
+        string sasCode,
+        TrustStore trustStore,
+        Action saveTrustStore)
+    {
+        if (!PendingSas.TryGetValue(peerId, out var pending) || !string.Equals(pending.SasCode, sasCode, StringComparison.Ordinal))
+            return false;
+        pending.LocalConfirmed = true;
+        try
+        {
+            using var sendCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await SendPairingConfirmAsync(pending.SessionMgr, pending.Transport, sasCode, sendCts.Token).ConfigureAwait(false);
+        }
+        catch { return false; }
+        if (pending.RemoteConfirmed)
+        {
+            FinalizeMutualTrust(peerId, peerName, pending, trustStore, saveTrustStore);
+            return true;
+        }
+        return false;
+    }
+
+    public static async Task RejectLocalSasAsync(string peerId, string reason = "user_rejected")
+    {
+        if (PendingSas.TryRemove(peerId, out var pending))
+            await SendPairingRejectAndCloseAsync(pending.Transport, reason).ConfigureAwait(false);
+    }
+
+    public static bool TryAcceptRemotePairingConfirm(
+        string peerId,
+        string peerName,
+        ControlEnvelope confirmEnv,
+        TrustStore trustStore,
+        Action saveTrustStore)
+    {
+        if (!PendingSas.TryGetValue(peerId, out var pending)) return true;
+        PairingConfirmPayload confirm = QrPairUriCodec.FromJsonElement(confirmEnv.Payload, CovalJsonContext.Default.PairingConfirmPayload);
+        if (!string.Equals(confirm.SasCode, pending.SasCode, StringComparison.Ordinal)) return false;
+        pending.RemoteConfirmed = true;
+        if (pending.LocalConfirmed)
+            FinalizeMutualTrust(peerId, peerName, pending, trustStore, saveTrustStore);
+        return true;
+    }
+
+    private static void FinalizeMutualTrust(string peerId, string peerName, PendingWindowsSas pending, TrustStore trustStore, Action saveTrustStore)
+    {
+        trustStore.ClearRevoked(peerId);
+        trustStore.Trust(peerId, string.IsNullOrWhiteSpace(peerName) ? pending.PeerName : peerName, MonotonicClock.NowMs(), pending.PairSecretHex);
+        saveTrustStore();
+        PendingSas.TryRemove(peerId, out _);
+    }
+
     public static async Task SendDisconnectAndCloseAsync(
         CancellationTokenSource? cts,
         LanTlsSessionTransport? transport,
-        bool sendDisconnectFrame)
+        bool sendDisconnectFrame,
+        string frameType = "disconnect",
+        string reason = "user_disconnect")
     {
         if (sendDisconnectFrame && transport is not null)
         {
             try
             {
                 using var sendCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-                using JsonDocument doc = JsonDocument.Parse("{\"reason\":\"user_disconnect\"}");
+                using JsonDocument doc = JsonDocument.Parse($"{{\"reason\":\"{reason}\"}}");
                 long now = MonotonicClock.NowMs();
                 await transport.SendControlAsync(
-                    new ControlEnvelope(5, $"disc-{now}", null, now, "disconnect", doc.RootElement.Clone()),
+                    new ControlEnvelope(5, $"{frameType}-{now}", null, now, frameType, doc.RootElement.Clone()),
                     sendCts.Token).ConfigureAwait(false);
             }
             catch { }
@@ -91,6 +169,7 @@ internal static class LanPeerSasHelper
         PeerSessionManager sessionMgr,
         LanTlsSessionTransport transport,
         ControlEnvelope commitEnv,
+        string peerName,
         CancellationToken ct)
     {
         var responder = new SasPairingResponder(transport.RemoteSpkiFingerprint, identity.SpkiFingerprintBytes);
@@ -103,7 +182,15 @@ internal static class LanPeerSasHelper
         ControlEnvelope? revealEnv = await ReceiveExpectedTypeAsync(transport, "sas_reveal", ct);
         if (revealEnv is null) return null;
         SasRevealPayload reveal = QrPairUriCodec.FromJsonElement(revealEnv.Payload, CovalJsonContext.Default.SasRevealPayload);
-        if (!responder.TryVerifyRevealAndDerive(reveal.NonceInitiatorHex, out string? sasCode, out _) || sasCode is null) return null;
+        if (!responder.TryVerifyRevealAndDerive(reveal.NonceInitiatorHex, out string? sasCode, out _) || sasCode is null || responder.DerivedPairSecretHex is null) return null;
+        PendingSas[transport.PeerDeviceId] = new PendingWindowsSas
+        {
+            Transport = transport,
+            SessionMgr = sessionMgr,
+            PeerName = peerName,
+            SasCode = sasCode,
+            PairSecretHex = responder.DerivedPairSecretHex
+        };
         // Do NOT auto-send pairing_confirm before explicit local user confirmation (spec/protocol.md §2.1).
         return sasCode;
     }
@@ -137,6 +224,7 @@ internal static class LanPeerSasHelper
         DeviceIdentity identity,
         PeerSessionManager sessionMgr,
         LanTlsSessionTransport transport,
+        string peerName,
         CancellationToken ct)
     {
         var initiator = new SasPairingInitiator(identity.SpkiFingerprintBytes, transport.RemoteSpkiFingerprint);
@@ -148,12 +236,20 @@ internal static class LanPeerSasHelper
         SasReplyNoncePayload replyNonce = QrPairUriCodec.FromJsonElement(nonceEnv.Payload, CovalJsonContext.Default.SasReplyNoncePayload);
         SasRevealPayload reveal = initiator.OnResponderNonce(replyNonce.NonceResponderHex);
         string sasCode = initiator.DerivedSasCode ?? "";
+        string pairSecretHex = initiator.DerivedPairSecretHex ?? "";
+        if (string.IsNullOrEmpty(sasCode) || string.IsNullOrEmpty(pairSecretHex)) return null;
         await transport.SendControlAsync(
             sessionMgr.CreateEnvelope("sas_reveal", reveal, CovalJsonContext.Default.SasRevealPayload, MonotonicClock.NowMs(), nonceEnv.Id),
             ct);
-        ControlEnvelope? confirmEnv = await ReceiveExpectedTypeAsync(transport, "pairing_confirm", ct);
-        if (confirmEnv is null) return null;
-        PairingConfirmPayload confirm = QrPairUriCodec.FromJsonElement(confirmEnv.Payload, CovalJsonContext.Default.PairingConfirmPayload);
-        return string.Equals(confirm.SasCode, sasCode, StringComparison.Ordinal) ? sasCode : null;
+        PendingSas[transport.PeerDeviceId] = new PendingWindowsSas
+        {
+            Transport = transport,
+            SessionMgr = sessionMgr,
+            PeerName = peerName,
+            SasCode = sasCode,
+            PairSecretHex = pairSecretHex
+        };
+        // Spec §2.1: display SAS immediately without blocking on remote pairing_confirm first.
+        return sasCode;
     }
 }

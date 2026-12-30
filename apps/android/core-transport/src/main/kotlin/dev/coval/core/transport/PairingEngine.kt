@@ -5,8 +5,38 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import javax.crypto.Cipher
+import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
+
+object SasPairSecretKdf {
+    private val INFO_BYTES = "coval-pair-secret-v5".toByteArray(StandardCharsets.UTF_8)
+
+    fun derivePairSecretHex(
+        fpInitiator: ByteArray,
+        fpResponder: ByteArray,
+        nonceInitiator: ByteArray,
+        nonceResponder: ByteArray
+    ): String {
+        require(fpInitiator.size == 32 && fpResponder.size == 32) { "SPKI fingerprints must be 32 bytes." }
+        require(nonceInitiator.size == 32 && nonceResponder.size == 32) { "SAS nonces must be 32 bytes." }
+        val saltInput = "coval-sas-secret-v5|${fpInitiator.toLowerHex()}|${fpResponder.toLowerHex()}"
+        val salt = MessageDigest.getInstance("SHA-256").digest(saltInput.toByteArray(StandardCharsets.UTF_8))
+        val ikm = ByteArray(64).apply {
+            System.arraycopy(nonceInitiator, 0, this, 0, 32)
+            System.arraycopy(nonceResponder, 0, this, 32, 32)
+        }
+        val prk = Mac.getInstance("HmacSHA256").apply {
+            init(SecretKeySpec(salt, "HmacSHA256"))
+        }.doFinal(ikm)
+        val okm = Mac.getInstance("HmacSHA256").apply {
+            init(SecretKeySpec(prk, "HmacSHA256"))
+            update(INFO_BYTES)
+            update(1.toByte())
+        }.doFinal()
+        return okm.toLowerHex()
+    }
+}
 
 class SasPairingInitiator(
     private val fpInitiator: ByteArray,
@@ -16,6 +46,8 @@ class SasPairingInitiator(
     private val nonceInit: ByteArray = explicitNonceInit?.copyOf() ?: ByteArray(32).also { SecureRandom().nextBytes(it) }
     val commitHex: String
     var derivedSasCode: String? = null
+        private set
+    var derivedPairSecretHex: String? = null
         private set
 
     init {
@@ -27,6 +59,7 @@ class SasPairingInitiator(
         val nonceResp = nonceResponderHex.fromHex()
         require(nonceResp.size == 32) { "Responder nonce must be 32 bytes." }
         derivedSasCode = SasAndQrCrypto.deriveSixDigitSas(fpInitiator, fpResponder, nonceInit, nonceResp)
+        derivedPairSecretHex = SasPairSecretKdf.derivePairSecretHex(fpInitiator, fpResponder, nonceInit, nonceResp)
         return nonceInit.toLowerHex()
     }
 }
@@ -39,6 +72,8 @@ class SasPairingResponder(
     private val nonceResp: ByteArray = explicitNonceResp?.copyOf() ?: ByteArray(32).also { SecureRandom().nextBytes(it) }
     private var receivedCommit: ByteArray? = null
     var derivedSasCode: String? = null
+        private set
+    var derivedPairSecretHex: String? = null
         private set
 
     init {
@@ -61,6 +96,7 @@ class SasPairingResponder(
         }
         val sas = SasAndQrCrypto.deriveSixDigitSas(fpInitiator, fpResponder, nonceInit, nonceResp)
         derivedSasCode = sas
+        derivedPairSecretHex = SasPairSecretKdf.derivePairSecretHex(fpInitiator, fpResponder, nonceInit, nonceResp)
         return Result.success(sas)
     }
 }
