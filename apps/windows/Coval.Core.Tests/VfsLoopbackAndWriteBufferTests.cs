@@ -86,4 +86,44 @@ public sealed class VfsLoopbackAndWriteBufferTests
         Assert.Equal(CovalFsError.Ok, await buf.FlushAsync("peer1", "/race.bin"));
         Assert.Equal(iterations * 16L, Interlocked.Read(ref totalFlushedBytes));
     }
+
+    [Fact]
+    public async Task WinFspWriteBuffer_ConcurrentDiscardAndWriteNeverThrowsOrLosesPostDiscardWrites()
+    {
+        long postDiscardFlushed = 0;
+        bool postPhase = false;
+        using var buf = new WinFspWriteBuffer((peer, path, off, data) =>
+        {
+            if (Volatile.Read(ref postPhase))
+            {
+                Interlocked.Add(ref postDiscardFlushed, data.Length);
+            }
+            return Task.FromResult(CovalFsError.Ok);
+        });
+
+        const int iterations = 200;
+        Task writerTask = Task.Run(async () =>
+        {
+            for (int i = 0; i < iterations; i++)
+            {
+                Assert.Equal(CovalFsError.Ok, await buf.WriteAsync("peer1", "/discard-race.bin", i * 16L, new byte[16]));
+            }
+        });
+        Task discardTask = Task.Run(() =>
+        {
+            for (int i = 0; i < iterations; i++)
+            {
+                buf.Discard("peer1", "/discard-race.bin");
+            }
+        });
+
+        await Task.WhenAll(writerTask, discardTask);
+        buf.Discard("peer1", "/discard-race.bin");
+        Assert.Equal(0, buf.SlotCount);
+
+        Volatile.Write(ref postPhase, true);
+        Assert.Equal(CovalFsError.Ok, await buf.WriteAsync("peer1", "/discard-race.bin", 0, new byte[48]));
+        Assert.Equal(CovalFsError.Ok, await buf.FlushAsync("peer1", "/discard-race.bin"));
+        Assert.Equal(48L, Interlocked.Read(ref postDiscardFlushed));
+    }
 }

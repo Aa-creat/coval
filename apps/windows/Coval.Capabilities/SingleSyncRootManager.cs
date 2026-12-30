@@ -247,7 +247,16 @@ public static partial class SingleSyncRootManager
     private static bool IsNetworkDriveRoot(string root)
     {
         try { return new DriveInfo(root).DriveType == DriveType.Network; }
-        catch { return false; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            System.Diagnostics.Trace.TraceWarning($"[VFS] DriveInfo check failed for '{root}', blocking defensively: {ex.Message}");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceWarning($"[VFS] DriveInfo check failed for '{root}': {ex.Message}");
+            return false;
+        }
     }
 
     private static readonly Guid FolderIdPictures = new("33E28130-4E1E-4676-835A-98395C3BC3BB");
