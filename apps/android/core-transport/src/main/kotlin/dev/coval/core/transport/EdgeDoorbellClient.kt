@@ -29,9 +29,23 @@ data class EdgeHealthOutcome(
 object EdgeDoorbellClient {
     private val secureRandom = SecureRandom()
 
+    /**
+     * Optional platform hook for decrypting/migrating protected client PFX files
+     * (e.g., AndroidKeyStore CVKS1 wrapper) before PKCS12 parsing.
+     */
+    @Volatile
+    var clientCertBytesLoader: ((File) -> ByteArray)? = null
+
     fun resolveClientCertFile(filesDir: File): File? =
         File(filesDir, "edge-client.pfx").takeIf { it.exists() }
             ?: File(filesDir, "edge-client.p12").takeIf { it.exists() }
+
+    fun loadClientKeyStore(pfxFile: File): KeyStore {
+        val bytes = clientCertBytesLoader?.invoke(pfxFile) ?: pfxFile.readBytes()
+        val ks = KeyStore.getInstance("PKCS12")
+        bytes.inputStream().use { ks.load(it, charArrayOf()) }
+        return ks
+    }
 
     fun computeCallerProofHex(
         callerAuthPubHashHex: String,
@@ -141,8 +155,7 @@ object EdgeDoorbellClient {
 
     private fun applyOptionalClientCert(conn: HttpsURLConnection, pfxFile: File?) {
         if (pfxFile == null || !pfxFile.exists()) return
-        val ks = KeyStore.getInstance("PKCS12")
-        FileInputStream(pfxFile).use { ks.load(it, charArrayOf()) }
+        val ks = loadClientKeyStore(pfxFile)
         val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
         kmf.init(ks, charArrayOf())
         val ctx = SSLContext.getInstance("TLS")

@@ -323,7 +323,7 @@ internal sealed class WanWebRtcSession : IDisposable
         cert = null;
         if (!string.IsNullOrWhiteSpace(pfxPath) && File.Exists(pfxPath))
         {
-            cert = X509CertificateLoader.LoadPkcs12FromFile(pfxPath, string.Empty, X509KeyStorageFlags.UserKeySet);
+            cert = EdgeDoorbellClient.LoadClientCertificate(pfxPath);
             handler.ClientCertificates.Add(cert);
         }
         return new HttpClient(handler, disposeHandler: true) { Timeout = TimeSpan.FromSeconds(10) };

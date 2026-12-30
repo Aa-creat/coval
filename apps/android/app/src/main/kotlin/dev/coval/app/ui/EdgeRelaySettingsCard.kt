@@ -40,7 +40,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.coval.app.security.AndroidEdgeCredentialStore
 import dev.coval.core.transport.EdgeDoorbellClient
+import dev.coval.core.transport.EdgeSecretEnvelope
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -55,29 +57,58 @@ data class EdgeRelayConfig(
 object EdgeRelayConfigStore {
     private const val PREF_NAME = "coval_edge_relay"
     private const val KEY_URL = "base_url"
-    private const val KEY_TOKEN = "issue_token"
+    private const val KEY_TOKEN_LEGACY = "issue_token"
+    private const val KEY_TOKEN_ENC = "issue_token_enc"
     private const val KEY_LOCAL_STANDBY = "local_standby_enabled"
 
     fun load(context: Context): EdgeRelayConfig {
+        AndroidEdgeCredentialStore.ensureRegistered()
         val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val url = prefs.getString(KEY_URL, "").orEmpty()
+        val localStandby = prefs.getBoolean(KEY_LOCAL_STANDBY, false)
+        val enc = prefs.getString(KEY_TOKEN_ENC, "").orEmpty()
+        val legacy = prefs.getString(KEY_TOKEN_LEGACY, "").orEmpty()
+        var token = ""
+        if (enc.startsWith(EdgeSecretEnvelope.TOKEN_PREFIX)) {
+            token = runCatching { AndroidEdgeCredentialStore.decryptToken(enc) }.getOrDefault("")
+        }
+        if (legacy.isNotEmpty()) {
+            if (token.isEmpty()) token = legacy
+            // Auto-migrate legacy plaintext token to AndroidKeyStore AES-256-GCM and erase plaintext key.
+            runCatching {
+                val migrated = AndroidEdgeCredentialStore.encryptToken(token)
+                prefs.edit().putString(KEY_TOKEN_ENC, migrated).remove(KEY_TOKEN_LEGACY).apply()
+            }
+        }
         return EdgeRelayConfig(
-            baseUrl = prefs.getString(KEY_URL, "").orEmpty(),
-            issueToken = prefs.getString(KEY_TOKEN, "").orEmpty(),
-            localStandbyListenerEnabled = prefs.getBoolean(KEY_LOCAL_STANDBY, false)
+            baseUrl = url,
+            issueToken = token,
+            localStandbyListenerEnabled = localStandby
         )
     }
 
     fun save(context: Context, config: EdgeRelayConfig) {
+        AndroidEdgeCredentialStore.ensureRegistered()
         val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         val url = config.baseUrl.trim()
         val token = config.issueToken.trim()
         prefs.edit().apply {
             if (url.isEmpty() && token.isEmpty()) {
                 remove(KEY_URL)
-                remove(KEY_TOKEN)
+                remove(KEY_TOKEN_ENC)
+                remove(KEY_TOKEN_LEGACY)
             } else {
                 putString(KEY_URL, url)
-                putString(KEY_TOKEN, token)
+                if (token.isEmpty()) {
+                    remove(KEY_TOKEN_ENC)
+                    remove(KEY_TOKEN_LEGACY)
+                } else {
+                    val encrypted = runCatching { AndroidEdgeCredentialStore.encryptToken(token) }.getOrDefault("")
+                    if (encrypted.isNotEmpty()) {
+                        putString(KEY_TOKEN_ENC, encrypted)
+                        remove(KEY_TOKEN_LEGACY)
+                    }
+                }
             }
             putBoolean(KEY_LOCAL_STANDBY, config.localStandbyListenerEnabled)
         }.apply()
@@ -92,7 +123,9 @@ fun EdgeRelaySettingsCard() {
     val scope = rememberCoroutineScope()
     val initial = remember { EdgeRelayConfigStore.load(context) }
     var baseUrl by remember { mutableStateOf(initial.baseUrl) }
-    var issueToken by remember { mutableStateOf(initial.issueToken) }
+    // Security: never pre-fill decrypted token plaintext into the text field.
+    var savedToken by remember { mutableStateOf(initial.issueToken) }
+    var tokenInput by remember { mutableStateOf("") }
     var localStandbyEnabled by remember { mutableStateOf(initial.localStandbyListenerEnabled) }
     var showOverlay by remember { mutableStateOf(false) }
     var statusText by remember {
@@ -156,9 +189,15 @@ fun EdgeRelaySettingsCard() {
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
-                        value = issueToken,
-                        onValueChange = { issueToken = it },
+                        value = tokenInput,
+                        onValueChange = { tokenInput = it },
                         label = { Text("访问令牌") },
+                        placeholder = {
+                            Text(
+                                if (savedToken.isNotEmpty()) "已保存（留空保持不变，输入新值以覆盖）"
+                                else "仅在启用自定义唤醒服务时填写"
+                            )
+                        },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth()
@@ -170,18 +209,22 @@ fun EdgeRelaySettingsCard() {
                         }
                         Switch(checked = localStandbyEnabled, onCheckedChange = {
                             localStandbyEnabled = it
-                            EdgeRelayConfigStore.save(context, EdgeRelayConfig(baseUrl, issueToken, it))
+                            val effectiveToken = tokenInput.ifEmpty { savedToken }
+                            EdgeRelayConfigStore.save(context, EdgeRelayConfig(baseUrl, effectiveToken, it))
                             dev.coval.app.service.LinkForegroundService.refreshStandbyListenersNow(context)
                         })
                     }
                     Text(text = statusText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = {
-                            EdgeRelayConfigStore.save(context, EdgeRelayConfig(baseUrl, issueToken, localStandbyEnabled))
+                            val effectiveToken = tokenInput.ifEmpty { savedToken }
+                            savedToken = effectiveToken
+                            tokenInput = ""
+                            EdgeRelayConfigStore.save(context, EdgeRelayConfig(baseUrl, effectiveToken, localStandbyEnabled))
                             statusText = if (baseUrl.isBlank()) "已恢复纯局域网模式" else "配置已保存"
                         }) { Text("保存配置") }
                         OutlinedButton(onClick = {
-                            baseUrl = ""; issueToken = ""
+                            baseUrl = ""; savedToken = ""; tokenInput = ""
                             EdgeRelayConfigStore.save(context, EdgeRelayConfig("", "", localStandbyEnabled))
                             statusText = "未配置（纯局域网与近场蓝牙模式）"
                         }) { Text("清空") }
@@ -191,12 +234,13 @@ fun EdgeRelaySettingsCard() {
                                 statusText = "请先填写有效的 https:// 服务地址"
                                 return@OutlinedButton
                             }
+                            val effectiveToken = tokenInput.ifEmpty { savedToken }.trim()
                             statusText = "正在测试连接…"
                             scope.launch {
                                 val (res, hasCert) = withContext(Dispatchers.IO) {
                                     val pfx = EdgeDoorbellClient.resolveClientCertFile(context.filesDir)
                                     val outcome = runCatching {
-                                        EdgeDoorbellClient.checkHealthDetailed(target, issueToken.trim(), pfx)
+                                        EdgeDoorbellClient.checkHealthDetailed(target, effectiveToken, pfx)
                                     }.getOrElse { e ->
                                         dev.coval.core.transport.EdgeHealthOutcome(false, 0, e.message ?: e.javaClass.simpleName)
                                     }
