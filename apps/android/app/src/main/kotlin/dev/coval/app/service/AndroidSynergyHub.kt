@@ -217,7 +217,7 @@ object AndroidSynergyHub {
         val merged = ArrayList<RemoteVfsEntry>()
         var cursor = 0
         for (pageIdx in 0 until MAX_LIST_PAGES) {
-            val reqId = "vl-${msgSeq.incrementAndGet()}"
+            val reqId = "vl-%08d".format(msgSeq.incrementAndGet())
             val future = CompletableFuture<RemoteVfsListPage>()
             pendingVfsList[reqId] = future
             val reqPayload = JSONObject().apply {
@@ -247,7 +247,7 @@ object AndroidSynergyHub {
     fun requestRemoteVfsStatBlocking(peerId: String, rawPath: String): RemoteVfsStat? {
         val sender = activeSenders[peerId] ?: return null
         val safePath = normalizeSafePosixPath(rawPath)
-        val reqId = "vs-${msgSeq.incrementAndGet()}"
+        val reqId = "vs-%08d".format(msgSeq.incrementAndGet())
         val future = CompletableFuture<RemoteVfsStat>()
         pendingVfsStat[reqId] = future
         val frame = buildEnvelope("vfs_stat", JSONObject().put("path", safePath), explicitId = reqId)
@@ -269,7 +269,7 @@ object AndroidSynergyHub {
     fun requestRemoteVfsReadBlocking(peerId: String, rawPath: String, offset: Long, length: Int): RemoteVfsReadChunk? {
         val sender = activeSenders[peerId] ?: return null
         val safePath = normalizeSafePosixPath(rawPath)
-        val reqId = "vr-${msgSeq.incrementAndGet()}"
+        val reqId = "vr-%08d".format(msgSeq.incrementAndGet())
         val future = CompletableFuture<RemoteVfsReadChunk>()
         pendingVfsRead[reqId] = future
         val payload = JSONObject().apply {
@@ -290,7 +290,7 @@ object AndroidSynergyHub {
 
     fun requestRemoteVfsMutateBlocking(peerId: String, op: String, rawPath: String, targetPath: String? = null, offset: Long = 0L, data: ByteArray? = null, truncate: Boolean = false): Boolean {
         val sender = activeSenders[peerId] ?: return false
-        val reqId = "vm-${msgSeq.incrementAndGet()}"
+        val reqId = "vm-%08d".format(msgSeq.incrementAndGet())
         val future = CompletableFuture<Boolean>()
         pendingVfsMutate[reqId] = future
         val payload = JSONObject().apply {

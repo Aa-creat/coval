@@ -19,6 +19,8 @@ object LinkHeartbeat {
 
     private val seq = AtomicLong(0L)
 
+    internal fun formatHeartbeatId(n: Long): String = "hb-%08d".format(n)
+
     /** Starts a daemon pinger; set the returned flag to true to stop it. */
     fun start(conn: LanTlsClient): AtomicBoolean {
         val stop = AtomicBoolean(false)
@@ -34,7 +36,7 @@ object LinkHeartbeat {
                     conn.sendControlJson(
                         JSONObject().apply {
                             put("v", 5)
-                            put("id", "hb-${seq.incrementAndGet()}")
+                            put("id", formatHeartbeatId(seq.incrementAndGet()))
                             put("monoMs", SystemClock.elapsedRealtime())
                             put("type", "ping")
                             put("payload", JSONObject().put("origin", "android-hb"))

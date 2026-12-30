@@ -81,7 +81,7 @@ internal static class WinCastImeBridgeHelper
         JsonElement elem = JsonSerializer.SerializeToElement(
             new ImeCommitPayload("cast", seq, text),
             Phase3JsonContext.Default.ImeCommitPayload);
-        return new ControlEnvelope(5, $"imec-{seq}", null, now, "ime_commit", elem);
+        return new ControlEnvelope(5, $"imec-{seq:D8}", null, now, "ime_commit", elem);
     }
 
     public static ControlEnvelope BuildImeKeyEnvelope(string key, string[]? modifiers)
@@ -91,7 +91,7 @@ internal static class WinCastImeBridgeHelper
         JsonElement elem = JsonSerializer.SerializeToElement(
             new ImeKeyPayload("cast", seq, key, modifiers),
             Phase3JsonContext.Default.ImeKeyPayload);
-        return new ControlEnvelope(5, $"imek-{seq}", null, now, "ime_key", elem);
+        return new ControlEnvelope(5, $"imek-{seq:D8}", null, now, "ime_key", elem);
     }
 
     public static ControlEnvelope BuildImeResetEnvelope(string reason)
@@ -100,7 +100,7 @@ internal static class WinCastImeBridgeHelper
         JsonElement elem = JsonSerializer.SerializeToElement(
             new ImeResetPayload("cast", reason),
             Phase3JsonContext.Default.ImeResetPayload);
-        return new ControlEnvelope(5, $"imer-{now}", null, now, "ime_reset", elem);
+        return new ControlEnvelope(5, $"imer-{now:D8}", null, now, "ime_reset", elem);
     }
 
     public static ControlEnvelope BuildClipboardAckEnvelope(string sourcePeerId, long clipSeq, bool applied)
@@ -109,6 +109,6 @@ internal static class WinCastImeBridgeHelper
         JsonElement elem = JsonSerializer.SerializeToElement(
             new ClipboardAckPayload(sourcePeerId, clipSeq, applied),
             Phase3JsonContext.Default.ClipboardAckPayload);
-        return new ControlEnvelope(5, $"cack-{clipSeq}", null, now, "clipboard_ack", elem);
+        return new ControlEnvelope(5, $"cack-{clipSeq:D8}", null, now, "clipboard_ack", elem);
     }
 }
