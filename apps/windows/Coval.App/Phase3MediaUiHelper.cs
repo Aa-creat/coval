@@ -312,7 +312,7 @@ internal static class Phase3MediaUiHelper
         if (GetActiveSenderTarget(hub) is { } castingTo)
         {
             var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-            bar.Children.Add(new TextBlock { Text = $"● 正在向「{castingTo.PeerName}」提供屏幕画面", FontSize = 12, Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 34, 197, 94)), VerticalAlignment = VerticalAlignment.Center });
+            bar.Children.Add(new TextBlock { Text = $"● 正在向「{castingTo.PeerName}」提供屏幕画面", FontSize = 12, Foreground = AppLocalState.TryThemeBrush("SystemFillColorSuccessBrush") ?? AppLocalState.AccentTextBrush(), VerticalAlignment = VerticalAlignment.Center });
             var stopBtn = new Button { Content = "停止共享", FontSize = 12, Padding = new Thickness(10, 4, 10, 4), CornerRadius = new CornerRadius(8) };
             stopBtn.Click += (_, _) => StopActiveSender(hub);
             bar.Children.Add(stopBtn);
