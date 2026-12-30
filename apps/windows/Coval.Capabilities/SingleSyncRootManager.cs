@@ -194,7 +194,7 @@ public static partial class SingleSyncRootManager
                     if (bytes.Length > 4 * 1024 * 1024) return new VfsMutateResultPayload(false, "单次写入块超出上限");
                     string? parent = Path.GetDirectoryName(physical);
                     if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
-                    using (var fs = new FileStream(physical, req.Offset == 0 ? FileMode.Create : FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read))
+                    using (var fs = new FileStream(physical, req.Offset == 0 && req.Truncate ? FileMode.Create : FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read))
                     {
                         fs.Seek(req.Offset, SeekOrigin.Begin);
                         fs.Write(bytes, 0, bytes.Length);

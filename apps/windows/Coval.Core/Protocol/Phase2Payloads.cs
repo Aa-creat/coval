@@ -88,7 +88,8 @@ public sealed record VfsMutateRequestPayload(
     [property: JsonPropertyName("path")] string Path,
     [property: JsonPropertyName("targetPath")] string? TargetPath = null,
     [property: JsonPropertyName("offset")] long Offset = 0,
-    [property: JsonPropertyName("dataB64")] string? DataB64 = null);
+    [property: JsonPropertyName("dataB64")] string? DataB64 = null,
+    [property: JsonPropertyName("truncate")] bool Truncate = false);
 
 public sealed record VfsMutateResultPayload(
     [property: JsonPropertyName("ok")] bool Ok,

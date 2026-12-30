@@ -173,12 +173,7 @@ internal object AndroidLocalVfsHandler {
                             if (data.size > 4 * 1024 * 1024) {
                                 errMsg = "无效写入偏移或写入块超出上限"
                             } else {
-                                target.parentFile?.mkdirs()
-                                RandomAccessFile(target, "rw").use { raf ->
-                                    if (offset == 0L && reqPayload?.optBoolean("truncate", false) == true) raf.setLength(0L)
-                                    raf.seek(offset)
-                                    raf.write(data)
-                                }
+                                writeChunkToFile(target, offset, data, reqPayload?.optBoolean("truncate", false) == true)
                                 ok = true
                             }
                         }
@@ -206,7 +201,16 @@ internal object AndroidLocalVfsHandler {
             norm.equals("/Android/obb", ignoreCase = true)
     }
 
-    private fun deleteSafeWithinRoot(rootCanonicalPrefix: String, target: File): Boolean {
+    internal fun writeChunkToFile(target: File, offset: Long, data: ByteArray, truncate: Boolean) {
+        target.parentFile?.mkdirs()
+        RandomAccessFile(target, "rw").use { raf ->
+            if (offset == 0L && truncate) raf.setLength(0L)
+            raf.seek(offset)
+            raf.write(data)
+        }
+    }
+
+    internal fun deleteSafeWithinRoot(rootCanonicalPrefix: String, target: File): Boolean {
         val path = target.toPath()
         if (java.nio.file.Files.isSymbolicLink(path)) {
             return java.nio.file.Files.deleteIfExists(path)

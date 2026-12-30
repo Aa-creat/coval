@@ -146,15 +146,15 @@ void OnDataChannelCb(int pc, int dc, void* /*ptr*/) {
     if (rtcIsOpen(dc)) OnDcOpenCb(dc, nullptr);
 }
 
-std::string ExtractIpLiteral(const struct sockaddr* addr) {
-    if (!addr) return {};
+std::string ExtractIpLiteral(const struct sockaddr* addr, socklen_t addrlen) {
+    if (!addr || addrlen < static_cast<socklen_t>(sizeof(sa_family_t))) return {};
     char buf[INET6_ADDRSTRLEN] = {};
-    if (addr->sa_family == AF_INET) {
+    if (addr->sa_family == AF_INET && addrlen >= static_cast<socklen_t>(sizeof(struct sockaddr_in))) {
         const auto* sin = reinterpret_cast<const struct sockaddr_in*>(addr);
         if (inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf))) {
             return std::string(buf);
         }
-    } else if (addr->sa_family == AF_INET6) {
+    } else if (addr->sa_family == AF_INET6 && addrlen >= static_cast<socklen_t>(sizeof(struct sockaddr_in6))) {
         const auto* sin6 = reinterpret_cast<const struct sockaddr_in6*>(addr);
         if (IN6_IS_ADDR_V4MAPPED(&sin6->sin6_addr)) {
             if (inet_ntop(AF_INET, sin6->sin6_addr.s6_addr + 12, buf, sizeof(buf))) {
@@ -181,7 +181,7 @@ std::string JStringToStdString(JNIEnv* env, jstring value) {
 extern "C" int __real_bind(int sockfd, const struct sockaddr* addr, socklen_t addrlen);
 
 extern "C" int __wrap_bind(int sockfd, const struct sockaddr* addr, socklen_t addrlen) {
-    const std::string ip = ExtractIpLiteral(addr);
+    const std::string ip = ExtractIpLiteral(addr, addrlen);
     if (!ip.empty()) {
         uint64_t netHandle = 0;
         {
