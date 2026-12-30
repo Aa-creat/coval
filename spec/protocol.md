@@ -6,8 +6,10 @@
 
 ## 1. 密码学根身份与版本协商
 
-### 1.1 持久化 mTLS 身份
-- **密钥算法**：强制使用 **ECDSA P-256 (`secp256r1`)** 生成长期非对称密钥对与 X.509v3 自签证书（禁用 Ed25519 以规避 Windows SChannel 兼容故障）。
+### 1.1 持久化 mTLS 身份与后量子密码敏捷性（Crypto Agility）
+- **基线密钥算法（2026–2030 过渡期）**：默认使用 **ECDSA P-256 (`secp256r1`, `alg = "ES256"`)** 生成长期非对称密钥对与 X.509v3 自签证书（禁用 Ed25519 以规避 Windows SChannel 兼容故障），以保证 Android `minSdk = 31` 硬件 KeyStore 与存量 Windows 兼容。
+- **后量子算法预留（NIST IR 8547 路线）**：协议不得硬编码定长 64 字节签名或单一曲线假设；所有身份与签名载荷均支持可选 `alg` 字段（`ES256`、`ML-DSA-65`、`ML-DSA-87`，缺省视为 `ES256`）及变长公钥/签名承载。`deviceId = SHA-256(spki_der)` 与底层算法解耦；未来向 `ML-DSA` 迁移时通过 `identity_rotate`（旧私钥对新公钥与算法背书）实现零重配平滑轮换。
+- **传输层强制 TLS 1.3 与混合密钥交换**：LAN / USB mTLS 严禁降级至 TLS 1.2；双端在平台能力允许时优先协商 TLS 1.3 后量子混合密钥交换组（如 `X25519MLKEM768`），并在脱敏诊断日志中记录实际协商协议版本与密钥交换组。
 - **设备标识与公钥指纹**：
   - 取证书 `SubjectPublicKeyInfo`（DER 编码字节流 `spki_der`）计算 `fp_bytes = SHA-256(spki_der)`（32 字节原始二进制）；
   - `deviceId` 定义为 `fp_bytes` 的 **64 字符全小写十六进制字符串**（`lowercase hex`）。
@@ -15,7 +17,7 @@
 
 ### 1.2 首帧 `HELLO` 版本与能力协商
 mTLS 握手建立后，拨号方（Initiator）与监听方（Responder）首帧必须交换 `hello` / `hello_ack` 控制包：
-- 载荷包含：`protocolVersion`（当前为 `5`）、`minSupportedVersion`（当前为 `5`）、`deviceId`、`bootId`（每次进程启动生成的随机 UUID 字符串）、`connSeq`（进程内单调递增 `uint64`，从 `1` 开始）、`powerScore`（`0..100` 供电权重）及 `capabilityManifest`。
+- 载荷包含：`protocolVersion`（当前为 `5`）、`minSupportedVersion`（当前为 `5`）、`deviceId`、`bootId`（每次进程启动生成的随机 UUID 字符串）、`connSeq`（进程内单调递增 `uint64`，从 `1` 开始）、`powerScore`（`0..100` 供电权重）及 `capabilityManifest`（其中可选 `identityAlg` 与 `supportedKeyAlgs` 声明本机当前及支持的身份签名算法，缺省为 `ES256`）。
 - **兼容判定**：`effectiveVersion = min(localMax, remoteMax)`；若 `effectiveVersion < max(localMin, remoteMin)`，立即回发 `error { code: "ERR_PROTOCOL_VERSION" }` 并断开连接。
 
 ---

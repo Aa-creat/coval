@@ -5,7 +5,15 @@
   "description": "Dynamic per-device capability and tier state exchanged during HELLO and updated via capability_delta.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["deviceId", "deviceName", "platform", "protocolVersion", "activeTier", "powerScore", "features"],
+  "required": [
+    "deviceId",
+    "deviceName",
+    "platform",
+    "protocolVersion",
+    "activeTier",
+    "powerScore",
+    "features"
+  ],
   "properties": {
     "deviceId": {
       "type": "string",
@@ -18,7 +26,10 @@
     },
     "platform": {
       "type": "string",
-      "enum": ["windows", "android"]
+      "enum": [
+        "windows",
+        "android"
+      ]
     },
     "protocolVersion": {
       "type": "integer",
@@ -26,7 +37,10 @@
     },
     "activeTier": {
       "type": "integer",
-      "enum": [1, 2]
+      "enum": [
+        1,
+        2
+      ]
     },
     "powerScore": {
       "type": "integer",
@@ -46,14 +60,52 @@
         "tier2MultiWindow"
       ],
       "properties": {
-        "cloudFilesVfs": { "type": "boolean" },
-        "thumbnails": { "type": "boolean" },
-        "clipboardAutoPush": { "type": "boolean" },
-        "notificationsInlineReply": { "type": "boolean" },
-        "sctpScreenCast": { "type": "boolean" },
-        "virtualWebcam": { "type": "boolean" },
-        "tier2MultiWindow": { "type": "boolean" }
+        "cloudFilesVfs": {
+          "type": "boolean"
+        },
+        "thumbnails": {
+          "type": "boolean"
+        },
+        "clipboardAutoPush": {
+          "type": "boolean"
+        },
+        "notificationsInlineReply": {
+          "type": "boolean"
+        },
+        "sctpScreenCast": {
+          "type": "boolean"
+        },
+        "virtualWebcam": {
+          "type": "boolean"
+        },
+        "tier2MultiWindow": {
+          "type": "boolean"
+        }
       }
+    },
+    "identityAlg": {
+      "type": "string",
+      "enum": [
+        "ES256",
+        "ML-DSA-65",
+        "ML-DSA-87"
+      ],
+      "default": "ES256",
+      "description": "Active identity signature algorithm for PQC crypto agility (defaults to ES256 when omitted)."
+    },
+    "supportedKeyAlgs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "ES256",
+          "ML-DSA-65",
+          "ML-DSA-87"
+        ]
+      },
+      "minItems": 1,
+      "uniqueItems": true,
+      "description": "Ordered list of identity signature algorithms supported by this device."
     }
   }
 }

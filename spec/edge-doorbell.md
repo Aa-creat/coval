@@ -30,13 +30,14 @@
     "wakeTicket": "<base64url-aead-blob>",
     "timestampMs": 1797998400000,
     "nonceHex": "<32-hex>",
-    "callerProofHex": "<64-hex-hmac-or-ecdsa-sig>",
+    "alg": "HMAC-SHA256 | ES256 | ML-DSA-65 | ML-DSA-87 (optional, default HMAC-SHA256)",
+    "callerProofHex": "<lowercase-hex>",
     "e2eeDoorbellB64": "<max-512B-aes-gcm-ciphertext>"
   }
   ```
 - **`WakeGateDO` 内存态原子校验**：
   1. 用 `K_gw` 解密 `wakeTicket`，校验 `expMs > now` 且内部 `targetDeviceId` 与请求一致；
-  2. 校验 `|now - timestampMs| <= 60_000`，核查内存 `recentNonces` 集合未重放，并验证 `callerProofHex` 与 `callerAuthPubHash` 匹配；
+  2. 校验 `|now - timestampMs| <= 60_000`，核查内存 `recentNonces` 集合未重放，并按 `alg`（统一使用小写十六进制编码解码 `callerProofHex`：`HMAC-SHA256` 为 64-hex、`ES256` 为 128-hex 原始 `r||s`、`ML-DSA-65`/`ML-DSA-87` 为变长小写 hex 签名）验证与 `callerAuthPubHash` 匹配；
   3. **15 分钟原子冷却**：检查内存 `lastWakeAtMs`；若 `now - lastWakeAtMs < 900_000`（15 分钟），返回 HTTP `429 Too Many Requests`（保护目标手机不被 Android 14–16 系统判定滥用高优 FCM 而静默降级）；
   4. 调用 FCM HTTP v1 API 下发 `android.priority = "HIGH"` 的纯 Data Message（不含 `notification` 字段），并更新 `lastWakeAtMs = now`。
 
@@ -48,3 +49,22 @@
 - **`GET /health`**：需携带 `Authorization: Bearer <EDGE_ISSUE_TOKEN>`，返回 `200 OK` JSON 健康状态（无持久化读取）。
 - **`GET/POST /v1/turn-credentials`**：需 Bearer 鉴权，向 Cloudflare Calls TURN API 申请短期 STUN/TURN 凭据（未配置 `CF_TURN_KEY_ID` / `CF_TURN_API_TOKEN` 时返回 `503`），格式化输出 `iceUrls` 与 `ttlSec`。
 - **`GET /v1/relay/{roomId}`**：需 Bearer 鉴权且必须携带 `Upgrade: websocket`（否则返回 `426`），`roomId` 须为 64 位小写 hex（否则返回 `400`）；路由至 `SignalBoxDO("relay:" + roomId)` 使用 WebSocket Hibernation 在对端之间透明转发端到端加密二进制帧（单帧上限 `4 MiB`，单房间连接数受限）。
+
+### 2.5 `POST /v1/enroll` — Cloudflare Access 设备独立注册与算法敏捷性（规划/过渡）
+- 仅 `/v1/enroll` 路径受 **Cloudflare Access**（邮箱验证码 / GitHub 一次性浏览器登录）保护；后台 `/v1/relay/{roomId}`、`/v1/signal`、`/v1/wake` 不挂交互式浏览器登录，改为校验设备绑定凭证。
+- 每台设备须各自独立完成一次登录注册（**严禁**通过局域网配对向未授权设备传递或代签 Edge 授权），请求体须包含持有证明（PoP）字段：
+  ```json
+  {
+    "deviceId": "<64-lowercase-hex-sha256-of-spki>",
+    "alg": "ES256 | ML-DSA-65 | ML-DSA-87 (default ES256)",
+    "devicePubKeyB64": "<base64url-spki-public-key>",
+    "timestampMs": 1797998400000,
+    "nonceHex": "<32-lowercase-hex>",
+    "popSignatureB64Url": "<base64url-signature-over-enroll-transcript>"
+  }
+  ```
+- **PoP 签名原文与服务端校验**：
+  - 签名原文（UTF-8）：`coval-enroll-v5|{deviceId}|{alg}|{timestampMs}|{nonceHex}|{sha256Hex(spkiBytes)}`；
+  - 服务端按 `alg` 使用 `devicePubKeyB64` 解码后的 SPKI 公钥验证 `popSignatureB64Url`（不假设固定 64 字节签名长度），并核对 `deviceId == sha256Hex(spkiBytes)`、`|now - timestampMs| <= 60_000` 及 `nonceHex` 未重放；
+  - **错误码语义**：`401`（缺少或无效 Cloudflare Access JWT）、`400`（请求体畸形、字段缺失或不支持的 `alg`）、`403`（PoP 验签失败或 `deviceId` 与公钥指纹不匹配）、`409`（`nonceHex` 重放或时间戳超窗）。
+- 校验通过后由 Edge 签发可按 `deviceId` 独立吊销的 `DeviceEdgeCert`（含 `alg`、变长公钥与签发方签名）。
