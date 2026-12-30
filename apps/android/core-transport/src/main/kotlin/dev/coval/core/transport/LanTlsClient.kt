@@ -18,7 +18,9 @@ data class LiveTlsPeer(
     val remoteSpkiFingerprint: ByteArray,
     val protocol: String,
     val cipherSuite: String
-)
+) {
+    fun negotiatedTlsSummary(): String = "$protocol/$cipherSuite"
+}
 
 class LanTlsClient internal constructor(
     private val socket: SSLSocket,
