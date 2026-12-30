@@ -162,8 +162,7 @@ object EdgeSignalBoxClient {
 
     private fun applyOptionalClientCert(conn: HttpsURLConnection, pfxFile: File?) {
         if (pfxFile == null || !pfxFile.exists()) return
-        val ks = KeyStore.getInstance("PKCS12")
-        FileInputStream(pfxFile).use { ks.load(it, charArrayOf()) }
+        val ks = EdgeDoorbellClient.loadClientKeyStore(pfxFile)
         val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
         kmf.init(ks, charArrayOf())
         val ctx = SSLContext.getInstance("TLS")

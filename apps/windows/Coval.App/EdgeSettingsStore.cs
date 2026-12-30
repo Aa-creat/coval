@@ -1,6 +1,5 @@
-using System.Runtime.InteropServices;
-using System.Text;
 using Coval.Core.Doorbell;
+using Coval.Platform.Windows;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -8,10 +7,16 @@ namespace Coval.App;
 
 internal sealed record EdgeRelaySettings(string BaseUrl, string IssueToken, bool LocalStandbyListenerEnabled = false);
 
-internal static partial class EdgeSettingsStore
+internal static class EdgeSettingsStore
 {
-    private const uint CryptProtectUiForbidden = 0x1;
+    private const string SavedTokenPlaceholder = "已保存（留空保持不变，输入新值以覆盖）";
+    private const string EmptyTokenPlaceholder = "仅在启用自定义唤醒服务时填写";
     private static string ConfigPath => Path.Combine(AppLocalState.GetDataDir(), "edge-relay.txt");
+
+    static EdgeSettingsStore()
+    {
+        EdgeDoorbellClient.ClientCertBytesLoader = WindowsEdgeCredentialProtector.LoadOrMigratePfxBytes;
+    }
 
     public static EdgeRelaySettings Load()
     {
@@ -22,6 +27,7 @@ internal static partial class EdgeSettingsStore
         string url = string.Empty;
         string token = string.Empty;
         bool localStandby = false;
+        bool needsMigration = false;
         foreach (string line in File.ReadAllLines(ConfigPath))
         {
             int sep = line.IndexOf('=');
@@ -29,11 +35,28 @@ internal static partial class EdgeSettingsStore
             string key = line[..sep].Trim();
             string val = line[(sep + 1)..].Trim();
             if (key == "base_url") url = val;
-            else if (key == "issue_token_dpapi") token = UnprotectDpapiBase64(val);
-            else if (key == "issue_token" && string.IsNullOrEmpty(token)) token = val;
-            else if (key == "local_standby_enabled") localStandby = val == "1" || string.Equals(val, "true", StringComparison.OrdinalIgnoreCase);
+            else if (key == "issue_token_dpapi")
+            {
+                if (WindowsEdgeCredentialProtector.TryUnprotectString(val, out string decoded, out bool usedLegacy))
+                {
+                    token = decoded;
+                    if (usedLegacy) needsMigration = true;
+                }
+            }
+            else if (key == "issue_token")
+            {
+                needsMigration = true;
+                if (string.IsNullOrEmpty(token)) token = val;
+            }
+            else if (key == "local_standby_enabled")
+                localStandby = val == "1" || string.Equals(val, "true", StringComparison.OrdinalIgnoreCase);
         }
-        return new EdgeRelaySettings(url, token, localStandby);
+        var loaded = new EdgeRelaySettings(url, token, localStandby);
+        if (needsMigration)
+        {
+            try { Save(loaded); } catch { }
+        }
+        return loaded;
     }
 
     public static void Save(EdgeRelaySettings settings)
@@ -45,101 +68,18 @@ internal static partial class EdgeSettingsStore
             if (File.Exists(ConfigPath)) File.Delete(ConfigPath);
             return;
         }
-        string protectedToken = string.IsNullOrEmpty(token) ? string.Empty : ProtectDpapiBase64(token);
+        string protectedToken = string.IsNullOrEmpty(token) ? string.Empty : WindowsEdgeCredentialProtector.ProtectString(token);
         File.WriteAllLines(ConfigPath, [$"base_url={url}", $"issue_token_dpapi={protectedToken}", $"local_standby_enabled={(settings.LocalStandbyListenerEnabled ? "1" : "0")}"]);
     }
 
-    private static unsafe string ProtectDpapiBase64(string plain)
-    {
-        byte[] raw = Encoding.UTF8.GetBytes(plain);
-        fixed (byte* pIn = raw)
-        {
-            var inBlob = new DATA_BLOB { cbData = (uint)raw.Length, pbData = (nint)pIn };
-            if (!CryptProtectData(in inBlob, null, nint.Zero, nint.Zero, nint.Zero, CryptProtectUiForbidden, out DATA_BLOB outBlob))
-                return string.Empty;
-            try
-            {
-                byte[] cipher = new byte[outBlob.cbData];
-                Marshal.Copy(outBlob.pbData, cipher, 0, cipher.Length);
-                return Convert.ToBase64String(cipher);
-            }
-            finally { _ = LocalFree(outBlob.pbData); }
-        }
-    }
+    internal static string UnprotectDpapiBase64(string b64) =>
+        WindowsEdgeCredentialProtector.TryUnprotectString(b64, out string plain, out _) ? plain : string.Empty;
 
-    internal static unsafe string UnprotectDpapiBase64(string b64)
-    {
-        if (string.IsNullOrWhiteSpace(b64)) return string.Empty;
-        try
-        {
-            byte[] cipher = Convert.FromBase64String(b64);
-            fixed (byte* pIn = cipher)
-            {
-                var inBlob = new DATA_BLOB { cbData = (uint)cipher.Length, pbData = (nint)pIn };
-                if (!CryptUnprotectData(in inBlob, nint.Zero, nint.Zero, nint.Zero, nint.Zero, CryptProtectUiForbidden, out DATA_BLOB outBlob))
-                    return string.Empty;
-                try
-                {
-                    byte[] plain = new byte[outBlob.cbData];
-                    Marshal.Copy(outBlob.pbData, plain, 0, plain.Length);
-                    return Encoding.UTF8.GetString(plain);
-                }
-                finally { _ = LocalFree(outBlob.pbData); }
-            }
-        }
-        catch { return string.Empty; }
-    }
+    internal static byte[] ProtectBytes(byte[] plain) =>
+        WindowsEdgeCredentialProtector.ProtectBytes(plain, WindowsEdgeCredentialProtector.TokenEntropy);
 
-    internal static unsafe byte[] ProtectBytes(byte[] plain)
-    {
-        if (plain.Length == 0) return [];
-        fixed (byte* pIn = plain)
-        {
-            var inBlob = new DATA_BLOB { cbData = (uint)plain.Length, pbData = (nint)pIn };
-            if (!CryptProtectData(in inBlob, "CovalSecret", nint.Zero, nint.Zero, nint.Zero, CryptProtectUiForbidden, out DATA_BLOB outBlob))
-                return [];
-            try
-            {
-                byte[] cipher = new byte[outBlob.cbData];
-                Marshal.Copy(outBlob.pbData, cipher, 0, cipher.Length);
-                return cipher;
-            }
-            finally { _ = LocalFree(outBlob.pbData); }
-        }
-    }
-
-    internal static unsafe bool TryUnprotectBytes(byte[] cipher, out byte[] plain)
-    {
-        plain = [];
-        if (cipher.Length == 0) return false;
-        fixed (byte* pIn = cipher)
-        {
-            var inBlob = new DATA_BLOB { cbData = (uint)cipher.Length, pbData = (nint)pIn };
-            if (!CryptUnprotectData(in inBlob, nint.Zero, nint.Zero, nint.Zero, nint.Zero, CryptProtectUiForbidden, out DATA_BLOB outBlob))
-                return false;
-            try
-            {
-                plain = new byte[outBlob.cbData];
-                Marshal.Copy(outBlob.pbData, plain, 0, plain.Length);
-                return true;
-            }
-            finally { _ = LocalFree(outBlob.pbData); }
-        }
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct DATA_BLOB { public uint cbData; public nint pbData; }
-
-    [LibraryImport("crypt32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool CryptProtectData(in DATA_BLOB pDataIn, string? szDataDescr, nint pOptionalEntropy, nint pvReserved, nint pPromptStruct, uint dwFlags, out DATA_BLOB pDataOut);
-
-    [LibraryImport("crypt32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool CryptUnprotectData(in DATA_BLOB pDataIn, nint ppszDataDescr, nint pOptionalEntropy, nint pvReserved, nint pPromptStruct, uint dwFlags, out DATA_BLOB pDataOut);
-
-    [LibraryImport("kernel32.dll")]
-    private static partial nint LocalFree(nint hMem);
+    internal static bool TryUnprotectBytes(byte[] cipher, out byte[] plain) =>
+        WindowsEdgeCredentialProtector.TryUnprotectBytes(cipher, out plain, out _, WindowsEdgeCredentialProtector.TokenEntropy);
 
     public static Border BuildEdgeSettingsCard()
     {
@@ -190,11 +130,11 @@ internal static partial class EdgeSettingsStore
             PlaceholderText = "https://your-service.example.com",
             Text = current.BaseUrl
         };
+        // Security: never pre-fill decrypted token plaintext into PasswordBox.
         var tokenBox = new PasswordBox
         {
             Header = "访问令牌（可选）",
-            PlaceholderText = "仅在启用自定义唤醒服务时填写",
-            Password = current.IssueToken
+            PlaceholderText = string.IsNullOrEmpty(current.IssueToken) ? EmptyTokenPlaceholder : SavedTokenPlaceholder
         };
         var localStandbyToggle = new ToggleSwitch
         {
@@ -221,7 +161,11 @@ internal static partial class EdgeSettingsStore
                 statusText.Text = "服务地址必须以 https:// 开头";
                 return;
             }
-            Save(new EdgeRelaySettings(trimmedUrl, tokenBox.Password, localStandbyToggle.IsOn));
+            string effectiveToken = string.IsNullOrEmpty(tokenBox.Password) ? current.IssueToken : tokenBox.Password;
+            current = new EdgeRelaySettings(trimmedUrl, effectiveToken, localStandbyToggle.IsOn);
+            Save(current);
+            tokenBox.Password = string.Empty;
+            tokenBox.PlaceholderText = string.IsNullOrEmpty(current.IssueToken) ? EmptyTokenPlaceholder : SavedTokenPlaceholder;
             statusText.Text = string.IsNullOrEmpty(trimmedUrl) ? "已清空并切回纯局域网模式" : "已保存自托管配置";
             summaryText.Text = string.IsNullOrEmpty(trimmedUrl) ? "未配置（纯局域网与近场蓝牙模式）" : "已配置自托管远程唤醒服务";
         };
@@ -238,9 +182,10 @@ internal static partial class EdgeSettingsStore
             statusText.Text = "正在检测服务连通性...";
             try
             {
+                string effectiveToken = string.IsNullOrEmpty(tokenBox.Password) ? current.IssueToken : tokenBox.Password;
                 string? pfxPath = EdgeDoorbellClient.ResolveClientCertPath(AppLocalState.GetDataDir());
                 using EdgeDoorbellClient client = EdgeDoorbellClient.CreateWithOptionalPfx(pfxPath);
-                (bool ok, int code) = await client.CheckHealthDetailedAsync(uri, tokenBox.Password);
+                (bool ok, int code) = await client.CheckHealthDetailedAsync(uri, effectiveToken);
                 statusText.Text = ok
                     ? $"连通测试成功（HTTP {code}），双向认证已通过"
                     : $"服务拒绝访问（HTTP {code}），请检查令牌或客户端证书（证书={(pfxPath is not null ? "存在" : "缺失")}）";
@@ -257,7 +202,9 @@ internal static partial class EdgeSettingsStore
         {
             urlBox.Text = string.Empty;
             tokenBox.Password = string.Empty;
-            Save(new EdgeRelaySettings(string.Empty, string.Empty, localStandbyToggle.IsOn));
+            tokenBox.PlaceholderText = EmptyTokenPlaceholder;
+            current = new EdgeRelaySettings(string.Empty, string.Empty, localStandbyToggle.IsOn);
+            Save(current);
             statusText.Text = "已清空并切回纯局域网模式";
             summaryText.Text = "未配置（纯局域网与近场蓝牙模式）";
         };

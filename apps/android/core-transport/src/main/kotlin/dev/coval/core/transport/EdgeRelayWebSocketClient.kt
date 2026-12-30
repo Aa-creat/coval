@@ -259,8 +259,7 @@ class EdgeRelayWebSocketClient(
 
     private fun buildSslSocketFactory(pfxFile: File?): SSLSocketFactory {
         if (pfxFile == null || !pfxFile.exists()) return SSLSocketFactory.getDefault() as SSLSocketFactory
-        val ks = KeyStore.getInstance("PKCS12")
-        FileInputStream(pfxFile).use { ks.load(it, charArrayOf()) }
+        val ks = EdgeDoorbellClient.loadClientKeyStore(pfxFile)
         val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
         kmf.init(ks, charArrayOf())
         val ctx = SSLContext.getInstance("TLS")

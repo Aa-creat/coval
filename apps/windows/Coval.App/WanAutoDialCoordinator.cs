@@ -205,7 +205,7 @@ internal static class WanAutoDialCoordinator
             string? pfxPath = EdgeDoorbellClient.ResolveClientCertPath(AppLocalState.GetDataDir());
             if (pfxPath is not null)
             {
-                cert = X509CertificateLoader.LoadPkcs12FromFile(pfxPath, string.Empty, X509KeyStorageFlags.UserKeySet);
+                cert = EdgeDoorbellClient.LoadClientCertificate(pfxPath);
                 ws.Options.ClientCertificates.Add(cert);
             }
             if (!string.IsNullOrWhiteSpace(issueToken))

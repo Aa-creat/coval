@@ -54,6 +54,12 @@ public sealed class EdgeDoorbellClient : IDisposable
         _ownedCert = ownedCert;
     }
 
+    /// <summary>
+    /// Optional platform hook for decrypting/migrating protected client PFX files
+    /// (e.g., Windows CVDP1 DPAPI wrapper) before PKCS12 parsing.
+    /// </summary>
+    public static Func<string, byte[]>? ClientCertBytesLoader { get; set; }
+
     public static EdgeDoorbellClient CreateWithOptionalPfx(string? pfxPath, string password = "")
     {
         (HttpClient http, X509Certificate2? cert) = CreateHttpClientAndCert(pfxPath, password);
@@ -75,16 +81,21 @@ public sealed class EdgeDoorbellClient : IDisposable
         return null;
     }
 
+    public static X509Certificate2 LoadClientCertificate(string pfxPath, string password = "")
+    {
+        byte[] pfxBytes = ClientCertBytesLoader is not null
+            ? ClientCertBytesLoader(pfxPath)
+            : File.ReadAllBytes(pfxPath);
+        return X509CertificateLoader.LoadPkcs12(pfxBytes, password, X509KeyStorageFlags.UserKeySet);
+    }
+
     private static (HttpClient Http, X509Certificate2? Cert) CreateHttpClientAndCert(string? pfxPath, string password)
     {
         var handler = new HttpClientHandler { ClientCertificateOptions = ClientCertificateOption.Manual };
         X509Certificate2? cert = null;
         if (!string.IsNullOrWhiteSpace(pfxPath) && File.Exists(pfxPath))
         {
-            cert = X509CertificateLoader.LoadPkcs12FromFile(
-                pfxPath,
-                password,
-                X509KeyStorageFlags.UserKeySet);
+            cert = LoadClientCertificate(pfxPath, password);
             handler.ClientCertificates.Add(cert);
         }
         var http = new HttpClient(handler, disposeHandler: true) { Timeout = TimeSpan.FromSeconds(15) };
