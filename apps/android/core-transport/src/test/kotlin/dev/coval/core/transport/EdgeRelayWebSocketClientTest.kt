@@ -1,8 +1,10 @@
 package dev.coval.core.transport
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EdgeRelayWebSocketClientTest {
@@ -25,12 +27,58 @@ class EdgeRelayWebSocketClientTest {
     }
 
     @Test
-    fun sanitizeBearerHeaderBlocksCrlfInjection() {
+    fun sanitizeBearerHeaderBlocksAllControlCharactersIncludingLeadingAndTrailing() {
+        assertNull(EdgeRelayWebSocketClient.sanitizeBearerHeader(null))
         assertNull(EdgeRelayWebSocketClient.sanitizeBearerHeader("   "))
         assertEquals("tok_123", EdgeRelayWebSocketClient.sanitizeBearerHeader("  tok_123  "))
-        assertThrows(IllegalArgumentException::class.java) {
-            EdgeRelayWebSocketClient.sanitizeBearerHeader("tok\r\nEvil: 1")
+
+        val badTokens = listOf(
+            "tok\r\nEvil: 1",
+            "tok\r\n",
+            "\ntok",
+            "tok\u0000x",
+            "tok\u000bx",
+            "tok\u000cx",
+            "tok\tx",
+            "tok\u007f"
+        )
+        for (bad in badTokens) {
+            assertThrows(IllegalArgumentException::class.java) {
+                EdgeRelayWebSocketClient.sanitizeBearerHeader(bad)
+            }
         }
+    }
+
+    @Test
+    fun frameGuardsEnforce4MiBLimitAndRfc6455ControlFrameRules() {
+        // Outbound plaintext size boundary (4 MiB minus 28-byte AES-GCM nonce+tag overhead)
+        EdgeRelayWebSocketClient.validateOutboundPlaintextSize(EdgeRelayWebSocketClient.MAX_FRAME_BYTES - 28)
+        assertThrows(IllegalArgumentException::class.java) {
+            EdgeRelayWebSocketClient.validateOutboundPlaintextSize(EdgeRelayWebSocketClient.MAX_FRAME_BYTES - 27)
+        }
+
+        // Outbound control frame <= 125 bytes
+        EdgeRelayWebSocketClient.validateOutboundFrame(0x09, 125)
+        assertThrows(IllegalArgumentException::class.java) {
+            EdgeRelayWebSocketClient.validateOutboundFrame(0x09, 126)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            EdgeRelayWebSocketClient.validateOutboundFrame(0x02, EdgeRelayWebSocketClient.MAX_FRAME_BYTES + 1)
+        }
+
+        // Incoming frame header: control frame must have fin=true and len <= 125; data frame <= 4 MiB
+        assertTrue(EdgeRelayWebSocketClient.isValidIncomingFrameHeader(0x09, fin = true, len = 125))
+        assertFalse(EdgeRelayWebSocketClient.isValidIncomingFrameHeader(0x09, fin = true, len = 126))
+        assertFalse(EdgeRelayWebSocketClient.isValidIncomingFrameHeader(0x09, fin = false, len = 4))
+        assertFalse(EdgeRelayWebSocketClient.isValidIncomingFrameHeader(0x08, fin = false, len = 2))
+        assertTrue(EdgeRelayWebSocketClient.isValidIncomingFrameHeader(0x02, fin = false, len = 1024))
+        assertFalse(
+            EdgeRelayWebSocketClient.isValidIncomingFrameHeader(
+                0x02,
+                fin = true,
+                len = EdgeRelayWebSocketClient.MAX_FRAME_BYTES.toLong() + 1L
+            )
+        )
     }
 
     @Test

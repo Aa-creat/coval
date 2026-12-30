@@ -56,10 +56,29 @@ class EdgeRelayWebSocketClient(
         }
 
         internal fun sanitizeBearerHeader(token: String?): String? {
-            if (token.isNullOrBlank()) return null
-            val trimmed = token.trim()
-            require(trimmed.none { it == '\r' || it == '\n' }) { "Bearer token cannot contain CR/LF." }
-            return trimmed
+            if (token == null) return null
+            require(token.none { it.code < 0x20 || it.code == 0x7f }) {
+                "Bearer token cannot contain ASCII control characters."
+            }
+            val trimmed = token.trim(' ')
+            return trimmed.ifEmpty { null }
+        }
+
+        internal fun isValidIncomingFrameHeader(opcode: Int, fin: Boolean, len: Long): Boolean {
+            if (len < 0 || len > MAX_FRAME_BYTES) return false
+            if ((opcode and 0x08) != 0 && (!fin || len > MAX_CONTROL_FRAME_BYTES)) return false
+            return true
+        }
+
+        internal fun validateOutboundPlaintextSize(plainSizeBytes: Int) {
+            require(plainSizeBytes in 0..(MAX_FRAME_BYTES - 28)) { "Relay frame exceeds 4 MiB limit." }
+        }
+
+        internal fun validateOutboundFrame(opcode: Int, payloadSize: Int) {
+            require(payloadSize in 0..MAX_FRAME_BYTES) { "WS frame exceeds 4 MiB limit." }
+            if ((opcode and 0x08) != 0) {
+                require(payloadSize <= MAX_CONTROL_FRAME_BYTES) { "WS control frame exceeds 125 bytes." }
+            }
         }
     }
 
@@ -157,8 +176,7 @@ class EdgeRelayWebSocketClient(
                 } else if (len == 127L) {
                     len = input.readLong()
                 }
-                if (len < 0 || len > MAX_FRAME_BYTES) break
-                if ((opcode and 0x08) != 0 && (!fin || len > MAX_CONTROL_FRAME_BYTES)) break
+                if (!isValidIncomingFrameHeader(opcode, fin, len)) break
                 val maskKey = if (masked) ByteArray(4).also { input.readFully(it) } else null
                 val payload = ByteArray(len.toInt())
                 input.readFully(payload)
@@ -208,7 +226,7 @@ class EdgeRelayWebSocketClient(
         if (closed.get()) return false
         return runCatching {
             val plainBytes = plaintextJson.toByteArray(Charsets.UTF_8)
-            require(plainBytes.size <= MAX_FRAME_BYTES - 28) { "Relay frame exceeds 4 MiB limit." }
+            validateOutboundPlaintextSize(plainBytes.size)
             val cipher = encryptFrame(plainBytes)
             sendRawFrame(0x02, cipher)
             true
@@ -229,10 +247,7 @@ class EdgeRelayWebSocketClient(
     }
 
     private fun sendRawFrame(opcode: Int, payload: ByteArray) {
-        require(payload.size <= MAX_FRAME_BYTES) { "WS frame exceeds 4 MiB limit." }
-        if ((opcode and 0x08) != 0) {
-            require(payload.size <= MAX_CONTROL_FRAME_BYTES) { "WS control frame exceeds 125 bytes." }
-        }
+        validateOutboundFrame(opcode, payload.size)
         val out = outStream ?: error("Not connected")
         val mask = ByteArray(4).also { secureRandom.nextBytes(it) }
         val header = ByteArrayOutputStream(14)
