@@ -30,6 +30,10 @@ class_name = "SignalBoxDO"
 name = "DEVICE_REGISTRY_DO"
 class_name = "DeviceRegistryDO"
 
+[[durable_objects.bindings]]
+name = "QUICK_PAIR_DO"
+class_name = "QuickPairDurableObject"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["WakeGateDO", "SignalBoxDO"]
@@ -37,3 +41,7 @@ new_sqlite_classes = ["WakeGateDO", "SignalBoxDO"]
 [[migrations]]
 tag = "v2"
 new_sqlite_classes = ["DeviceRegistryDO"]
+
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["QuickPairDurableObject"]

@@ -10,6 +10,8 @@ const DEVICE_POP_HEADERS = [
   "x-coval-signature",
 ] as const;
 
+const UTF8_ENCODER = new TextEncoder();
+
 export function hasDevicePopHeaders(request: Request): boolean {
   return DEVICE_POP_HEADERS.some((h) => request.headers.has(h));
 }
@@ -29,6 +31,17 @@ function toStandardBase64(bytes: Uint8Array): string {
   return btoa(bin);
 }
 
+export async function computeSubjectHashHex(subject: string): Promise<string> {
+  const normalized = subject.trim().toLowerCase();
+  const digest = await crypto.subtle.digest("SHA-256", UTF8_ENCODER.encode(normalized));
+  const bytes = new Uint8Array(digest);
+  let hex = "";
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i].toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+
 export interface ParsedDevicePopHeaders {
   deviceId: string;
   alg: string;
@@ -37,8 +50,18 @@ export interface ParsedDevicePopHeaders {
   signatureB64Url: string;
 }
 
+export interface VerifiedDeviceIdentity {
+  deviceId: string;
+  subject: string;
+  alg?: string;
+}
+
 export type DevicePopHeaderCheck =
   | { ok: true; parsed: ParsedDevicePopHeaders }
+  | { ok: false; response: Response };
+
+export type DevicePopVerifyResult =
+  | { ok: true; identity: VerifiedDeviceIdentity }
   | { ok: false; response: Response };
 
 export function validateDevicePopHeaders(
@@ -66,21 +89,21 @@ export function validateDevicePopHeaders(
   };
 }
 
-export async function verifyDevicePopAuth(
+export async function verifyDevicePopAuthWithIdentity(
   request: Request,
   pathname: string,
   bodyBytes: Uint8Array,
   deviceRegistryDo?: DurableObjectNamespace,
   preValidated?: ParsedDevicePopHeaders,
-): Promise<Response | null> {
+): Promise<DevicePopVerifyResult> {
   let parsed = preValidated;
   if (!parsed) {
     const checked = validateDevicePopHeaders(request, deviceRegistryDo);
-    if (!checked.ok) return checked.response;
+    if (!checked.ok) return { ok: false, response: checked.response };
     parsed = checked.parsed;
   }
   if (!deviceRegistryDo) {
-    return secureJson({ error: "device_registry_not_configured" }, 503);
+    return { ok: false, response: secureJson({ error: "device_registry_not_configured" }, 503) };
   }
 
   const doHeaders: Record<string, string> = { "Content-Type": "application/json" };
@@ -104,17 +127,53 @@ export async function verifyDevicePopAuth(
       }),
     }),
   );
-  if (verifyRes.ok) return null;
+  if (verifyRes.ok) {
+    let deviceId = parsed.deviceId.toLowerCase();
+    let subject = "";
+    let alg: string | undefined = parsed.alg;
+    try {
+      const okBody = (await verifyRes.json()) as Record<string, unknown>;
+      if (typeof okBody.deviceId === "string" && okBody.deviceId.trim().length > 0) {
+        deviceId = okBody.deviceId.trim().toLowerCase();
+      }
+      if (typeof okBody.subject === "string") {
+        subject = okBody.subject.trim();
+      }
+      if (typeof okBody.alg === "string" && okBody.alg.trim().length > 0) {
+        alg = okBody.alg.trim();
+      }
+    } catch {
+      // Preserve fallback deviceId if verify endpoint returned empty body.
+    }
+    return { ok: true, identity: { deviceId, subject, alg } };
+  }
 
   let errBody: Record<string, unknown> = { error: "unauthorized" };
   try {
-    const parsed = (await verifyRes.json()) as Record<string, unknown>;
-    if (parsed && typeof parsed === "object") errBody = parsed;
+    const parsedErr = (await verifyRes.json()) as Record<string, unknown>;
+    if (parsedErr && typeof parsedErr === "object") errBody = parsedErr;
   } catch {
     // Keep generic error payload if DO returned non-JSON.
   }
   const extraHeaders: Record<string, string> = {};
   const retryAfter = verifyRes.headers.get("Retry-After");
   if (retryAfter) extraHeaders["Retry-After"] = retryAfter;
-  return secureJson(errBody, verifyRes.status, extraHeaders);
+  return { ok: false, response: secureJson(errBody, verifyRes.status, extraHeaders) };
+}
+
+export async function verifyDevicePopAuth(
+  request: Request,
+  pathname: string,
+  bodyBytes: Uint8Array,
+  deviceRegistryDo?: DurableObjectNamespace,
+  preValidated?: ParsedDevicePopHeaders,
+): Promise<Response | null> {
+  const result = await verifyDevicePopAuthWithIdentity(
+    request,
+    pathname,
+    bodyBytes,
+    deviceRegistryDo,
+    preValidated,
+  );
+  return result.ok ? null : result.response;
 }
