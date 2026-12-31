@@ -76,7 +76,10 @@ public sealed class EdgeEnrollmentCoordinator
 
     /// <summary>
     /// Revokes a device under the same account via per-device PoP authentication and invokes
-    /// <paramref name="onLocalRevoked"/> only when the server confirms revocation.
+    /// <paramref name="onLocalRevoked"/> with the normalized lowercase 64-hex device ID only when
+    /// the server confirms revocation. Callers must ensure <paramref name="onLocalRevoked"/> does
+    /// not throw; because remote revocation is already committed when <see cref="EdgeRevokeOutcome.Ok"/>
+    /// is <see langword="true"/>, an unhandled callback exception would otherwise obscure the confirmed outcome.
     /// </summary>
     public async Task<EdgeRevokeOutcome> RevokeDeviceAsync(
         string baseUrl,
@@ -97,7 +100,10 @@ public sealed class EdgeEnrollmentCoordinator
 
         if (outcome.Ok)
         {
-            string normalizedId = outcome.Record?.DeviceId ?? targetDeviceId.Trim().ToLowerInvariant();
+            string rawId = string.IsNullOrWhiteSpace(outcome.Record?.DeviceId)
+                ? targetDeviceId
+                : outcome.Record!.DeviceId;
+            string normalizedId = rawId.Trim().ToLowerInvariant();
             onLocalRevoked?.Invoke(normalizedId);
         }
 

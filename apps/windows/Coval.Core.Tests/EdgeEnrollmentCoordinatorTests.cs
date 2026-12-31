@@ -118,17 +118,37 @@ public sealed class EdgeEnrollmentCoordinatorTests
     }
 
     [Fact]
-    public async Task RevokeDeviceAsync_InvokesLocalCallbackOnlyOnServerSuccess()
+    public async Task RevokeDeviceAsync_SignsPopHeadersAndInvokesLocalCallbackOnlyOnServerSuccess()
     {
         using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        byte[] spki = key.ExportSubjectPublicKeyInfo();
         string targetId = new('b', 64);
         int callCount = 0;
 
-        var handler = new InspectingHandler((_, _) =>
+        var handler = new InspectingHandler((req, body) =>
         {
             callCount++;
+            Assert.Equal(HttpMethod.Post, req.Method);
+            Assert.Equal("/v1/devices/revoke", req.RequestUri?.AbsolutePath);
+            Assert.False(req.Headers.Contains(EdgeAccountDirectoryClient.AccessJwtHeaderName));
+
+            var headers = new EdgeDeviceRequestHeaders(
+                req.Headers.GetValues(EdgeDeviceRequestHeaders.HeaderDeviceId).Single(),
+                req.Headers.GetValues(EdgeDeviceRequestHeaders.HeaderKeyAlg).Single(),
+                long.Parse(req.Headers.GetValues(EdgeDeviceRequestHeaders.HeaderTimestamp).Single()),
+                req.Headers.GetValues(EdgeDeviceRequestHeaders.HeaderNonce).Single(),
+                req.Headers.GetValues(EdgeDeviceRequestHeaders.HeaderSignature).Single());
+
+            EdgeDeviceAuthVerifyResult verified = EdgeDeviceAuthSigner.Verify(
+                headers, "POST", "/v1/devices/revoke", body, spki, FixedNowMs);
+            Assert.True(verified.IsValid);
+
+            using JsonDocument doc = JsonDocument.Parse(body);
+            Assert.Equal(targetId, doc.RootElement.GetProperty("deviceId").GetString());
+            Assert.Equal(callCount == 1 ? "lost_device" : "retry", doc.RootElement.GetProperty("reason").GetString());
+
             return callCount == 1
-                ? JsonResponse(HttpStatusCode.OK, $"{{\"ok\":true,\"record\":{{\"deviceId\":\"{targetId}\",\"alg\":\"ES256\",\"spkiBase64\":\"AAAA\",\"subject\":\"u\",\"enrolledAtMs\":1,\"revokedAtMs\":{FixedNowMs}}}}}")
+                ? JsonResponse(HttpStatusCode.OK, $"{{\"ok\":true,\"record\":{{\"deviceId\":\"  {targetId.ToUpperInvariant()}  \",\"alg\":\"ES256\",\"spkiBase64\":\"AAAA\",\"subject\":\"u\",\"enrolledAtMs\":1,\"revokedAtMs\":{FixedNowMs}}}}}")
                 : JsonResponse(HttpStatusCode.Forbidden, "{\"ok\":false,\"error\":\"forbidden\"}");
         });
 
