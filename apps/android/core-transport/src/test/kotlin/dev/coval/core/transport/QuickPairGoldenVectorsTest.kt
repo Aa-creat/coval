@@ -7,6 +7,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
@@ -77,6 +78,7 @@ class QuickPairGoldenVectorsTest {
     fun algorithmPolicyGoldenCasesMatchExactly() {
         val root = Json.parseToJsonElement(locateVectors().readText()).jsonObject
         val cases = root["algorithmPolicyCases"]!!.jsonArray
+        assertTrue(cases.isNotEmpty())
         for (elem in cases) {
             val c = elem.jsonObject
             val localSupportsPqc = c["localSupportsPqc"]!!.jsonPrimitive.boolean
@@ -90,8 +92,8 @@ class QuickPairGoldenVectorsTest {
             )
 
             assertEquals(c["expectedOk"]!!.jsonPrimitive.boolean, sel.ok)
-            val expectedAlg = c["expectedAlg"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.content
-            val expectedError = c["expectedError"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.content
+            val expectedAlg = c.getValue("expectedAlg").takeUnless { it is JsonNull }?.jsonPrimitive?.content
+            val expectedError = c.getValue("expectedError").takeUnless { it is JsonNull }?.jsonPrimitive?.content
             assertEquals(expectedAlg, sel.selectedAlg)
             assertEquals(expectedError, sel.error)
         }

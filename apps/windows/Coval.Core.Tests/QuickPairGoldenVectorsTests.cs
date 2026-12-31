@@ -69,7 +69,9 @@ public sealed class QuickPairGoldenVectorsTests
     public void AlgorithmPolicyGoldenCasesMatchExactly()
     {
         using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(FindVectorsPath()));
-        foreach (JsonElement c in doc.RootElement.GetProperty("algorithmPolicyCases").EnumerateArray())
+        JsonElement[] cases = doc.RootElement.GetProperty("algorithmPolicyCases").EnumerateArray().ToArray();
+        Assert.NotEmpty(cases);
+        foreach (JsonElement c in cases)
         {
             bool localSupportsPqc = c.GetProperty("localSupportsPqc").GetBoolean();
             bool requirePqc = c.GetProperty("requirePqc").GetBoolean();
