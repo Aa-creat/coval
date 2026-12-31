@@ -115,11 +115,13 @@ test("validateDevicePopHeaders fails closed on missing DO, missing headers, or i
 });
 
 test("verifyDevicePopAuthWithIdentity forwards payload to global shard and normalizes verified identity", async () => {
-  let seenBody: Record<string, unknown> | null = null;
-  let seenIp: string | null = null;
+  const captured: { body: Record<string, unknown> | null; ip: string | null } = {
+    body: null,
+    ip: null,
+  };
   const { ns, getCapturedShard } = createMockRegistryDo(async (req) => {
-    seenIp = req.headers.get("CF-Connecting-IP");
-    seenBody = (await req.json()) as Record<string, unknown>;
+    captured.ip = req.headers.get("CF-Connecting-IP");
+    captured.body = (await req.json()) as Record<string, unknown>;
     return new Response(
       JSON.stringify({
         deviceId: "  ABCDEF0123456789  ",
@@ -138,10 +140,10 @@ test("verifyDevicePopAuthWithIdentity forwards payload to global shard and norma
     ns,
   );
   assert.equal(getCapturedShard(), DEVICE_REGISTRY_SHARD);
-  assert.equal(seenIp, "203.0.113.42");
-  assert.equal(seenBody?.method, "POST");
-  assert.equal(seenBody?.path, "/v1/ticket/issue");
-  assert.equal(seenBody?.bodyB64, btoa('{"targetDeviceId":"peer-1"}'));
+  assert.equal(captured.ip, "203.0.113.42");
+  assert.equal(captured.body?.method, "POST");
+  assert.equal(captured.body?.path, "/v1/ticket/issue");
+  assert.equal(captured.body?.bodyB64, btoa('{"targetDeviceId":"peer-1"}'));
   assert.equal(res.ok, true);
   if (res.ok) {
     assert.deepEqual(res.identity, {
