@@ -128,20 +128,17 @@ public static class CryptoCapabilitiesCodec
             return false;
         }
 
-        JsonDocument doc;
+        JsonDocument? doc = null;
         try
         {
             var reader = new Utf8JsonReader(utf8Json, new JsonReaderOptions { MaxDepth = 8 });
             doc = JsonDocument.ParseValue(ref reader);
-        }
-        catch (JsonException)
-        {
-            error = "invalid_json";
-            return false;
-        }
+            if (reader.Read())
+            {
+                error = "invalid_json";
+                return false;
+            }
 
-        using (doc)
-        {
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
             {
@@ -189,6 +186,15 @@ public static class CryptoCapabilitiesCodec
 
             capabilities = new CryptoCapabilities(protocolVersion, identityAlgs, kemSuites);
             return true;
+        }
+        catch (JsonException)
+        {
+            error = "invalid_json";
+            return false;
+        }
+        finally
+        {
+            doc?.Dispose();
         }
     }
 

@@ -94,11 +94,21 @@ public sealed class CryptoCapabilitiesCodecTests
     }
 
     [Fact]
-    public void TryParse_RejectsOversizedPayloadAndExcessiveArrayLength()
+    public void TryParse_RejectsOversizedPayloadTrailingTokensAndExcessiveArrayLength()
     {
+        var blankOversized = new string(' ', CryptoCapabilitiesCodec.MaxPayloadBytes + 1);
+        Assert.False(CryptoCapabilitiesCodec.TryParse(blankOversized, out _, out var blankErr));
+        Assert.Equal("empty_payload", blankErr);
+
         var oversized = "{\"pad\":\"" + new string('a', CryptoCapabilitiesCodec.MaxPayloadBytes) + "\"}";
         Assert.False(CryptoCapabilitiesCodec.TryParse(oversized, out _, out var sizeErr));
         Assert.Equal("payload_too_large", sizeErr);
+
+        foreach (var trailing in new[] { "{}{}", "{} 123", "{} trailing" })
+        {
+            Assert.False(CryptoCapabilitiesCodec.TryParse(trailing, out _, out var trailErr));
+            Assert.Equal("invalid_json", trailErr);
+        }
 
         var items = string.Join(",", Enumerable.Repeat("\"ES256\"", CryptoCapabilitiesCodec.MaxAlgorithmsPerList + 1));
         var tooManyJson = $"{{\"identityAlgs\":[{items}],\"kemSuites\":[\"X25519\"]}}";
