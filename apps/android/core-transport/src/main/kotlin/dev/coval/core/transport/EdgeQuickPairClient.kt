@@ -9,11 +9,12 @@ import javax.net.ssl.HttpsURLConnection
 
 @Serializable
 private data class EdgeQuickPairCreateRequestDto(
+    val requestId: String,
     val targetDeviceId: String,
-    val ephemeralPubKeyB64: String,
+    val callerEphemeralPubKeyB64: String,
     val alg: String = EdgeQuickPairClient.ALG_X25519,
-    val ttlSec: Int? = null,
-    val initiatorLabel: String? = null,
+    val ttlMs: Int? = null,
+    val callerLabel: String? = null,
 )
 
 @Serializable
@@ -25,22 +26,21 @@ private data class EdgeQuickPairAcceptRequestDto(
 )
 
 @Serializable
-private data class EdgeQuickPairRejectRequestDto(
+private data class EdgeQuickPairActionRequestDto(
     val requestId: String,
-    val action: String,
 )
 
 @Serializable
 data class EdgeQuickPairItem(
     val requestId: String,
-    val initiatorDeviceId: String,
+    val callerDeviceId: String,
     val targetDeviceId: String,
     val alg: String,
     val status: String,
     val createdAtMs: Long,
     val expiresAtMs: Long,
-    val initiatorLabel: String? = null,
-    val initiatorEphemeralPubKeyB64: String? = null,
+    val callerLabel: String? = null,
+    val callerEphemeralPubKeyB64: String? = null,
     val responderEphemeralPubKeyB64: String? = null,
     val kemCiphertextB64: String? = null,
 )
@@ -48,6 +48,7 @@ data class EdgeQuickPairItem(
 @Serializable
 private data class EdgeQuickPairCreateResponseDto(
     val ok: Boolean = false,
+    val request: EdgeQuickPairItem? = null,
     val requestId: String? = null,
     val expiresAtMs: Long? = null,
     val error: String? = null,
@@ -73,6 +74,7 @@ data class EdgeQuickPairCreateOutcome(
     val ok: Boolean,
     val requestId: String? = null,
     val expiresAtMs: Long? = null,
+    val request: EdgeQuickPairItem? = null,
     val error: String? = null,
 )
 
@@ -107,8 +109,8 @@ fun interface EdgeQuickPairHttpTransport {
 
 /**
  * HTTPS-only client for same-account cross-network quick-pairing routes
- * (/v1/pair/request, /v1/pair/pending, /v1/pair/accept, /v1/pair/reject, /v1/pair/status)
- * supporting X25519 and hybrid post-quantum X25519MLKEM768 key exchange.
+ * (/v1/pair/request, /v1/pair/pending, /v1/pair/accept, /v1/pair/reject, /v1/pair/cancel, /v1/pair/status)
+ * aligned with spec/edge-doorbell.md §2.7 and quick-pair-store.ts.
  */
 class EdgeQuickPairClient(
     private val defaultPopSigner: EdgeRequestPopSigner? = null,
@@ -116,23 +118,25 @@ class EdgeQuickPairClient(
 ) {
     fun createRequest(
         baseUrl: String,
+        requestId: String,
         targetDeviceId: String,
-        ephemeralPubKeyB64: String,
+        callerEphemeralPubKeyB64: String,
         alg: String = ALG_X25519,
-        ttlSec: Int? = null,
-        initiatorLabel: String? = null,
+        ttlMs: Int? = null,
+        callerLabel: String? = null,
         popSigner: EdgeRequestPopSigner? = null,
     ): EdgeQuickPairCreateOutcome {
         val endpoint = buildEndpointUrl(baseUrl, REQUEST_PATH)
         val signer = resolveSigner(popSigner)
+        val cleanId = validateRequestId(requestId)
         val normTarget = validateHex64(targetDeviceId)
         val cleanAlg = validateAlg(alg)
-        val cleanPub = validateB64Field(ephemeralPubKeyB64, "ephemeralPubKeyB64", 32, 4096)
-        val cleanLabel = validateOptionalLabel(initiatorLabel)
-        if (ttlSec != null) {
-            require(ttlSec in 10..180) { "ttlSec must be in [10, 180]." }
+        val cleanPub = validateBase64UrlField(callerEphemeralPubKeyB64, "callerEphemeralPubKeyB64", 32, 4096)
+        val cleanLabel = validateOptionalLabel(callerLabel)
+        if (ttlMs != null) {
+            require(ttlMs in MIN_TTL_MS..MAX_TTL_MS) { "ttlMs must be in [$MIN_TTL_MS, $MAX_TTL_MS]." }
         }
-        val payload = EdgeQuickPairCreateRequestDto(normTarget, cleanPub, cleanAlg, ttlSec, cleanLabel)
+        val payload = EdgeQuickPairCreateRequestDto(cleanId, normTarget, cleanPub, cleanAlg, ttlMs, cleanLabel)
         val body = json.encodeToString(EdgeQuickPairCreateRequestDto.serializer(), payload)
             .toByteArray(Charsets.UTF_8)
         val resp = sendSigned("POST", endpoint, REQUEST_PATH, body, signer)
@@ -141,9 +145,10 @@ class EdgeQuickPairClient(
         return EdgeQuickPairCreateOutcome(
             statusCode = resp.statusCode,
             ok = ok,
-            requestId = dto?.requestId,
-            expiresAtMs = dto?.expiresAtMs,
-            error = if (ok) null else dto?.error ?: "http_${resp.statusCode}",
+            requestId = dto?.request?.requestId ?: dto?.requestId,
+            expiresAtMs = dto?.request?.expiresAtMs ?: dto?.expiresAtMs,
+            request = dto?.request,
+            error = if (ok) null else resolveError(resp.statusCode, dto != null, dto?.error),
         )
     }
 
@@ -160,7 +165,7 @@ class EdgeQuickPairClient(
             statusCode = resp.statusCode,
             ok = ok,
             requests = dto?.requests.orEmpty(),
-            error = if (ok) null else dto?.error ?: "http_${resp.statusCode}",
+            error = if (ok) null else resolveError(resp.statusCode, dto != null, dto?.error),
         )
     }
 
@@ -176,8 +181,8 @@ class EdgeQuickPairClient(
         val signer = resolveSigner(popSigner)
         val cleanId = validateRequestId(requestId)
         val cleanAlg = validateAlg(alg)
-        val cleanPub = validateB64Field(responderEphemeralPubKeyB64, "responderEphemeralPubKeyB64", 32, 4096)
-        val cleanCt = kemCiphertextB64?.let { validateB64Field(it, "kemCiphertextB64", 32, 8192) }
+        val cleanPub = validateBase64UrlField(responderEphemeralPubKeyB64, "responderEphemeralPubKeyB64", 32, 4096)
+        val cleanCt = validateKemCiphertext(cleanAlg, kemCiphertextB64)
         val payload = EdgeQuickPairAcceptRequestDto(cleanId, cleanPub, cleanAlg, cleanCt)
         val body = json.encodeToString(EdgeQuickPairAcceptRequestDto.serializer(), payload)
             .toByteArray(Charsets.UTF_8)
@@ -189,7 +194,7 @@ class EdgeQuickPairClient(
             ok = ok,
             request = dto?.request,
             status = dto?.status ?: dto?.request?.status,
-            error = if (ok) null else dto?.error ?: "http_${resp.statusCode}",
+            error = if (ok) null else resolveError(resp.statusCode, dto != null, dto?.error),
         )
     }
 
@@ -199,14 +204,15 @@ class EdgeQuickPairClient(
         action: String,
         popSigner: EdgeRequestPopSigner? = null,
     ): EdgeQuickPairStatusOutcome {
-        val endpoint = buildEndpointUrl(baseUrl, REJECT_PATH)
+        require(action == "reject" || action == "cancel") { "action must be 'reject' or 'cancel'." }
+        val routePath = if (action == "reject") REJECT_PATH else CANCEL_PATH
+        val endpoint = buildEndpointUrl(baseUrl, routePath)
         val signer = resolveSigner(popSigner)
         val cleanId = validateRequestId(requestId)
-        require(action == "reject" || action == "cancel") { "action must be 'reject' or 'cancel'." }
-        val payload = EdgeQuickPairRejectRequestDto(cleanId, action)
-        val body = json.encodeToString(EdgeQuickPairRejectRequestDto.serializer(), payload)
+        val payload = EdgeQuickPairActionRequestDto(cleanId)
+        val body = json.encodeToString(EdgeQuickPairActionRequestDto.serializer(), payload)
             .toByteArray(Charsets.UTF_8)
-        val resp = sendSigned("POST", endpoint, REJECT_PATH, body, signer)
+        val resp = sendSigned("POST", endpoint, routePath, body, signer)
         val dto = parseOrNull(resp.bodyText, EdgeQuickPairStatusResponseDto.serializer())
         val ok = resp.statusCode in 200..299 && (dto?.ok == true)
         return EdgeQuickPairStatusOutcome(
@@ -214,7 +220,7 @@ class EdgeQuickPairClient(
             ok = ok,
             request = dto?.request,
             status = dto?.status ?: dto?.request?.status,
-            error = if (ok) null else dto?.error ?: "http_${resp.statusCode}",
+            error = if (ok) null else resolveError(resp.statusCode, dto != null, dto?.error),
         )
     }
 
@@ -236,7 +242,7 @@ class EdgeQuickPairClient(
             ok = ok,
             request = dto?.request,
             status = dto?.status ?: dto?.request?.status,
-            error = if (ok) null else dto?.error ?: "http_${resp.statusCode}",
+            error = if (ok) null else resolveError(resp.statusCode, dto != null, dto?.error),
         )
     }
 
@@ -270,7 +276,11 @@ class EdgeQuickPairClient(
         const val PENDING_PATH = "/v1/pair/pending"
         const val ACCEPT_PATH = "/v1/pair/accept"
         const val REJECT_PATH = "/v1/pair/reject"
+        const val CANCEL_PATH = "/v1/pair/cancel"
         const val STATUS_PATH = "/v1/pair/status"
+        const val MIN_TTL_MS = 10_000
+        const val MAX_TTL_MS = 180_000
+        private const val MAX_ERROR_LENGTH = 128
         private const val JSON_CONTENT_TYPE = "application/json; charset=utf-8"
 
         private val json = Json {
@@ -279,12 +289,12 @@ class EdgeQuickPairClient(
         }
 
         private fun buildEndpointUrl(baseUrl: String, pathAndQuery: String): String {
-            val trimmed = baseUrl.trim()
-            val uri = runCatching { URI(trimmed) }.getOrNull()
-            require(uri != null && uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()) {
-                "Edge baseUrl must be a valid https:// URL."
+            val root = EdgeEnrollmentHttpClient.validateBaseUrl(baseUrl, allowLoopbackHttp = false)
+            val uri = URI(root)
+            require(uri.rawPath == "/") {
+                "Edge baseUrl must be a root HTTPS origin without a path prefix."
             }
-            return trimmed.trimEnd('/') + pathAndQuery
+            return root + pathAndQuery.removePrefix("/")
         }
 
         private fun validateAlg(alg: String): String {
@@ -292,6 +302,12 @@ class EdgeQuickPairClient(
                 "Unsupported quick-pair algorithm: $alg"
             }
             return alg
+        }
+
+        private fun validateKemCiphertext(alg: String, kemCiphertextB64: String?): String? {
+            if (kemCiphertextB64 == null) return null
+            require(alg != ALG_X25519) { "kemCiphertextB64 is not allowed when alg is X25519." }
+            return validateBase64UrlField(kemCiphertextB64, "kemCiphertextB64", 32, 8192)
         }
 
         private fun validateHex64(deviceId: String): String {
@@ -303,32 +319,41 @@ class EdgeQuickPairClient(
         }
 
         private fun validateRequestId(requestId: String): String {
-            val trimmed = requestId.trim()
-            require(
-                trimmed.length in 8..128 &&
-                    trimmed.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_' },
-            ) { "requestId contains invalid characters." }
-            return trimmed
+            val norm = requestId.trim().lowercase()
+            require(norm.length in 32..64 && norm.all { it in '0'..'9' || it in 'a'..'f' }) {
+                "requestId must be 32..64 lowercase hex characters."
+            }
+            return norm
         }
 
-        private fun validateB64Field(value: String, name: String, minLen: Int, maxLen: Int): String {
+        private fun validateBase64UrlField(value: String, name: String, minLen: Int, maxLen: Int): String {
             val trimmed = value.trim()
             require(
                 trimmed.length in minLen..maxLen &&
                     trimmed.all {
-                        it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' ||
-                            it == '-' || it == '_' || it == '+' || it == '/' || it == '='
+                        it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_'
                     },
-            ) { "$name has invalid length or encoding." }
+            ) { "$name must be unpadded base64url with length in [$minLen, $maxLen]." }
             return trimmed
         }
 
         private fun validateOptionalLabel(label: String?): String? {
             if (label == null) return null
             require(label.length <= 64 && label.none { it.code < 0x20 || it.code == 0x7F }) {
-                "initiatorLabel is too long or contains control characters."
+                "callerLabel is too long or contains control characters."
             }
             return label.trim().ifEmpty { null }
+        }
+
+        private fun resolveError(statusCode: Int, parsedDto: Boolean, rawError: String?): String {
+            val cleaned = rawError?.trim()
+                ?.filter { it.code >= 0x20 && it.code != 0x7F }
+                ?.take(MAX_ERROR_LENGTH)
+                ?.trim()
+                ?.ifEmpty { null }
+            if (cleaned != null) return cleaned
+            if (statusCode in 200..299 && !parsedDto) return "invalid_json_response"
+            return "http_$statusCode"
         }
 
         private val DefaultHttpsTransport = EdgeQuickPairHttpTransport { method, url, headers, bodyBytes ->
@@ -350,7 +375,9 @@ class EdgeQuickPairClient(
                 }
                 val code = conn.responseCode
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                val text = stream?.use {
+                    EdgeEnrollmentHttpClient.readBoundedUtf8(it, EdgeEnrollmentHttpClient.MAX_RESPONSE_BODY_BYTES)
+                }.orEmpty()
                 EdgeQuickPairHttpRawResponse(code, text)
             } finally {
                 conn.disconnect()
