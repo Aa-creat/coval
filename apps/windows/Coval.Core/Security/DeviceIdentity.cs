@@ -70,6 +70,11 @@ public sealed record TrustedPeerRecord(
     long PairedAtMonoMs,
     string? PairSecretHex = null);
 
+public sealed record TrustRotationResult(
+    bool Rotated,
+    string? ErrorCode = null,
+    TrustedPeerRecord? MigratedRecord = null);
+
 public sealed class TrustStore
 {
     private readonly object _gate = new();
@@ -158,6 +163,39 @@ public sealed class TrustStore
         {
             _trusted.Remove(deviceId);
             _revoked.Add(deviceId);
+        }
+    }
+
+    /// <summary>
+    /// Atomically migrates a trusted peer record from <paramref name="oldDeviceId"/> to
+    /// <paramref name="newDeviceId"/> under the store lock, preserving display name and pair secret.
+    /// </summary>
+    public TrustRotationResult RotateTrusted(string oldDeviceId, string newDeviceId, long monoMs)
+    {
+        if (string.IsNullOrWhiteSpace(oldDeviceId) || string.IsNullOrWhiteSpace(newDeviceId))
+            return new TrustRotationResult(Rotated: false, ErrorCode: "invalid_device_id");
+        if (string.Equals(oldDeviceId, newDeviceId, StringComparison.Ordinal))
+            return new TrustRotationResult(Rotated: false, ErrorCode: "same_device_id");
+
+        lock (_gate)
+        {
+            if (_revoked.Contains(oldDeviceId))
+                return new TrustRotationResult(Rotated: false, ErrorCode: "old_device_revoked");
+            if (!_trusted.TryGetValue(oldDeviceId, out TrustedPeerRecord? oldRecord))
+                return new TrustRotationResult(Rotated: false, ErrorCode: "old_device_not_trusted");
+            if (_revoked.Contains(newDeviceId))
+                return new TrustRotationResult(Rotated: false, ErrorCode: "new_device_revoked");
+            if (_trusted.ContainsKey(newDeviceId))
+                return new TrustRotationResult(Rotated: false, ErrorCode: "new_device_already_trusted");
+
+            var migrated = new TrustedPeerRecord(
+                newDeviceId,
+                oldRecord.DisplayName,
+                monoMs,
+                oldRecord.PairSecretHex);
+            _trusted[newDeviceId] = migrated;
+            _trusted.Remove(oldDeviceId);
+            return new TrustRotationResult(Rotated: true, MigratedRecord: migrated);
         }
     }
 
