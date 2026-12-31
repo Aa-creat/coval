@@ -69,12 +69,12 @@ test("QuickPairHandler supports full X25519MLKEM768 lifecycle with read-once-and
   assert.equal(pendingResp.status, 200);
   const pendingJson = (await pendingResp.json()) as {
     ok: boolean;
-    pending: Array<{ requestId: string; callerEphemeralPubKeyB64?: string; alg: string }>;
+    requests: Array<{ requestId: string; callerEphemeralPubKeyB64?: string; alg: string }>;
   };
   assert.equal(pendingJson.ok, true);
-  assert.equal(pendingJson.pending.length, 1);
-  assert.equal(pendingJson.pending[0].requestId, REQ_ID);
-  assert.equal(pendingJson.pending[0].callerEphemeralPubKeyB64, CALLER_PUB);
+  assert.equal(pendingJson.requests.length, 1);
+  assert.equal(pendingJson.requests[0].requestId, REQ_ID);
+  assert.equal(pendingJson.requests[0].callerEphemeralPubKeyB64, CALLER_PUB);
 
   const acceptResp = await handler.handle(
     jsonReq("/v1/pair/accept", "POST", {
@@ -211,4 +211,26 @@ test("QuickPairHandler validates HTTP methods, body limits, query params, and ra
   );
   assert.equal(limited.status, 429);
   assert.ok(Number(limited.headers.get("retry-after")) >= 1);
+});
+
+test("QuickPairHandler rejects malformed Content-Length and invalid status requestId with 400", async () => {
+  const handler = new QuickPairHandler({ nowMs: () => 1_798_000_000_000 });
+
+  const badReqId = await handler.handle(
+    jsonReq("/v1/pair/status?requestId=not-a-valid-hex-id", "GET"),
+    { subjectHash: SUBJECT_A, deviceId: DEV_CALLER },
+  );
+  assert.equal(badReqId.status, 400);
+  const badReqIdJson = (await badReqId.json()) as { error: string };
+  assert.equal(badReqIdJson.error, "invalid_request_id");
+
+  const badCl = new Request("https://edge.example.com/v1/pair/request", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Content-Length": "12.3" },
+    body: JSON.stringify({ requestId: REQ_ID }),
+  });
+  const badClResp = await handler.handle(badCl, { subjectHash: SUBJECT_A, deviceId: DEV_CALLER });
+  assert.equal(badClResp.status, 400);
+  const badClJson = (await badClResp.json()) as { error: string };
+  assert.equal(badClJson.error, "invalid_content_length");
 });

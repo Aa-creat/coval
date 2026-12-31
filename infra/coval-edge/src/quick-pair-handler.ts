@@ -23,6 +23,8 @@ const QUICK_PAIR_PATH_SET = new Set([
 
 const DEFAULT_MAX_BODY_BYTES = 8_192;
 const HEX_64_RE = /^[0-9a-f]{64}$/;
+const REQUEST_ID_RE = /^[0-9a-f]{32,64}$/;
+const DECIMAL_INT_RE = /^\d+$/;
 const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 export function isQuickPairPath(pathname: string): boolean {
@@ -60,8 +62,12 @@ async function readBoundedJsonObject(
 > {
   const contentLength = request.headers.get("content-length");
   if (contentLength !== null) {
-    const parsedLen = Number(contentLength);
-    if (!Number.isFinite(parsedLen) || parsedLen < 0) {
+    const trimmedLen = contentLength.trim();
+    if (!DECIMAL_INT_RE.test(trimmedLen)) {
+      return { ok: false, status: 400, error: "invalid_content_length" };
+    }
+    const parsedLen = Number(trimmedLen);
+    if (!Number.isSafeInteger(parsedLen)) {
       return { ok: false, status: 400, error: "invalid_content_length" };
     }
     if (parsedLen > maxBytes) {
@@ -186,13 +192,16 @@ export class QuickPairHandler {
 
     if (path === QUICK_PAIR_PENDING_PATH) {
       const pending = this.store.listPendingForTarget(subjectHash, callerDeviceId, nowMs);
-      return secureJson({ ok: true, pending }, 200);
+      return secureJson({ ok: true, requests: pending }, 200);
     }
 
     if (path === QUICK_PAIR_STATUS_PATH) {
       const requestId = url.searchParams.get("requestId")?.trim().toLowerCase() ?? "";
       if (!requestId) {
         return secureJson({ ok: false, error: "missing_request_id" }, 400);
+      }
+      if (!REQUEST_ID_RE.test(requestId)) {
+        return secureJson({ ok: false, error: "invalid_request_id" }, 400);
       }
       const res = this.store.getStatus(subjectHash, requestId, callerDeviceId, nowMs);
       if (!res.ok) return secureJson({ ok: false, error: res.error }, res.status);
