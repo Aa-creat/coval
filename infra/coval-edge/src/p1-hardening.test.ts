@@ -268,19 +268,42 @@ test("WakeGateDO returns 503 when FCM is unconfigured without locking cooldown o
   assert.equal(res2.status, 503);
 });
 
-test("WakeGateDO keeps alarm monotonic and purges storage on alarm", async () => {
+test("WakeGateDO keeps alarm monotonic, recovers from setAlarm throw, and purges storage on alarm", async () => {
   const alarms: number[] = [];
   let deleteAllCalls = 0;
+  let failNextSetAlarm = true;
   const storage = {
-    setAlarm: async (t: number) => { alarms.push(t); },
+    setAlarm: async (t: number) => {
+      if (failNextSetAlarm) {
+        failNextSetAlarm = false;
+        throw new Error("transient_storage_error");
+      }
+      alarms.push(t);
+    },
     deleteAll: async () => { deleteAllCalls++; },
   };
   const origFetch = globalThis.fetch;
+  const origNow = Date.now;
+  let fakeNow = 1_735_600_100_000;
+  Date.now = () => fakeNow;
   let fcmStatus = 500;
   globalThis.fetch = async () => new Response(JSON.stringify({ ok: fcmStatus === 200 }), { status: fcmStatus });
   try {
     const gate = new WakeGateDO({ storage }, { FCM_PROJECT_ID: "test-project", FCM_ACCESS_TOKEN: "tok-fcm" });
-    // First attempt fails transiently -> 60s alarm
+
+    // Transient setAlarm throw must not advance alarmAtMs watermark
+    await assert.rejects(
+      gate.fetch(
+        new Request("https://edge.coval.dev/v1/wake", {
+          method: "POST",
+          body: JSON.stringify({ fcmToken: "tok", nonceHex: "70707070707070707070707070707070", e2eeDoorbellB64: "AQID" }),
+        }),
+      ),
+      /transient_storage_error/,
+    );
+    assert.equal(alarms.length, 0);
+
+    // Retry at the same timestamp succeeds in arming the 60s alarm
     const res1 = await gate.fetch(
       new Request("https://edge.coval.dev/v1/wake", {
         method: "POST",
@@ -289,8 +312,21 @@ test("WakeGateDO keeps alarm monotonic and purges storage on alarm", async () =>
     );
     assert.equal(res1.status, 502);
     assert.equal(alarms.length, 1);
+    assert.equal(alarms[0], fakeNow + 60_000);
 
-    // Second attempt succeeds -> pushes alarm out to 15m cooldown
+    // Shorter or equal targetMs (e.g., slight backward clock skew) must skip setAlarm
+    fakeNow -= 5_000;
+    const resSkew = await gate.fetch(
+      new Request("https://edge.coval.dev/v1/wake", {
+        method: "POST",
+        body: JSON.stringify({ fcmToken: "tok", nonceHex: "78787878787878787878787878787878", e2eeDoorbellB64: "AQID" }),
+      }),
+    );
+    assert.equal(resSkew.status, 502);
+    assert.equal(alarms.length, 1);
+
+    // Subsequent success pushes alarm out to 15m cooldown
+    fakeNow += 6_000;
     fcmStatus = 200;
     const res2 = await gate.fetch(
       new Request("https://edge.coval.dev/v1/wake", {
@@ -306,6 +342,7 @@ test("WakeGateDO keeps alarm monotonic and purges storage on alarm", async () =>
     assert.equal(deleteAllCalls, 1);
   } finally {
     globalThis.fetch = origFetch;
+    Date.now = origNow;
   }
 });
 

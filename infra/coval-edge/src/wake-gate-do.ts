@@ -64,8 +64,8 @@ export class WakeGateDO {
 
   private async scheduleAlarmAtLeast(targetMs: number): Promise<void> {
     if (targetMs > this.alarmAtMs) {
-      this.alarmAtMs = targetMs;
       await this.state.storage.setAlarm(targetMs);
+      this.alarmAtMs = targetMs;
     }
   }
 
