@@ -51,6 +51,30 @@ class QuickPairConsentCoordinatorTest {
     }
 
     @Test
+    fun buildSnapshot_movesPairedLocallyRevokedDeviceToRevokedDevices() {
+        val directory = listOf(
+            AccountDirectoryDeviceSummary(localId, "ES256", false, "This Phone"),
+            AccountDirectoryDeviceSummary(pairedId, "ES256", false, "Work PC"),
+        )
+        val reconciled = AccountDeviceTrustReconciler.reconcile(localId, directory, listOf(pairedId))
+
+        val snap = QuickPairConsentCoordinator.buildSnapshot(
+            localDeviceId = localId,
+            reconciliation = reconciled,
+            pendingItems = emptyList(),
+            locallyRevokedDeviceIds = listOf(pairedId),
+            nowEpochMs = 1_000L,
+        )
+
+        assertTrue(snap.pairedDevices.isEmpty())
+        assertEquals(1, snap.revokedDevices.size)
+        val entry = snap.revokedDevices.single()
+        assertEquals(pairedId, entry.deviceId)
+        assertTrue(entry.isLocallyRevoked)
+        assertFalse(entry.canInitiateQuickPair)
+    }
+
+    @Test
     fun buildSnapshot_filtersInvalidOrExpiredPrompts_setsHybridPqcBadge_andSortsByRemainingMs() {
         val reconciled = AccountDeviceTrustReconciler.reconcile(localId, emptyList(), emptyList())
         val pending = listOf(
@@ -86,6 +110,35 @@ class QuickPairConsentCoordinatorTest {
         assertTrue(second.isHybridPqc)
         assertFalse(second.requiresRePairConfirmation)
         assertEquals("Tablet", second.callerDisplayName)
+    }
+
+    @Test
+    fun buildSnapshot_deduplicatesNormalizedRequestIds_sortsTieLexicographically_filtersBlank_andNormalizesUppercaseIds() {
+        val reconciled = AccountDeviceTrustReconciler.reconcile(localId, emptyList(), emptyList())
+        val pending = listOf(
+            EdgeQuickPairItem("  ABCDEF00000000000000000000000001  ", candidateId.uppercase(), localId.uppercase(), "X25519", "pending", 100L, 5_000L, "Older", callerPub),
+            EdgeQuickPairItem("abcdef00000000000000000000000001", candidateId.uppercase(), localId.uppercase(), "X25519MLKEM768", "pending", 250L, 5_000L, "Newer", callerPub),
+            EdgeQuickPairItem("0000000000000000000000000000000a", candidateId.uppercase(), localId.uppercase(), "X25519", "pending", 150L, 5_000L, "TieFirst", callerPub),
+            EdgeQuickPairItem("   ", candidateId, localId, "X25519", "pending", 300L, 5_000L, "BlankId", callerPub),
+        )
+
+        val snap = QuickPairConsentCoordinator.buildSnapshot(
+            localDeviceId = localId.uppercase(),
+            reconciliation = reconciled,
+            pendingItems = pending,
+            locallyRevokedDeviceIds = emptyList(),
+            nowEpochMs = 1_000L,
+        )
+
+        assertEquals(2, snap.incomingPrompts.size)
+        assertEquals("0000000000000000000000000000000a", snap.incomingPrompts[0].requestId)
+        assertEquals("TieFirst", snap.incomingPrompts[0].callerDisplayName)
+        assertEquals(candidateId, snap.incomingPrompts[0].callerDeviceId)
+
+        assertEquals("abcdef00000000000000000000000001", snap.incomingPrompts[1].requestId)
+        assertEquals("Newer", snap.incomingPrompts[1].callerDisplayName)
+        assertTrue(snap.incomingPrompts[1].isHybridPqc)
+        assertEquals(candidateId, snap.incomingPrompts[1].callerDeviceId)
     }
 
     @Test
