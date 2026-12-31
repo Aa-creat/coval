@@ -39,13 +39,23 @@ public sealed class NetMlKem768ProviderTests
     }
 
     [Fact]
+    public void GenerateKeyPair_ThrowsPlatformNotSupported_WhenHostLacksMlKem()
+    {
+        if (NetMlKem768Provider.IsSupported)
+        {
+            Assert.Skip("Host supports ML-KEM-768; unsupported-platform guard is exercised on hosts without FIPS 203 CNG.");
+        }
+
+        var unsupported = new NetMlKem768Provider();
+        Assert.Throws<PlatformNotSupportedException>(() => unsupported.GenerateKeyPair());
+    }
+
+    [Fact]
     public void GenerateEncapsulateDecapsulate_RoundTrip_WhenSupported()
     {
         if (!NetMlKem768Provider.IsSupported)
         {
-            var unsupported = new NetMlKem768Provider();
-            Assert.Throws<PlatformNotSupportedException>(() => unsupported.GenerateKeyPair());
-            return;
+            Assert.Skip("ML-KEM-768 is not supported on this host.");
         }
 
         var provider = new NetMlKem768Provider();
@@ -79,7 +89,7 @@ public sealed class NetMlKem768ProviderTests
     {
         if (!NetMlKem768Provider.IsSupported)
         {
-            return;
+            Assert.Skip("ML-KEM-768 is not supported on this host.");
         }
 
         var pqc = new NetMlKem768Provider();
