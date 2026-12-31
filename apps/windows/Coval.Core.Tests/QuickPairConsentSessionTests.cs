@@ -12,6 +12,7 @@ public sealed class QuickPairConsentSessionTests
     private const string BaseUrl = "https://coval-edge.example.com";
     private static readonly string LocalId = new('a', 64);
     private static readonly string PeerId = new('b', 64);
+    private static readonly string OtherId = new('c', 64);
     private static readonly string RevokedId = new('d', 64);
     private const string ReqId = "0123456789abcdef0123456789abcdef";
     private static readonly string CallerPub = new('A', 43);
@@ -96,6 +97,33 @@ public sealed class QuickPairConsentSessionTests
     }
 
     [Fact]
+    public async Task RefreshAsync_ReturnsNullConsentSnapshotWhenPendingFetchFails()
+    {
+        using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        string devicesJson =
+            $"{{\"ok\":true,\"subject\":\"user@example.com\",\"devices\":[" +
+            $"{{\"deviceId\":\"{LocalId}\",\"alg\":\"ES256\",\"spkiBase64\":\"k1\",\"label\":\"This PC\",\"subject\":\"user@example.com\",\"enrolledAtMs\":1,\"revokedAtMs\":null}}" +
+            $"]}}";
+
+        using var dirHttp = new HttpClient(new StubHttpHandler(_ => JsonResp(HttpStatusCode.OK, devicesJson)));
+        using var dirClient = new EdgeAccountDirectoryClient(dirHttp);
+        var enrollment = new EdgeEnrollmentCoordinator(dirClient, () => 1_798_000_000_000L);
+        using var qpHttp = new HttpClient(new StubHttpHandler(_ => JsonResp(HttpStatusCode.ServiceUnavailable, "{\"error\":\"service_unavailable\"}")));
+        using var qpClient = new EdgeQuickPairClient(qpHttp);
+
+        var trustStore = new TrustStore();
+        var service = new SameAccountQuickPairService(enrollment, new QuickPairOrchestrator(qpClient, new FakeKeyExchange()));
+        var bridge = new QuickPairTrustStoreBridge(service, trustStore);
+        var session = new QuickPairConsentSession(service, bridge, trustStore);
+
+        QuickPairSessionRefreshResult result = await session.RefreshAsync(BaseUrl, LocalId, ecdsa);
+        Assert.True(result.Directory.Ok);
+        Assert.NotNull(result.Pending);
+        Assert.False(result.Pending!.Ok);
+        Assert.Null(result.ConsentSnapshot);
+    }
+
+    [Fact]
     public async Task InitiateQuickPairAsync_NegotiatesHybridPqc_AndFailsClosedWhenRequiredButUnsupported()
     {
         using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -159,9 +187,10 @@ public sealed class QuickPairConsentSessionTests
     }
 
     [Fact]
-    public async Task ApproveRejectAndRevoke_EnforceLocalRevocationGateAndExplicitRePair()
+    public async Task ApproveRejectAndRevoke_EnforcePolicyConsistencyDisplayNameAndRevocationBeforeNetwork()
     {
         using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        int acceptCalls = 0;
         using var dirHttp = new HttpClient(new StubHttpHandler(_ =>
             JsonResp(HttpStatusCode.OK, $"{{\"ok\":true,\"deviceId\":\"{PeerId}\",\"revokedAtMs\":9999}}")));
         using var dirClient = new EdgeAccountDirectoryClient(dirHttp);
@@ -170,12 +199,16 @@ public sealed class QuickPairConsentSessionTests
         using var qpHttp = new HttpClient(new StubHttpHandler(req =>
         {
             string path = req.RequestUri!.AbsolutePath;
-            return path switch
+            if (path == "/v1/pair/accept")
             {
-                "/v1/pair/accept" => JsonResp(HttpStatusCode.OK, $"{{\"ok\":true,\"requestId\":\"{ReqId}\",\"status\":\"accepted\"}}"),
-                "/v1/pair/reject" => JsonResp(HttpStatusCode.OK, $"{{\"ok\":true,\"requestId\":\"{ReqId}\",\"status\":\"rejected\"}}"),
-                _ => throw new InvalidOperationException($"Unexpected: {path}")
-            };
+                acceptCalls++;
+                return JsonResp(HttpStatusCode.OK, $"{{\"ok\":true,\"requestId\":\"{ReqId}\",\"status\":\"accepted\"}}");
+            }
+            if (path == "/v1/pair/reject")
+            {
+                return JsonResp(HttpStatusCode.OK, $"{{\"ok\":true,\"requestId\":\"{ReqId}\",\"status\":\"rejected\"}}");
+            }
+            throw new InvalidOperationException($"Unexpected: {path}");
         }));
         using var qpClient = new EdgeQuickPairClient(qpHttp);
 
@@ -188,7 +221,7 @@ public sealed class QuickPairConsentSessionTests
         var prompt = new QuickPairIncomingPrompt(
             RequestId: ReqId,
             CallerDeviceId: PeerId,
-            CallerDisplayName: "Pixel 9",
+            CallerDisplayName: "Pixel 9 Directory Name",
             Alg: EdgeQuickPairClient.AlgX25519,
             IsHybridPqc: false,
             RemainingMs: 30_000L,
@@ -202,16 +235,35 @@ public sealed class QuickPairConsentSessionTests
                 CreatedAtMs: 10L,
                 ExpiresAtMs: 60_000L,
                 Status: "pending",
-                CallerLabel: "Pixel 9"));
+                CallerLabel: null));
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            session.ApproveIncomingAsync(BaseUrl, LocalId, ecdsa, prompt with { CallerDeviceId = OtherId }, allowRePairPreviouslyRevoked: true));
+        Assert.Equal(0, acceptCalls);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            session.ApproveIncomingAsync(
+                BaseUrl,
+                LocalId,
+                ecdsa,
+                prompt,
+                allowRePairPreviouslyRevoked: true,
+                localSupportsPqc: true,
+                requirePqc: true));
+        Assert.Equal(0, acceptCalls);
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             session.ApproveIncomingAsync(BaseUrl, LocalId, ecdsa, prompt, allowRePairPreviouslyRevoked: false));
+        Assert.Equal(0, acceptCalls);
 
         QuickPairOrchestrationResult rePaired = await session.ApproveIncomingAsync(
             BaseUrl, LocalId, ecdsa, prompt, allowRePairPreviouslyRevoked: true);
         Assert.Equal(QuickPairOrchestrationState.Accepted, rePaired.State);
+        Assert.Equal(1, acceptCalls);
         Assert.True(trustStore.IsTrusted(PeerId));
         Assert.False(trustStore.IsRevoked(PeerId));
+        TrustedPeerRecord saved = Assert.Single(trustStore.ListTrusted());
+        Assert.Equal("Pixel 9 Directory Name", saved.DisplayName);
 
         EdgeQuickPairStatusOutcome rejected = await session.RejectIncomingAsync(BaseUrl, ecdsa, ReqId);
         Assert.True(rejected.Ok);

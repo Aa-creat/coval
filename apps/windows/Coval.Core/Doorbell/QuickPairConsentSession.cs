@@ -32,6 +32,12 @@ public sealed class QuickPairConsentSession
         _clockMs = clockMs ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     }
 
+    /// <summary>
+    /// Refreshes the same-account device directory and incoming pending quick-pair requests.
+    /// Returns a non-null <see cref="QuickPairSessionRefreshResult.ConsentSnapshot"/> only when both
+    /// the directory sync and incoming-request listing succeed; if either fails, <c>ConsentSnapshot</c>
+    /// is <c>null</c> so callers never render a misleadingly empty prompt list.
+    /// </summary>
     public async Task<QuickPairSessionRefreshResult> RefreshAsync(
         string baseUrl,
         string localDeviceId,
@@ -52,14 +58,15 @@ public sealed class QuickPairConsentSession
             .ListIncomingRequestsAsync(baseUrl, deviceIdentityKey, ct)
             .ConfigureAwait(false);
 
-        IReadOnlyList<EdgeQuickPairItem> pendingItems = pending.Ok
-            ? pending.Requests
-            : Array.Empty<EdgeQuickPairItem>();
+        if (!pending.Ok)
+        {
+            return new QuickPairSessionRefreshResult(directory, pending, null);
+        }
 
         QuickPairConsentSnapshot snapshot = QuickPairConsentCoordinator.BuildSnapshot(
             localDeviceId: localDeviceId,
             reconciliation: directory.Reconciliation,
-            pendingItems: pendingItems,
+            pendingItems: pending.Requests,
             locallyRevokedDeviceIds: _trustStore.ListRevoked(),
             nowEpochMs: nowEpochMs ?? _clockMs());
 
@@ -115,14 +122,39 @@ public sealed class QuickPairConsentSession
         ECDsa deviceIdentityKey,
         QuickPairIncomingPrompt prompt,
         bool allowRePairPreviouslyRevoked = false,
+        bool localSupportsPqc = false,
+        bool requirePqc = false,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(prompt);
+        string promptCallerId = prompt.CallerDeviceId.Trim().ToLowerInvariant();
+        string rawCallerId = prompt.RawItem.CallerDeviceId.Trim().ToLowerInvariant();
+        if (!string.Equals(promptCallerId, rawCallerId, StringComparison.Ordinal))
+        {
+            throw new ArgumentException(
+                $"Prompt CallerDeviceId ({promptCallerId}) does not match RawItem.CallerDeviceId ({rawCallerId}).",
+                nameof(prompt));
+        }
+
+        QuickPairAlgorithmSelection selection = QuickPairAlgorithmPolicy.SelectAlgorithm(
+            localSupportsPqc: localSupportsPqc,
+            peerSupportedAlgs: [prompt.RawItem.Alg],
+            requirePqc: requirePqc);
+        if (!selection.Ok || !string.Equals(selection.SelectedAlg, prompt.RawItem.Alg, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"Incoming quick-pair algorithm '{prompt.RawItem.Alg}' rejected by policy: {selection.Error ?? "algorithm_mismatch"}");
+        }
+
+        EdgeQuickPairItem effectiveItem = !string.IsNullOrWhiteSpace(prompt.CallerDisplayName)
+            ? prompt.RawItem with { CallerLabel = prompt.CallerDisplayName }
+            : prompt.RawItem;
+
         return _trustBridge.ApproveIncomingRequestAndPersistTrustAsync(
             baseUrl: baseUrl,
             localDeviceId: localDeviceId,
             deviceIdentityKey: deviceIdentityKey,
-            pendingItem: prompt.RawItem,
+            pendingItem: effectiveItem,
             allowRePairPreviouslyRevoked: allowRePairPreviouslyRevoked,
             ct: ct);
     }
