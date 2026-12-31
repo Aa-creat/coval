@@ -162,7 +162,7 @@ describe("index.ts /v1/pair/* Quick-Pair routing", () => {
       }),
       env,
     );
-    assert.equal(createRes.status, 200);
+    assert.equal(createRes.status, 201);
     assert.equal(qp.seenRequests[0].shard, expectedShard);
     assert.equal(qp.seenRequests[0].path, "/internal/pair/request");
     assert.equal(qp.seenRequests[0].subject, expectedShard);
