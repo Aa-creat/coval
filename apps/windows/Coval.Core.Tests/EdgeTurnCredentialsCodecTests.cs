@@ -8,13 +8,13 @@ public sealed class EdgeTurnCredentialsCodecTests
     private const long NowMs = 1_770_000_000_000L;
 
     [Fact]
-    public void TryParse_ParsesArrayAndSingleObjectIceServers()
+    public void TryParse_ParsesArraySingleObjectAndIpv6IceServers()
     {
         const string arrayJson = """
         {
           "ttl": 1800,
           "iceServers": [
-            { "urls": "stun:stun.cloudflare.com:3478" },
+            { "urls": ["stun:stun.cloudflare.com:3478", "stun:[2001:db8::1]:3478"] },
             {
               "urls": ["turn:turn.cloudflare.com:3478?transport=udp", "turns:turn.cloudflare.com:5349?transport=tcp"],
               "username": "u-123",
@@ -55,14 +55,29 @@ public sealed class EdgeTurnCredentialsCodecTests
     [InlineData("turn:user:pass@turn.example:3478")]
     [InlineData("turn:turn.example:3478\r\nX-Injected: 1")]
     [InlineData("stun://turn.example:3478")]
-    public void IsValidIceUrl_RejectsUnsafeSchemesAndInjectedChars(string badUrl)
+    [InlineData("stun::3478")]
+    [InlineData("turn:example.com:0")]
+    [InlineData("turn:example.com:99999")]
+    [InlineData("turn:example.com:abc")]
+    [InlineData("turn:example.com:")]
+    [InlineData("turn:example.com/path")]
+    [InlineData("turn:example.com#frag")]
+    public void IsValidIceUrl_RejectsUnsafeSchemesHostsPortsAndInjectedChars(string badUrl)
     {
         Assert.False(EdgeTurnCredentialsCodec.IsValidIceUrl(badUrl));
     }
 
     [Fact]
-    public void TryParse_RejectsTurnWithoutCredentials_AndClampsTtl()
+    public void TryParse_RejectsTrailingTokensOverflowAndMissingTurnCredentials()
     {
+        const string trailingJson = """{"iceServers":[{"urls":"stun:stun.cloudflare.com:3478"}]}trailing""";
+        Assert.False(EdgeTurnCredentialsCodec.TryParse(trailingJson, NowMs, out _, out var trailErr));
+        Assert.Equal("invalid_json", trailErr);
+
+        const string validStun = """{"ttl":3600,"iceServers":[{"urls":"stun:stun.cloudflare.com:3478"}]}""";
+        Assert.False(EdgeTurnCredentialsCodec.TryParse(validStun, long.MaxValue - 1000L, out _, out var overflowErr));
+        Assert.Equal("invalid_timestamp", overflowErr);
+
         const string missingTurnCreds = """
         {
           "iceServers": [
@@ -98,15 +113,17 @@ public sealed class EdgeTurnCredentialsCodecTests
     {
         var server = new EdgeIceServer(
             new[] { "turns:turn.cloudflare.com:5349?transport=tcp" },
-            "u-123",
+            "u-secret-user-123",
             "top-secret-password-999");
         var creds = new EdgeTurnCredentials(new[] { server }, 120, NowMs, NowMs + 120_000L);
 
         Assert.False(creds.ShouldRefresh(NowMs + 89_999L, 30_000L));
         Assert.True(creds.ShouldRefresh(NowMs + 90_000L, 30_000L));
 
-        Assert.DoesNotContain("top-secret-password-999", server.ToString(), StringComparison.Ordinal);
-        Assert.Contains("[REDACTED]", server.ToString(), StringComparison.Ordinal);
+        var serverStr = server.ToString();
+        Assert.DoesNotContain("top-secret-password-999", serverStr, StringComparison.Ordinal);
+        Assert.DoesNotContain("u-secret-user-123", serverStr, StringComparison.Ordinal);
+        Assert.Contains("[REDACTED]", serverStr, StringComparison.Ordinal);
         Assert.DoesNotContain("top-secret-password-999", creds.ToString(), StringComparison.Ordinal);
     }
 }

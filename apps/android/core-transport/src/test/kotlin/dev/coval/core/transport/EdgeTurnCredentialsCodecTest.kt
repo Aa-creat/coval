@@ -10,12 +10,12 @@ class EdgeTurnCredentialsCodecTest {
     private val nowMs = 1_770_000_000_000L
 
     @Test
-    fun parse_supportsArrayAndSingleObjectIceServers() {
+    fun parse_supportsArraySingleObjectAndIpv6IceServers() {
         val arrayJson = """
             {
               "ttl": 1800,
               "iceServers": [
-                { "urls": "stun:stun.cloudflare.com:3478" },
+                { "urls": ["stun:stun.cloudflare.com:3478", "stun:[2001:db8::1]:3478"] },
                 {
                   "urls": ["turn:turn.cloudflare.com:3478?transport=udp", "turns:turn.cloudflare.com:5349?transport=tcp"],
                   "username": "u-123",
@@ -49,7 +49,7 @@ class EdgeTurnCredentialsCodecTest {
     }
 
     @Test
-    fun isValidIceUrl_rejectsUnsafeSchemesAndInjectedChars() {
+    fun isValidIceUrl_rejectsUnsafeSchemesHostsPortsAndInjectedChars() {
         val badUrls = listOf(
             "http://evil.example/turn",
             "https://evil.example/turn",
@@ -57,6 +57,13 @@ class EdgeTurnCredentialsCodecTest {
             "turn:user:pass@turn.example:3478",
             "turn:turn.example:3478\r\nX-Injected: 1",
             "stun://turn.example:3478",
+            "stun::3478",
+            "turn:example.com:0",
+            "turn:example.com:99999",
+            "turn:example.com:abc",
+            "turn:example.com:",
+            "turn:example.com/path",
+            "turn:example.com#frag",
         )
         for (url in badUrls) {
             assertFalse("Expected invalid: $url", EdgeTurnCredentialsCodec.isValidIceUrl(url))
@@ -64,7 +71,19 @@ class EdgeTurnCredentialsCodecTest {
     }
 
     @Test
-    fun parse_rejectsMissingTurnCredentialsAndClampsTtl() {
+    fun parse_rejectsOverflowDeepNestingAndMissingTurnCredentials() {
+        val validStun = """{"ttl":3600,"iceServers":[{"urls":"stun:stun.cloudflare.com:3478"}]}"""
+        assertEquals(
+            EdgeTurnCredentialsParseResult.Err("invalid_timestamp"),
+            EdgeTurnCredentialsCodec.parse(validStun, Long.MAX_VALUE - 1000L),
+        )
+
+        val deep = "[".repeat(12) + "]".repeat(12)
+        assertEquals(
+            EdgeTurnCredentialsParseResult.Err("invalid_json"),
+            EdgeTurnCredentialsCodec.parse(deep, nowMs),
+        )
+
         val missingCreds = """{"iceServers":[{"urls":["turns:turn.cloudflare.com:5349?transport=tcp"]}]}"""
         assertEquals(
             EdgeTurnCredentialsParseResult.Err("missing_turn_credentials"),
@@ -84,7 +103,7 @@ class EdgeTurnCredentialsCodecTest {
     fun shouldRefresh_andToStringRedaction_workAsExpected() {
         val server = EdgeIceServer(
             urls = listOf("turns:turn.cloudflare.com:5349?transport=tcp"),
-            username = "u-123",
+            username = "u-secret-user-123",
             credential = "top-secret-password-999",
         )
         val creds = EdgeTurnCredentials(listOf(server), 120, nowMs, nowMs + 120_000L)
@@ -92,8 +111,10 @@ class EdgeTurnCredentialsCodecTest {
         assertFalse(creds.shouldRefresh(nowMs + 89_999L, 30_000L))
         assertTrue(creds.shouldRefresh(nowMs + 90_000L, 30_000L))
 
-        assertFalse(server.toString().contains("top-secret-password-999"))
-        assertTrue(server.toString().contains("[REDACTED]"))
+        val serverStr = server.toString()
+        assertFalse(serverStr.contains("top-secret-password-999"))
+        assertFalse(serverStr.contains("u-secret-user-123"))
+        assertTrue(serverStr.contains("[REDACTED]"))
         assertFalse(creds.toString().contains("top-secret-password-999"))
     }
 }

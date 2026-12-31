@@ -1,5 +1,6 @@
 package dev.coval.core.transport
 
+import java.util.Locale
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -14,8 +15,9 @@ data class EdgeIceServer(
     val credential: String? = null,
 ) {
     override fun toString(): String {
-        val redacted = if (credential == null) "null" else "[REDACTED]"
-        return "EdgeIceServer(urls=$urls, username=$username, credential=$redacted)"
+        val redactedUser = if (username == null) "null" else "[REDACTED]"
+        val redactedCred = if (credential == null) "null" else "[REDACTED]"
+        return "EdgeIceServer(urls=$urls, username=$redactedUser, credential=$redactedCred)"
     }
 }
 
@@ -45,6 +47,7 @@ sealed interface EdgeTurnCredentialsParseResult {
 
 object EdgeTurnCredentialsCodec {
     const val MAX_PAYLOAD_BYTES = 8192
+    const val MAX_JSON_DEPTH = 8
     const val MAX_ICE_SERVERS = 8
     const val MAX_URLS_PER_SERVER = 8
     const val MAX_URL_LENGTH = 256
@@ -59,16 +62,15 @@ object EdgeTurnCredentialsCodec {
     fun isValidIceUrl(url: String?): Boolean {
         if (url.isNullOrEmpty() || url.length > MAX_URL_LENGTH) return false
         for (ch in url) {
-            if (ch.isISOControl() || ch.isWhitespace() || ch == '@') return false
+            if (ch.isISOControl() || ch.isWhitespace() || ch == '@' || ch == '/' || ch == '#') return false
         }
         val colonIdx = url.indexOf(':')
         if (colonIdx <= 0 || colonIdx >= url.length - 1) return false
-        val scheme = url.substring(0, colonIdx).lowercase()
+        val scheme = url.substring(0, colonIdx).lowercase(Locale.ROOT)
         if (scheme !in allowedSchemes) return false
         val remainder = url.substring(colonIdx + 1)
-        if (remainder.startsWith("//")) return false
         val hostPart = remainder.substringBefore('?')
-        return hostPart.isNotEmpty()
+        return isValidHostAndOptionalPort(hostPart)
     }
 
     fun parse(json: String, nowMs: Long): EdgeTurnCredentialsParseResult {
@@ -76,6 +78,9 @@ object EdgeTurnCredentialsCodec {
         if (json.isBlank()) return EdgeTurnCredentialsParseResult.Err("empty_payload")
         if (json.toByteArray(Charsets.UTF_8).size > MAX_PAYLOAD_BYTES) {
             return EdgeTurnCredentialsParseResult.Err("payload_too_large")
+        }
+        if (exceedsMaxJsonDepth(json, MAX_JSON_DEPTH)) {
+            return EdgeTurnCredentialsParseResult.Err("invalid_json")
         }
 
         val root = try {
@@ -124,15 +129,84 @@ object EdgeTurnCredentialsCodec {
             else -> return EdgeTurnCredentialsParseResult.Err("invalid_ttl")
         }
 
-        val expiresAtMs = nowMs + ttlSeconds.toLong() * 1000L
+        val ttlMs = ttlSeconds.toLong() * 1000L
+        if (nowMs > Long.MAX_VALUE - ttlMs) {
+            return EdgeTurnCredentialsParseResult.Err("invalid_timestamp")
+        }
+
         return EdgeTurnCredentialsParseResult.Ok(
             EdgeTurnCredentials(
                 iceServers = servers,
                 ttlSeconds = ttlSeconds,
                 issuedAtMs = nowMs,
-                expiresAtMs = expiresAtMs,
+                expiresAtMs = nowMs + ttlMs,
             ),
         )
+    }
+
+    private fun isValidHostAndOptionalPort(hostPart: String): Boolean {
+        if (hostPart.isEmpty()) return false
+        if (hostPart[0] == '[') {
+            val closeIdx = hostPart.indexOf(']')
+            if (closeIdx <= 1) return false
+            val ipv6 = hostPart.substring(1, closeIdx)
+            if (!ipv6.contains(':')) return false
+            for (c in ipv6) {
+                val ok = (c in '0'..'9') || (c in 'a'..'f') || (c in 'A'..'F') || c == ':' || c == '.'
+                if (!ok) return false
+            }
+            if (closeIdx == hostPart.length - 1) return true
+            if (hostPart[closeIdx + 1] != ':') return false
+            return isValidPort(hostPart.substring(closeIdx + 2))
+        }
+
+        val colonIdx = hostPart.indexOf(':')
+        if (colonIdx < 0) return isValidHostName(hostPart)
+        if (colonIdx == 0 || hostPart.indexOf(':', colonIdx + 1) >= 0) return false
+        return isValidHostName(hostPart.substring(0, colonIdx)) && isValidPort(hostPart.substring(colonIdx + 1))
+    }
+
+    private fun isValidHostName(host: String): Boolean {
+        if (host.isEmpty() || host.contains('[') || host.contains(']')) return false
+        for (c in host) {
+            val ok = (c in 'a'..'z') || (c in 'A'..'Z') || (c in '0'..'9') || c == '.' || c == '-'
+            if (!ok) return false
+        }
+        return !host.startsWith('.') && !host.endsWith('.') && !host.contains("..")
+    }
+
+    private fun isValidPort(port: String): Boolean {
+        if (port.isEmpty() || port.length > 5) return false
+        if (port.any { it !in '0'..'9' }) return false
+        val num = port.toIntOrNull() ?: return false
+        return num in 1..65535
+    }
+
+    private fun exceedsMaxJsonDepth(json: String, maxDepth: Int): Boolean {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (c in json) {
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (c == '\\') {
+                    escaped = true
+                } else if (c == '"') {
+                    inString = false
+                }
+            } else {
+                when (c) {
+                    '"' -> inString = true
+                    '{', '[' -> {
+                        depth += 1
+                        if (depth > maxDepth) return true
+                    }
+                    '}', ']' -> depth -= 1
+                }
+            }
+        }
+        return false
     }
 
     private sealed interface ServerParseResult {

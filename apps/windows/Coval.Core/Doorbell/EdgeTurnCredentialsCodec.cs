@@ -10,8 +10,9 @@ public sealed record EdgeIceServer(
 {
     public override string ToString()
     {
+        var redactedUser = Username is null ? "null" : "[REDACTED]";
         var redactedCred = Credential is null ? "null" : "[REDACTED]";
-        return $"EdgeIceServer {{ Urls = [{string.Join(", ", Urls)}], Username = {Username ?? "null"}, Credential = {redactedCred} }}";
+        return $"EdgeIceServer {{ Urls = [{string.Join(", ", Urls)}], Username = {redactedUser}, Credential = {redactedCred} }}";
     }
 }
 
@@ -35,6 +36,7 @@ public sealed record EdgeTurnCredentials(
 public static class EdgeTurnCredentialsCodec
 {
     public const int MaxPayloadBytes = 8192;
+    public const int MaxJsonDepth = 8;
     public const int MaxIceServers = 8;
     public const int MaxUrlsPerServer = 8;
     public const int MaxUrlLength = 256;
@@ -53,7 +55,7 @@ public static class EdgeTurnCredentialsCodec
 
         foreach (var ch in url)
         {
-            if (char.IsControl(ch) || char.IsWhiteSpace(ch) || ch == '@')
+            if (char.IsControl(ch) || char.IsWhiteSpace(ch) || ch is '@' or '/' or '#')
             {
                 return false;
             }
@@ -72,13 +74,8 @@ public static class EdgeTurnCredentialsCodec
         }
 
         var remainder = url[(colonIdx + 1)..];
-        if (remainder.StartsWith("//", StringComparison.Ordinal))
-        {
-            return false;
-        }
-
         var hostPart = remainder.Split('?', 2)[0];
-        return hostPart.Length > 0;
+        return IsValidHostAndOptionalPort(hostPart);
     }
 
     public static bool TryParse(
@@ -125,20 +122,17 @@ public static class EdgeTurnCredentialsCodec
             return false;
         }
 
-        JsonDocument doc;
+        JsonDocument? doc = null;
         try
         {
-            var reader = new Utf8JsonReader(utf8Json, new JsonReaderOptions { MaxDepth = 8 });
+            var reader = new Utf8JsonReader(utf8Json, new JsonReaderOptions { MaxDepth = MaxJsonDepth });
             doc = JsonDocument.ParseValue(ref reader);
-        }
-        catch (JsonException)
-        {
-            error = "invalid_json";
-            return false;
-        }
+            if (reader.Read())
+            {
+                error = "invalid_json";
+                return false;
+            }
 
-        using (doc)
-        {
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
             {
@@ -196,10 +190,89 @@ public static class EdgeTurnCredentialsCodec
                 ttlSeconds = Math.Clamp(rawTtl, MinTtlSeconds, MaxTtlSeconds);
             }
 
-            var expiresAtMs = checked(nowMs + (long)ttlSeconds * 1000L);
-            credentials = new EdgeTurnCredentials(servers, ttlSeconds, nowMs, expiresAtMs);
+            var ttlMs = (long)ttlSeconds * 1000L;
+            if (nowMs > long.MaxValue - ttlMs)
+            {
+                error = "invalid_timestamp";
+                return false;
+            }
+
+            credentials = new EdgeTurnCredentials(servers, ttlSeconds, nowMs, nowMs + ttlMs);
             return true;
         }
+        catch (JsonException)
+        {
+            error = "invalid_json";
+            return false;
+        }
+        finally
+        {
+            doc?.Dispose();
+        }
+    }
+
+    private static bool IsValidHostAndOptionalPort(string hostPart)
+    {
+        if (string.IsNullOrEmpty(hostPart))
+        {
+            return false;
+        }
+
+        if (hostPart[0] == '[')
+        {
+            var closeIdx = hostPart.IndexOf(']');
+            if (closeIdx <= 1) return false;
+            var ipv6 = hostPart[1..closeIdx];
+            foreach (var c in ipv6)
+            {
+                if (!Uri.IsHexDigit(c) && c != ':' && c != '.') return false;
+            }
+            if (!ipv6.Contains(':')) return false;
+            if (closeIdx == hostPart.Length - 1) return true;
+            if (hostPart[closeIdx + 1] != ':') return false;
+            return IsValidPort(hostPart[(closeIdx + 2)..]);
+        }
+
+        var colonIdx = hostPart.IndexOf(':');
+        if (colonIdx < 0)
+        {
+            return IsValidHostName(hostPart);
+        }
+
+        if (colonIdx == 0 || hostPart.IndexOf(':', colonIdx + 1) >= 0)
+        {
+            return false;
+        }
+
+        var host = hostPart[..colonIdx];
+        var port = hostPart[(colonIdx + 1)..];
+        return IsValidHostName(host) && IsValidPort(port);
+    }
+
+    private static bool IsValidHostName(string host)
+    {
+        if (string.IsNullOrEmpty(host) || host.Contains('[') || host.Contains(']'))
+        {
+            return false;
+        }
+        foreach (var c in host)
+        {
+            if (!(char.IsAsciiLetterOrDigit(c) || c is '.' or '-'))
+            {
+                return false;
+            }
+        }
+        return !host.StartsWith('.') && !host.EndsWith('.') && !host.Contains("..", StringComparison.Ordinal);
+    }
+
+    private static bool IsValidPort(string port)
+    {
+        if (port.Length is 0 or > 5) return false;
+        foreach (var c in port)
+        {
+            if (!char.IsAsciiDigit(c)) return false;
+        }
+        return int.TryParse(port, out var num) && num is >= 1 and <= 65535;
     }
 
     private static bool TryParseServer(JsonElement entry, out EdgeIceServer? server, out string? error)
