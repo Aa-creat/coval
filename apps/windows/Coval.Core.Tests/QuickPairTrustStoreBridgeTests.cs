@@ -131,6 +131,7 @@ public sealed class QuickPairTrustStoreBridgeTests
             CallerEphemeralPubKeyB64: CallerPub,
             CreatedAtMs: 1000L,
             ExpiresAtMs: 60_000L,
+            Status: "pending",
             CallerLabel: "Pixel|Pro\n9");
 
         QuickPairOrchestrationResult result = await bridge.ApproveIncomingRequestAndPersistTrustAsync(
@@ -178,6 +179,7 @@ public sealed class QuickPairTrustStoreBridgeTests
             CallerEphemeralPubKeyB64: CallerPub,
             CreatedAtMs: 1000L,
             ExpiresAtMs: 60_000L,
+            Status: "pending",
             CallerLabel: "Recovered Phone");
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
