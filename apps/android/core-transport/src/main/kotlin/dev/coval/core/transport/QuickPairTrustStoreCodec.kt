@@ -9,6 +9,12 @@ data class QuickPairTrustedPeerRecord(
     val pairSecretHex: String? = null,
 )
 
+data class QuickPairTrustRotationResult(
+    val rotated: Boolean,
+    val errorCode: String? = null,
+    val migratedRecord: QuickPairTrustedPeerRecord? = null,
+)
+
 /**
  * Deterministic, reflection-free serializer and in-memory trust store for Android same-account
  * Quick Pairing, symmetric with Windows TrustStoreCodec.cs and DeviceIdentity.cs (#173, #116, #133).
@@ -172,6 +178,50 @@ class QuickPairTrustStore {
         val norm = normalizeOrNull(deviceId) ?: return
         synchronized(gate) {
             trusted.remove(norm)
+        }
+    }
+
+    /**
+     * Atomically migrates a trusted peer record from [oldDeviceId] to [newDeviceId] under the
+     * store's internal lock, preserving `displayName` and `pairSecretHex` while failing closed if
+     * either peer is revoked, [oldDeviceId] is untrusted, or [newDeviceId] is already trusted.
+     */
+    fun rotateTrusted(
+        oldDeviceId: String,
+        newDeviceId: String,
+        monoMs: Long,
+    ): QuickPairTrustRotationResult {
+        val normOld = normalizeOrNull(oldDeviceId)
+            ?: return QuickPairTrustRotationResult(rotated = false, errorCode = "invalid_device_id")
+        val normNew = normalizeOrNull(newDeviceId)
+            ?: return QuickPairTrustRotationResult(rotated = false, errorCode = "invalid_device_id")
+        if (normOld == normNew) {
+            return QuickPairTrustRotationResult(rotated = false, errorCode = "same_device_id")
+        }
+        synchronized(gate) {
+            if (revoked.contains(normOld)) {
+                return QuickPairTrustRotationResult(rotated = false, errorCode = "old_device_revoked")
+            }
+            val oldRecord = trusted[normOld]
+                ?: return QuickPairTrustRotationResult(rotated = false, errorCode = "old_device_not_trusted")
+            if (revoked.contains(normNew)) {
+                return QuickPairTrustRotationResult(rotated = false, errorCode = "new_device_revoked")
+            }
+            if (trusted.containsKey(normNew)) {
+                return QuickPairTrustRotationResult(rotated = false, errorCode = "new_device_already_trusted")
+            }
+            val migrated = QuickPairTrustedPeerRecord(
+                deviceId = normNew,
+                displayName = oldRecord.displayName,
+                pairedAtMonoMs = monoMs,
+                pairSecretHex = oldRecord.pairSecretHex,
+            )
+            trusted[normNew] = migrated
+            trusted.remove(normOld)
+            return QuickPairTrustRotationResult(
+                rotated = true,
+                migratedRecord = migrated,
+            )
         }
     }
 

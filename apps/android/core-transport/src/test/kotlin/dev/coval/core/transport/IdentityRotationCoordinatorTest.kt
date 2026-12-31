@@ -175,4 +175,64 @@ class IdentityRotationCoordinatorTest {
         assertTrue(trustStore.isTrusted(oldKey.deviceId))
         assertFalse(trustStore.isTrusted(newKey.deviceId))
     }
+
+    @Test
+    fun applyRotationPrunesExpiredReplayEntriesBeforeCapacityEviction() {
+        val k1 = EcdsaP256IdentityKeyProvider.createEphemeral()
+        val k2 = EcdsaP256IdentityKeyProvider.createEphemeral()
+        val k3 = EcdsaP256IdentityKeyProvider.createEphemeral()
+        val k4 = EcdsaP256IdentityKeyProvider.createEphemeral()
+        val k5 = EcdsaP256IdentityKeyProvider.createEphemeral()
+        val trustStore = QuickPairTrustStore()
+        trustStore.trust(k1.deviceId, "Device A", 100L, samplePairSecret)
+
+        val coordinator = IdentityRotationCoordinator(trustStore, maxSkewMs = 10_000L, maxReplayEntries = 2)
+        val p1 = IdentityRotationCoordinator.createSignedRotation(k1, k2, nowMs, "11111111111111111111111111111111")
+        val p2 = IdentityRotationCoordinator.createSignedRotation(k2, k3, nowMs + 8_000L, "22222222222222222222222222222222")
+        val p3 = IdentityRotationCoordinator.createSignedRotation(k3, k4, nowMs + 15_000L, "33333333333333333333333333333333")
+        val p4 = IdentityRotationCoordinator.createSignedRotation(k4, k5, nowMs + 16_000L, "44444444444444444444444444444444")
+
+        assertTrue(coordinator.applyRotation(p1, k1.exportSubjectPublicKeyInfo(), nowMs, 200L).applied)
+        assertTrue(coordinator.applyRotation(p2, k2.exportSubjectPublicKeyInfo(), nowMs + 8_000L, 300L).applied)
+
+        // At nowMs + 15_000, p1 (expires at nowMs + 10_000) is expired and pruned before evicting active p2.
+        assertTrue(coordinator.applyRotation(p3, k3.exportSubjectPublicKeyInfo(), nowMs + 15_000L, 400L).applied)
+
+        trustStore.trust(k2.deviceId, "Device A", 450L, samplePairSecret)
+        val replayP2 = coordinator.applyRotation(p2, k2.exportSubjectPublicKeyInfo(), nowMs + 16_000L, 460L)
+        assertFalse(replayP2.applied)
+        assertEquals("replayed_rotation_nonce", replayP2.errorCode)
+        trustStore.unpair(k2.deviceId)
+
+        // Applying p4 at nowMs + 16_000 while both p2 and p3 are still active evicts oldest active (p2).
+        assertTrue(coordinator.applyRotation(p4, k4.exportSubjectPublicKeyInfo(), nowMs + 16_000L, 500L).applied)
+
+        trustStore.trust(k3.deviceId, "Device A", 550L, samplePairSecret)
+        val replayP3 = coordinator.applyRotation(p3, k3.exportSubjectPublicKeyInfo(), nowMs + 16_000L, 560L)
+        assertFalse(replayP3.applied)
+        assertEquals("replayed_rotation_nonce", replayP3.errorCode)
+    }
+
+    @Test
+    fun applyRotationFailedVerificationDoesNotPolluteReplayCacheOrTrustStore() {
+        val oldKey = EcdsaP256IdentityKeyProvider.createEphemeral()
+        val newKey = EcdsaP256IdentityKeyProvider.createEphemeral()
+        val trustStore = QuickPairTrustStore()
+        trustStore.trust(oldKey.deviceId, "Device A", 100L, samplePairSecret)
+
+        val coordinator = IdentityRotationCoordinator(trustStore)
+        val valid = IdentityRotationCoordinator.createSignedRotation(oldKey, newKey, nowMs, sampleNonce)
+        val tampered = valid.copy(endorsementSigBase64Url = "AAAA")
+
+        val rejected = coordinator.applyRotation(tampered, oldKey.exportSubjectPublicKeyInfo(), nowMs, 200L)
+        assertFalse(rejected.applied)
+        assertTrue(trustStore.isTrusted(oldKey.deviceId))
+        assertFalse(trustStore.isTrusted(newKey.deviceId))
+
+        // Same (oldDeviceId, nonceHex) must still succeed once presented with valid signatures.
+        val accepted = coordinator.applyRotation(valid, oldKey.exportSubjectPublicKeyInfo(), nowMs + 1_000L, 300L)
+        assertTrue(accepted.applied)
+        assertTrue(trustStore.isTrusted(newKey.deviceId))
+        assertFalse(trustStore.isTrusted(oldKey.deviceId))
+    }
 }

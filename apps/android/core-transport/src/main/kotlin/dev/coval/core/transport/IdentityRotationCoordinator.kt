@@ -22,7 +22,7 @@ class IdentityRotationCoordinator(
     private val maxReplayEntries: Int = 256,
 ) {
     private val gate = Any()
-    private val seenNonces = LinkedHashSet<String>()
+    private val seenNonces = LinkedHashMap<String, Long>()
 
     init {
         require(maxSkewMs >= 0L) { "maxSkewMs must be non-negative." }
@@ -57,50 +57,46 @@ class IdentityRotationCoordinator(
         val newId = verification.newDeviceId ?: return fail("invalid_device_id")
         val newAlg = verification.newAlg ?: return fail("unsupported_alg")
         val replayKey = "$oldId|${payload.nonceHex}"
+        val expiresAtMs = if (payload.issuedAtMs > Long.MAX_VALUE - maxSkewMs) {
+            Long.MAX_VALUE
+        } else {
+            payload.issuedAtMs + maxSkewMs
+        }
 
         synchronized(gate) {
-            if (seenNonces.contains(replayKey)) {
+            if (seenNonces.containsKey(replayKey)) {
                 return fail("replayed_rotation_nonce")
             }
-            if (trustStore.isRevoked(oldId)) {
-                return fail("old_device_revoked")
-            }
-            val oldRecord = trustStore.listTrusted().firstOrNull { it.deviceId == oldId }
-                ?: return fail("old_device_not_trusted")
-            if (trustStore.isRevoked(newId)) {
-                return fail("new_device_revoked")
-            }
-            if (trustStore.isTrusted(newId)) {
-                return fail("new_device_already_trusted")
+
+            val rotation = trustStore.rotateTrusted(oldId, newId, monoMs)
+            if (!rotation.rotated) {
+                return fail(rotation.errorCode ?: "rotation_failed")
             }
 
-            trustStore.trust(
-                deviceId = newId,
-                displayName = oldRecord.displayName,
-                monoMs = monoMs,
-                pairSecretHex = oldRecord.pairSecretHex,
-            )
-            trustStore.unpair(oldId)
-            recordReplayKeyLocked(replayKey)
+            recordReplayKeyLocked(replayKey, expiresAtMs, nowMs)
 
             return IdentityRotationApplyResult(
                 applied = true,
                 oldDeviceId = oldId,
                 newDeviceId = newId,
                 newAlg = newAlg,
-                preservedPairSecret = !oldRecord.pairSecretHex.isNullOrBlank(),
+                preservedPairSecret = !rotation.migratedRecord?.pairSecretHex.isNullOrBlank(),
             )
         }
     }
 
-    private fun recordReplayKeyLocked(replayKey: String) {
-        if (seenNonces.contains(replayKey)) {
-            seenNonces.remove(replayKey)
-        } else if (seenNonces.size >= maxReplayEntries) {
-            val oldest = seenNonces.iterator().next()
-            seenNonces.remove(oldest)
+    private fun recordReplayKeyLocked(replayKey: String, expiresAtMs: Long, nowMs: Long) {
+        val iterator = seenNonces.entries.iterator()
+        while (iterator.hasNext()) {
+            if (iterator.next().value < nowMs) {
+                iterator.remove()
+            }
         }
-        seenNonces.add(replayKey)
+        if (seenNonces.size >= maxReplayEntries) {
+            val oldestKey = seenNonces.entries.iterator().next().key
+            seenNonces.remove(oldestKey)
+        }
+        seenNonces[replayKey] = expiresAtMs
     }
 
     companion object {
