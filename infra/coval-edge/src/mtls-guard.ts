@@ -25,10 +25,19 @@ function normalizeSha256Hex(raw: string): string | null {
   return isHexString(cleaned, 64) ? cleaned : null;
 }
 
-function parseCsv(raw?: string): string[] {
+function parseFingerprints(raw?: string): string[] {
   if (!raw) return [];
   return raw
-    .split(",")
+    .split(/[,\n;]+/)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+}
+
+function parseSubjectDns(raw?: string): string[] {
+  if (!raw) return [];
+  // X.509 Subject DNs contain commas (e.g. "CN=coval-client,O=Coval"), so split on ';' or newline.
+  return raw
+    .split(/[;\n]+/)
     .map((entry) => entry.trim())
     .filter((entry) => entry.length > 0);
 }
@@ -40,8 +49,8 @@ function parseCsv(raw?: string): string[] {
  */
 export function verifyEdgeMtlsClientAuth(request: Request, env: EdgeMtlsEnv): Response | null {
   const requireMtls = env.REQUIRE_MTLS_CLIENT_AUTH?.trim().toLowerCase() === "true";
-  const rawFingerprints = parseCsv(env.MTLS_ALLOWED_CERT_FINGERPRINTS);
-  const allowedSubjects = parseCsv(env.MTLS_ALLOWED_SUBJECT_DN);
+  const rawFingerprints = parseFingerprints(env.MTLS_ALLOWED_CERT_FINGERPRINTS);
+  const allowedSubjects = parseSubjectDns(env.MTLS_ALLOWED_SUBJECT_DN);
 
   if (!requireMtls && rawFingerprints.length === 0 && allowedSubjects.length === 0) {
     return null;
