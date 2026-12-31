@@ -256,3 +256,7 @@
 ## Windows Empty-Catch Diagnostic Logging Hardening (`fix/windows-remaining-empty-catch-logging`)
 
 - **Observable Error Logging (`#115`)**: Replaced 13 remaining silent `catch { }` blocks across [WindowsWifiDirectConnector.cs](apps/windows/Coval.Platform.Windows/WindowsWifiDirectConnector.cs) (6 blocks) and [SynergyOverlaysHelper.cs](apps/windows/Coval.App/SynergyOverlaysHelper.cs) (7 blocks) with structured `Trace.TraceWarning` diagnostics while keeping both files strictly under the 450-line limit.
+
+## Automated Cloudflare Workers Deploy Workflow (`ci/edge-wrangler-deploy-workflow`)
+
+- **Edge CI/CD (`#126` P1-8)**: Added [deploy-edge.yml](.github/workflows/deploy-edge.yml) triggered on `main` pushes touching `infra/coval-edge/**` and `workflow_dispatch` (with `dry_run` option), running `npm ci`, `npm run typecheck`, `npm test`, `npx wrangler deploy --dry-run`, and conditional `npx wrangler deploy` when `CLOUDFLARE_API_TOKEN` is configured.
