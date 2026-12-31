@@ -16,14 +16,12 @@ public sealed class QuickPairOrchestratorTests
     private static readonly string KemCt = new('C', 64);
     private static readonly string DerivedSecret = new('9', 64);
 
-    private static EdgeRequestPopSigner StubPopSigner => (_, _, _) => new Dictionary<string, string>
-    {
-        ["X-Coval-Device-Id"] = LocalId,
-        ["X-Coval-Alg"] = "ES256",
-        ["X-Coval-Timestamp"] = "1798000000000",
-        ["X-Coval-Nonce"] = "00112233445566778899aabbccddeeff",
-        ["X-Coval-Signature"] = "stubsig"
-    };
+    private static EdgeRequestPopSigner StubPopSigner => (_, _, _) => new EdgeDeviceRequestHeaders(
+        LocalId,
+        "ES256",
+        1798000000000L,
+        "00112233445566778899aabbccddeeff",
+        "stubsig");
 
     private sealed class FakeKeyExchange : IQuickPairKeyExchange
     {
