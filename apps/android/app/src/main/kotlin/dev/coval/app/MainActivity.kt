@@ -54,6 +54,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -111,9 +112,9 @@ class MainActivity : ComponentActivity() {
             var connectedIds by remember { mutableStateOf(LivePeerRegistry.connectedSnapshot()) }
             var peerLinkKinds by remember { mutableStateOf(LivePeerRegistry.linkKindSnapshot()) }
             var pendingSas by remember { mutableStateOf(LivePeerRegistry.pendingSas) }
-            var diagnosticSummary by remember { mutableStateOf<String?>(null) }
-            var showManualPairDialog by remember { mutableStateOf(false) }
-            var manualHostInput by remember { mutableStateOf("") }
+            var diagnosticSummary by rememberSaveable { mutableStateOf<String?>(null) }
+            var showManualPairDialog by rememberSaveable { mutableStateOf(false) }
+            var manualHostInput by rememberSaveable { mutableStateOf("") }
 
             val snackbarHostState = remember { SnackbarHostState() }
             val scope = rememberCoroutineScope()
@@ -343,10 +344,31 @@ class MainActivity : ComponentActivity() {
                                     openAppBackgroundSettings()
                                 },
                                 onExportDiagnosticSnapshot = {
-                                    logger.log(SystemClock.elapsedRealtime(), "info", "system", "user_diagnostic_snapshot")
-                                    val lines = logger.exportCombinedJsonl().lines().count { it.isNotBlank() }
-                                    diagnosticSummary = "已生成诊断记录（$lines 条）"
-                                    scope.launch { snackbarHostState.showSnackbar("已生成诊断记录") }
+                                    scope.launch {
+                                        val exportRes = runCatching {
+                                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                logger.log(SystemClock.elapsedRealtime(), "info", "system", "user_diagnostic_snapshot")
+                                                val jsonl = logger.exportCombinedJsonl()
+                                                dev.coval.app.util.DiagnosticExportHelper.writeSnapshotFile(cacheDir, jsonl)
+                                            }
+                                        }
+                                        exportRes.onSuccess { res ->
+                                            diagnosticSummary = "已导出诊断记录（${res.lineCount} 条）"
+                                            val shared = runCatching {
+                                                startActivity(
+                                                    dev.coval.app.util.DiagnosticExportHelper.buildShareChooserIntent(
+                                                        this@MainActivity,
+                                                        res.file
+                                                    )
+                                                )
+                                            }.isSuccess
+                                            snackbarHostState.showSnackbar(
+                                                if (shared) "已生成诊断记录，可选择应用保存或分享" else "已生成诊断记录（${res.lineCount} 条）"
+                                            )
+                                        }.onFailure {
+                                            snackbarHostState.showSnackbar("导出诊断记录失败")
+                                        }
+                                    }
                                 },
                                 isExpandedScreen = isExpandedScreen
                             )
