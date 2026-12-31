@@ -212,30 +212,32 @@ describe("handleAccessEnrollmentRequest", () => {
     assert.equal(res.status, 413);
   });
 
-  it("rejects control chars in label and propagates PoP skew (409) and sink conflict (409)", async () => {
+  it("rejects control chars in label (including leading/trailing) and propagates PoP skew and sink errors", async () => {
     const { jwt, fetcher } = await createAccessFixture();
 
-    const badLabelPayload = await createEs256EnrollmentPayload(FIXED_NOW_MS, {
-      label: "Desktop\r\nEvil",
-    });
-    const badLabelRes = await handleAccessEnrollmentRequest(
-      new Request("https://edge.coval.test/v1/enroll", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Cf-Access-Jwt-Assertion": jwt,
+    for (const badLabel of ["Desktop\r\nEvil", "Pixel\r\n", "\r\n", "\tPixel"]) {
+      const badLabelPayload = await createEs256EnrollmentPayload(FIXED_NOW_MS, {
+        label: badLabel,
+      });
+      const badLabelRes = await handleAccessEnrollmentRequest(
+        new Request("https://edge.coval.test/v1/enroll", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Cf-Access-Jwt-Assertion": jwt,
+          },
+          body: JSON.stringify(badLabelPayload),
+        }),
+        {
+          config: { teamDomain: TEAM_DOMAIN, audience: AUDIENCE },
+          cache: new JwksCache(),
+          fetcher,
+          nowMs: () => FIXED_NOW_MS,
+          sink: () => ({ ok: true }),
         },
-        body: JSON.stringify(badLabelPayload),
-      }),
-      {
-        config: { teamDomain: TEAM_DOMAIN, audience: AUDIENCE },
-        cache: new JwksCache(),
-        fetcher,
-        nowMs: () => FIXED_NOW_MS,
-        sink: () => ({ ok: true }),
-      },
-    );
-    assert.equal(badLabelRes.status, 400);
+      );
+      assert.equal(badLabelRes.status, 400);
+    }
 
     const skewedPayload = await createEs256EnrollmentPayload(FIXED_NOW_MS - 120_000);
     const skewRes = await handleAccessEnrollmentRequest(
@@ -276,6 +278,32 @@ describe("handleAccessEnrollmentRequest", () => {
       },
     );
     assert.equal(conflictRes.status, 409);
+
+    const sinkThrowRes = await handleAccessEnrollmentRequest(
+      new Request("https://edge.coval.test/v1/enroll", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Cf-Access-Jwt-Assertion": jwt,
+        },
+        body: JSON.stringify(validPayload),
+      }),
+      {
+        config: { teamDomain: TEAM_DOMAIN, audience: AUDIENCE },
+        cache: new JwksCache(),
+        fetcher,
+        nowMs: () => FIXED_NOW_MS,
+        sink: async () => {
+          throw new Error("storage offline");
+        },
+      },
+    );
+    assert.equal(sinkThrowRes.status, 500);
+    assert.equal(sinkThrowRes.headers.get("cache-control"), "no-store");
+    assert.equal(sinkThrowRes.headers.get("pragma"), "no-cache");
+    assert.equal(sinkThrowRes.headers.get("x-content-type-options"), "nosniff");
+    const sinkErrJson = (await sinkThrowRes.json()) as Record<string, unknown>;
+    assert.deepEqual(sinkErrJson, { ok: false, error: "sink_error" });
   });
 
   it("supports ML-DSA-65 via injected pqcVerifier and returns 501 when unavailable", async () => {

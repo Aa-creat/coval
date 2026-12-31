@@ -128,11 +128,14 @@ function sanitizeLabel(
   if (typeof raw !== "string") {
     return { ok: false, error: "invalid_label" };
   }
+  if (CONTROL_CHAR_RE.test(raw)) {
+    return { ok: false, error: "invalid_label" };
+  }
   const trimmed = raw.trim();
   if (!trimmed) {
     return { ok: true, value: undefined };
   }
-  if (trimmed.length > MAX_DEVICE_LABEL_LENGTH || CONTROL_CHAR_RE.test(trimmed)) {
+  if (trimmed.length > MAX_DEVICE_LABEL_LENGTH) {
     return { ok: false, error: "invalid_label" };
   }
   return { ok: true, value: trimmed };
@@ -255,7 +258,12 @@ export async function handleAccessEnrollmentRequest(
   }
 
   const record = buildRecord(payloadResult.req, payloadResult.label, jwtResult.claims, nowMs);
-  const sinkResult = await options.sink(record);
+  let sinkResult: EnrollmentSinkResult;
+  try {
+    sinkResult = await options.sink(record);
+  } catch {
+    return jsonResponse(500, { ok: false, error: "sink_error" });
+  }
   if (!sinkResult.ok) {
     return jsonResponse(sinkResult.status, { ok: false, error: sinkResult.error });
   }
