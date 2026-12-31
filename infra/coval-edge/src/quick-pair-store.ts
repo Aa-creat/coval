@@ -18,6 +18,7 @@ export interface QuickPairAcceptInput {
   targetDeviceId: string;
   alg?: string;
   responderEphemeralPubKeyB64: string;
+  kemCiphertextB64?: string;
 }
 
 export interface QuickPairRecordView {
@@ -29,6 +30,7 @@ export interface QuickPairRecordView {
   callerLabel?: string;
   callerEphemeralPubKeyB64?: string;
   responderEphemeralPubKeyB64?: string;
+  kemCiphertextB64?: string;
   createdAtMs: number;
   expiresAtMs: number;
 }
@@ -47,6 +49,7 @@ interface StoredQuickPair {
   callerLabel?: string;
   callerEphemeralPubKeyB64?: string;
   responderEphemeralPubKeyB64?: string;
+  kemCiphertextB64?: string;
   createdAtMs: number;
   expiresAtMs: number;
 }
@@ -86,6 +89,7 @@ function toView(rec: StoredQuickPair): QuickPairRecordView {
   if (rec.callerLabel !== undefined) view.callerLabel = rec.callerLabel;
   if (rec.callerEphemeralPubKeyB64 !== undefined) view.callerEphemeralPubKeyB64 = rec.callerEphemeralPubKeyB64;
   if (rec.responderEphemeralPubKeyB64 !== undefined) view.responderEphemeralPubKeyB64 = rec.responderEphemeralPubKeyB64;
+  if (rec.kemCiphertextB64 !== undefined) view.kemCiphertextB64 = rec.kemCiphertextB64;
   return view;
 }
 
@@ -229,8 +233,19 @@ export class QuickPairStore {
     if (!BASE64URL_RE.test(input.responderEphemeralPubKeyB64)) {
       return { ok: false, status: 400, error: "invalid_ephemeral_key" };
     }
+    if (input.kemCiphertextB64 !== undefined) {
+      if (rec.alg === "X25519") {
+        return { ok: false, status: 400, error: "kem_ciphertext_not_allowed" };
+      }
+      if (!BASE64URL_RE.test(input.kemCiphertextB64)) {
+        return { ok: false, status: 400, error: "invalid_kem_ciphertext" };
+      }
+    }
     rec.status = "accepted";
     rec.responderEphemeralPubKeyB64 = input.responderEphemeralPubKeyB64;
+    if (input.kemCiphertextB64 !== undefined) {
+      rec.kemCiphertextB64 = input.kemCiphertextB64;
+    }
     // Target already received callerEphemeralPubKeyB64; wipe caller key from RAM now.
     delete rec.callerEphemeralPubKeyB64;
     rec.expiresAtMs = Math.min(rec.expiresAtMs, nowMs + TERMINAL_RETENTION_MS);
@@ -265,6 +280,7 @@ export class QuickPairStore {
     rec.status = action === "reject" ? "rejected" : "cancelled";
     delete rec.callerEphemeralPubKeyB64;
     delete rec.responderEphemeralPubKeyB64;
+    delete rec.kemCiphertextB64;
     rec.expiresAtMs = Math.min(rec.expiresAtMs, nowMs + TERMINAL_RETENTION_MS);
     return { ok: true, status: 200, data: toView(rec) };
   }

@@ -8,8 +8,9 @@ const OTHER_ID = "c".repeat(64);
 const REQ_ID = "0123456789abcdef0123456789abcdef";
 const CALLER_PUB = "A".repeat(43);
 const RESPONDER_PUB = "B".repeat(43);
+const KEM_CIPHERTEXT = "C".repeat(64);
 
-test("QuickPairStore completes single-step consent flow and wipes ephemeral keys on caller read", () => {
+test("QuickPairStore completes single-step consent flow with hybrid KEM ciphertext and wipes keys on caller read", () => {
   const store = new QuickPairStore();
   const t0 = 1_798_000_000_000;
 
@@ -36,7 +37,7 @@ test("QuickPairStore completes single-step consent flow and wipes ephemeral keys
   assert.equal(store.listPendingForTarget("sub-hash-2", TARGET_ID, t0 + 1000).length, 0);
   assert.equal(store.listPendingForTarget("sub-hash-1", OTHER_ID, t0 + 1000).length, 0);
 
-  // Target accepts with responder ephemeral key
+  // Target accepts with responder ephemeral key and optional hybrid KEM ciphertext
   const accepted = store.acceptRequest(
     {
       requestId: REQ_ID,
@@ -44,6 +45,7 @@ test("QuickPairStore completes single-step consent flow and wipes ephemeral keys
       targetDeviceId: TARGET_ID,
       alg: "X25519MLKEM768",
       responderEphemeralPubKeyB64: RESPONDER_PUB,
+      kemCiphertextB64: KEM_CIPHERTEXT,
     },
     t0 + 2000,
   );
@@ -52,19 +54,90 @@ test("QuickPairStore completes single-step consent flow and wipes ephemeral keys
   assert.equal(accepted.data.status, "accepted");
   assert.equal(accepted.data.callerEphemeralPubKeyB64, undefined);
   assert.equal(accepted.data.responderEphemeralPubKeyB64, RESPONDER_PUB);
+  assert.equal(accepted.data.kemCiphertextB64, KEM_CIPHERTEXT);
 
-  // Caller reads once -> receives responder key, record immediately wiped from RAM
+  // Caller reads once -> receives responder key & KEM ciphertext, record immediately wiped from RAM
   const statusRes = store.getStatus("sub-hash-1", REQ_ID, CALLER_ID, t0 + 3000);
   assert.equal(statusRes.ok, true);
   if (!statusRes.ok) return;
   assert.equal(statusRes.data.status, "accepted");
   assert.equal(statusRes.data.responderEphemeralPubKeyB64, RESPONDER_PUB);
+  assert.equal(statusRes.data.kemCiphertextB64, KEM_CIPHERTEXT);
   assert.equal(store.size, 0);
 
   // Second read returns 404 (one-shot delivery)
   const secondRead = store.getStatus("sub-hash-1", REQ_ID, CALLER_ID, t0 + 4000);
   assert.equal(secondRead.ok, false);
   if (!secondRead.ok) assert.equal(secondRead.status, 404);
+});
+
+test("QuickPairStore validates optional kemCiphertextB64 and rejects invalid or X25519 ciphertext", () => {
+  const store = new QuickPairStore();
+  const t0 = 1_798_000_000_000;
+
+  // Hybrid KEM rejects malformed base64url kemCiphertextB64 without mutating pending state
+  const createdHybrid = store.createRequest(
+    {
+      requestId: REQ_ID,
+      subjectHash: "sub-kem",
+      callerDeviceId: CALLER_ID,
+      targetDeviceId: TARGET_ID,
+      alg: "X25519MLKEM768",
+      callerEphemeralPubKeyB64: CALLER_PUB,
+    },
+    t0,
+  );
+  assert.equal(createdHybrid.ok, true);
+
+  const badCt = store.acceptRequest(
+    {
+      requestId: REQ_ID,
+      subjectHash: "sub-kem",
+      targetDeviceId: TARGET_ID,
+      alg: "X25519MLKEM768",
+      responderEphemeralPubKeyB64: RESPONDER_PUB,
+      kemCiphertextB64: "bad+slash/ciphertext==",
+    },
+    t0 + 500,
+  );
+  assert.equal(badCt.ok, false);
+  if (!badCt.ok) {
+    assert.equal(badCt.status, 400);
+    assert.equal(badCt.error, "invalid_kem_ciphertext");
+  }
+  assert.equal(store.listPendingForTarget("sub-kem", TARGET_ID, t0 + 600).length, 1);
+
+  // Classic X25519 rejects unexpected kemCiphertextB64 without mutating pending state
+  const x25519ReqId = "1".repeat(32);
+  const createdX25519 = store.createRequest(
+    {
+      requestId: x25519ReqId,
+      subjectHash: "sub-kem",
+      callerDeviceId: CALLER_ID,
+      targetDeviceId: TARGET_ID,
+      alg: "X25519",
+      callerEphemeralPubKeyB64: CALLER_PUB,
+    },
+    t0,
+  );
+  assert.equal(createdX25519.ok, true);
+
+  const unexpectedCt = store.acceptRequest(
+    {
+      requestId: x25519ReqId,
+      subjectHash: "sub-kem",
+      targetDeviceId: TARGET_ID,
+      alg: "X25519",
+      responderEphemeralPubKeyB64: RESPONDER_PUB,
+      kemCiphertextB64: KEM_CIPHERTEXT,
+    },
+    t0 + 500,
+  );
+  assert.equal(unexpectedCt.ok, false);
+  if (!unexpectedCt.ok) {
+    assert.equal(unexpectedCt.status, 400);
+    assert.equal(unexpectedCt.error, "kem_ciphertext_not_allowed");
+  }
 });
 
 test("QuickPairStore enforces actor isolation, cancel/reject key wiping, and TTL expiry", () => {
@@ -102,6 +175,7 @@ test("QuickPairStore enforces actor isolation, cancel/reject key wiping, and TTL
   if (!rejected.ok) return;
   assert.equal(rejected.data.status, "rejected");
   assert.equal(rejected.data.callerEphemeralPubKeyB64, undefined);
+  assert.equal(rejected.data.kemCiphertextB64, undefined);
 
   const lateAccept = store.acceptRequest(
     { requestId: REQ_ID, subjectHash: "sub-hash-1", targetDeviceId: TARGET_ID, responderEphemeralPubKeyB64: RESPONDER_PUB },
