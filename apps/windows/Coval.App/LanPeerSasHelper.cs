@@ -18,8 +18,10 @@ internal sealed class PendingWindowsSas
     public required string SasCode { get; init; }
     public required string PairSecretHex { get; init; }
     public bool LocalConfirmed { get; set; }
+    public bool LocalConfirmSending { get; set; }
     public bool RemoteConfirmed { get; set; }
     public bool Finalized { get; set; }
+    public bool Closed { get; set; }
     public Action? OnFinalized { get; set; }
 }
 
@@ -27,10 +29,25 @@ internal static class LanPeerSasHelper
 {
     private static readonly ConcurrentDictionary<string, PendingWindowsSas> PendingSas = new(StringComparer.Ordinal);
 
+    private static void MarkClosed(PendingWindowsSas pending)
+    {
+        lock (pending) { pending.Closed = true; }
+    }
+
+    private static void RegisterPendingSas(string peerId, PendingWindowsSas next)
+    {
+        if (PendingSas.TryGetValue(peerId, out var existing) && !ReferenceEquals(existing, next))
+            MarkClosed(existing);
+        PendingSas[peerId] = next;
+    }
+
     public static void ClearPendingSas(string peerId, LanTlsSessionTransport transport)
     {
         if (PendingSas.TryGetValue(peerId, out var cur) && ReferenceEquals(cur.Transport, transport))
+        {
+            MarkClosed(cur);
             PendingSas.TryRemove(new KeyValuePair<string, PendingWindowsSas>(peerId, cur));
+        }
     }
 
     public static void AttachFinalizer(string peerId, LanTlsSessionTransport transport, Action onFinalized)
@@ -39,6 +56,7 @@ internal static class LanPeerSasHelper
         bool alreadyFinalized;
         lock (pending)
         {
+            if (pending.Closed) return;
             pending.OnFinalized = onFinalized;
             alreadyFinalized = pending.Finalized;
         }
@@ -56,6 +74,12 @@ internal static class LanPeerSasHelper
     {
         if (!PendingSas.TryGetValue(peerId, out var pending) || !string.Equals(pending.SasCode, sasCode, StringComparison.Ordinal))
             return false;
+        lock (pending)
+        {
+            if (pending.Closed || pending.Finalized || pending.LocalConfirmed || pending.LocalConfirmSending)
+                return false;
+            pending.LocalConfirmSending = true;
+        }
         try
         {
             using var sendCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -63,6 +87,7 @@ internal static class LanPeerSasHelper
         }
         catch
         {
+            MarkClosed(pending);
             PendingSas.TryRemove(new KeyValuePair<string, PendingWindowsSas>(peerId, pending));
             try { await pending.Transport.DisposeAsync().ConfigureAwait(false); } catch { }
             return false;
@@ -71,6 +96,7 @@ internal static class LanPeerSasHelper
         Action? onFinalized = null;
         lock (pending)
         {
+            if (pending.Closed) return false;
             pending.LocalConfirmed = true;
             if (pending.RemoteConfirmed && !pending.Finalized)
             {
@@ -90,7 +116,10 @@ internal static class LanPeerSasHelper
     public static async Task RejectLocalSasAsync(string peerId, string reason = "user_rejected")
     {
         if (PendingSas.TryRemove(peerId, out var pending))
+        {
+            MarkClosed(pending);
             await SendPairingRejectAndCloseAsync(pending.Transport, reason).ConfigureAwait(false);
+        }
     }
 
     public static bool TryAcceptRemotePairingConfirm(
@@ -107,6 +136,7 @@ internal static class LanPeerSasHelper
         Action? onFinalized = null;
         lock (pending)
         {
+            if (pending.Closed) return false;
             pending.RemoteConfirmed = true;
             if (pending.LocalConfirmed && !pending.Finalized)
             {
@@ -232,7 +262,7 @@ internal static class LanPeerSasHelper
         if (revealEnv is null) return null;
         SasRevealPayload reveal = QrPairUriCodec.FromJsonElement(revealEnv.Payload, CovalJsonContext.Default.SasRevealPayload);
         if (!responder.TryVerifyRevealAndDerive(reveal.NonceInitiatorHex, out string? sasCode, out _) || sasCode is null || responder.DerivedPairSecretHex is null) return null;
-        PendingSas[transport.PeerDeviceId] = new PendingWindowsSas
+        RegisterPendingSas(transport.PeerDeviceId, new PendingWindowsSas
         {
             Transport = transport,
             SessionMgr = sessionMgr,
@@ -240,7 +270,7 @@ internal static class LanPeerSasHelper
             SasCode = sasCode,
             PairSecretHex = responder.DerivedPairSecretHex,
             OnFinalized = onFinalized
-        };
+        });
         // Do NOT auto-send pairing_confirm before explicit local user confirmation (spec/protocol.md §2.1).
         return sasCode;
     }
@@ -291,14 +321,14 @@ internal static class LanPeerSasHelper
         await transport.SendControlAsync(
             sessionMgr.CreateEnvelope("sas_reveal", reveal, CovalJsonContext.Default.SasRevealPayload, MonotonicClock.NowMs(), nonceEnv.Id),
             ct);
-        PendingSas[transport.PeerDeviceId] = new PendingWindowsSas
+        RegisterPendingSas(transport.PeerDeviceId, new PendingWindowsSas
         {
             Transport = transport,
             SessionMgr = sessionMgr,
             PeerName = peerName,
             SasCode = sasCode,
             PairSecretHex = pairSecretHex
-        };
+        });
         // Spec §2.1: display SAS immediately without blocking on remote pairing_confirm first.
         return sasCode;
     }
