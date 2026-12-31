@@ -118,7 +118,7 @@ internal static class SynergyOverlaysHelper
             }
             catch (Exception ex)
             {
-                Trace.TraceWarning($"[Overlay] AttachFileDragOut failed for {filePath}: {ex.GetType().Name}: {ex.Message}");
+                Trace.TraceWarning($"[Overlay] AttachFileDragOut failed: {ex.GetType().Name}: {ex.Message}");
             }
             finally { deferral.Complete(); }
         };
