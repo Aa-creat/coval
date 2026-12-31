@@ -6,6 +6,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
+import java.security.KeyPairGenerator
+import java.security.spec.ECGenParameterSpec
 
 class FileQuickPairTrustStoreStorageTest {
     private val peerA = "a".repeat(64)
@@ -44,6 +46,14 @@ class FileQuickPairTrustStoreStorageTest {
 
         val leftovers = storage.directory.listFiles { _, name -> name.endsWith(".tmp") } ?: emptyArray()
         assertEquals(0, leftovers.size)
+
+        val rawBytes = storage.trustedFile.readBytes()
+        assertTrue(rawBytes.size >= 3)
+        assertFalse(
+            rawBytes[0] == 0xEF.toByte() &&
+                rawBytes[1] == 0xBB.toByte() &&
+                rawBytes[2] == 0xBF.toByte(),
+        )
 
         val restored = QuickPairTrustStore()
         storage.loadInto(restored, loadedAtMonoMs = 500L)
@@ -97,5 +107,51 @@ class FileQuickPairTrustStoreStorageTest {
         assertRejectsFileName(dir, "foo\u0000bar.txt")
         assertRejectsFileName(dir, "   ")
         assertRejectsFileName(dir, "same.txt", "SAME.TXT")
+    }
+
+    @Test
+    fun bridgeWithFileStorage_roundTripsCommitRevokeAndRePairAcrossReloads() = withTempDir { dir ->
+        val kp = KeyPairGenerator.getInstance("EC").apply {
+            initialize(ECGenParameterSpec("secp256r1"))
+        }.generateKeyPair()
+        val storage = FileQuickPairTrustStoreStorage(dir)
+        val liveStore = QuickPairTrustStore()
+        val service = SameAccountDirectorySyncService(
+            directoryClient = EdgeAccountDirectoryClient(
+                transport = EdgeDirectoryHttpTransport { _, _, _, _ ->
+                    EdgeDirectoryHttpRawResponse(
+                        200,
+                        """{"ok":true,"record":{"deviceId":"$peerA","alg":"ES256","spkiBase64":"k1","subject":"u","enrolledAtMs":1,"revokedAtMs":99}}""",
+                    )
+                },
+            ),
+            quickPairClient = EdgeQuickPairClient(
+                transport = EdgeQuickPairHttpTransport { _, _, _, _ ->
+                    EdgeQuickPairHttpRawResponse(200, """{"ok":true,"requests":[]}""")
+                },
+            ),
+            clockMs = { 1_798_000_000_000L },
+        )
+        val bridge = QuickPairTrustStoreBridge(service, liveStore, storage, monoNowMs = { 100L })
+
+        bridge.commitEstablishedTrust(peerA, "Desktop", secretA)
+        val afterCommit = QuickPairTrustStore()
+        storage.loadInto(afterCommit, loadedAtMonoMs = 200L)
+        assertTrue(afterCommit.isTrusted(peerA))
+        assertEquals(secretA, afterCommit.getPairSecretHex(peerA))
+
+        val revoked = bridge.revokeDeviceAndPersistTrust("https://coval-edge.example.com", kp, peerA, "lost")
+        assertTrue(revoked.ok)
+        val afterRevoke = QuickPairTrustStore()
+        storage.loadInto(afterRevoke, loadedAtMonoMs = 300L)
+        assertFalse(afterRevoke.isTrusted(peerA))
+        assertTrue(afterRevoke.isRevoked(peerA))
+
+        bridge.commitEstablishedTrust(peerA, "Desktop", secretB, allowRePairPreviouslyRevoked = true)
+        val afterRePair = QuickPairTrustStore()
+        storage.loadInto(afterRePair, loadedAtMonoMs = 400L)
+        assertTrue(afterRePair.isTrusted(peerA))
+        assertFalse(afterRePair.isRevoked(peerA))
+        assertEquals(secretB, afterRePair.getPairSecretHex(peerA))
     }
 }
