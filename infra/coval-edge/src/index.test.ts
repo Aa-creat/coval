@@ -92,41 +92,47 @@ test("Worker enforces Bearer auth on all endpoints, validates ttlSec, and blocks
 
 test("WakeGateDO enforces RAM-only replay & cooldown and purges on alarm", async () => {
   const storage = createAlarmStorage();
-  const gate = new WakeGateDO({ storage }, {});
-  const res1 = await gate.fetch(
-    new Request("https://edge.coval.dev/v1/wake", {
-      method: "POST",
-      body: JSON.stringify({ fcmToken: "tok", nonceHex: "11111111111111111111111111111111", e2eeDoorbellB64: "AQID" }),
-    }),
-  );
-  assert.equal(res1.status, 202);
-  assert.ok(storage.alarmAt !== null);
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ name: "projects/test-project/messages/1" }), { status: 200 });
+  try {
+    const gate = new WakeGateDO({ storage }, { FCM_PROJECT_ID: "test-project", FCM_ACCESS_TOKEN: "tok-fcm" });
+    const res1 = await gate.fetch(
+      new Request("https://edge.coval.dev/v1/wake", {
+        method: "POST",
+        body: JSON.stringify({ fcmToken: "tok", nonceHex: "11111111111111111111111111111111", e2eeDoorbellB64: "AQID" }),
+      }),
+    );
+    assert.equal(res1.status, 200);
+    assert.ok(storage.alarmAt !== null);
 
-  const resReplay = await gate.fetch(
-    new Request("https://edge.coval.dev/v1/wake", {
-      method: "POST",
-      body: JSON.stringify({ fcmToken: "tok", nonceHex: "11111111111111111111111111111111", e2eeDoorbellB64: "AQID" }),
-    }),
-  );
-  assert.equal(resReplay.status, 409);
+    const resReplay = await gate.fetch(
+      new Request("https://edge.coval.dev/v1/wake", {
+        method: "POST",
+        body: JSON.stringify({ fcmToken: "tok", nonceHex: "11111111111111111111111111111111", e2eeDoorbellB64: "AQID" }),
+      }),
+    );
+    assert.equal(resReplay.status, 409);
 
-  const resCooldown = await gate.fetch(
-    new Request("https://edge.coval.dev/v1/wake", {
-      method: "POST",
-      body: JSON.stringify({ fcmToken: "tok", nonceHex: "22222222222222222222222222222222", e2eeDoorbellB64: "AQID" }),
-    }),
-  );
-  assert.equal(resCooldown.status, 429);
+    const resCooldown = await gate.fetch(
+      new Request("https://edge.coval.dev/v1/wake", {
+        method: "POST",
+        body: JSON.stringify({ fcmToken: "tok", nonceHex: "22222222222222222222222222222222", e2eeDoorbellB64: "AQID" }),
+      }),
+    );
+    assert.equal(resCooldown.status, 429);
 
-  // Alarm wipes all in-memory state
-  await gate.alarm();
-  const resAfterAlarm = await gate.fetch(
-    new Request("https://edge.coval.dev/v1/wake", {
-      method: "POST",
-      body: JSON.stringify({ fcmToken: "tok", nonceHex: "33333333333333333333333333333333", e2eeDoorbellB64: "AQID" }),
-    }),
-  );
-  assert.equal(resAfterAlarm.status, 202);
+    // Alarm wipes all in-memory state
+    await gate.alarm();
+    const resAfterAlarm = await gate.fetch(
+      new Request("https://edge.coval.dev/v1/wake", {
+        method: "POST",
+        body: JSON.stringify({ fcmToken: "tok", nonceHex: "33333333333333333333333333333333", e2eeDoorbellB64: "AQID" }),
+      }),
+    );
+    assert.equal(resAfterAlarm.status, 200);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
 
 test("WakeGateDO rejects concurrent in-flight wake requests with 429", async () => {
@@ -139,23 +145,29 @@ test("WakeGateDO rejects concurrent in-flight wake requests with 429", async () 
       await gateWait;
     },
   };
-  const gate = new WakeGateDO({ storage: slowStorage }, {});
-  const req1 = gate.fetch(
-    new Request("https://edge.coval.dev/v1/wake", {
-      method: "POST",
-      body: JSON.stringify({ fcmToken: "tok", nonceHex: "44444444444444444444444444444444", e2eeDoorbellB64: "AQID" }),
-    }),
-  );
-  const res2 = await gate.fetch(
-    new Request("https://edge.coval.dev/v1/wake", {
-      method: "POST",
-      body: JSON.stringify({ fcmToken: "tok", nonceHex: "55555555555555555555555555555555", e2eeDoorbellB64: "AQID" }),
-    }),
-  );
-  assert.equal(res2.status, 429);
-  releaseAlarm();
-  const res1 = await req1;
-  assert.equal(res1.status, 202);
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ name: "projects/test-project/messages/2" }), { status: 200 });
+  try {
+    const gate = new WakeGateDO({ storage: slowStorage }, { FCM_PROJECT_ID: "test-project", FCM_ACCESS_TOKEN: "tok-fcm" });
+    const req1 = gate.fetch(
+      new Request("https://edge.coval.dev/v1/wake", {
+        method: "POST",
+        body: JSON.stringify({ fcmToken: "tok", nonceHex: "44444444444444444444444444444444", e2eeDoorbellB64: "AQID" }),
+      }),
+    );
+    const res2 = await gate.fetch(
+      new Request("https://edge.coval.dev/v1/wake", {
+        method: "POST",
+        body: JSON.stringify({ fcmToken: "tok", nonceHex: "55555555555555555555555555555555", e2eeDoorbellB64: "AQID" }),
+      }),
+    );
+    assert.equal(res2.status, 429);
+    releaseAlarm();
+    const res1 = await req1;
+    assert.equal(res1.status, 200);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
 
 test("SignalBoxDO deletes alarm when last signal is consumed", async () => {
