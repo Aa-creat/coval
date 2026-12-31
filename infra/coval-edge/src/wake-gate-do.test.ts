@@ -39,6 +39,31 @@ function makeWakeRequest(nonceHex: string, method = "POST"): Request {
   });
 }
 
+async function generateTestServiceAccountJson(): Promise<string> {
+  const keyPair = (await crypto.subtle.generateKey(
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["sign", "verify"],
+  )) as CryptoKeyPair;
+  const pkcs8 = new Uint8Array((await crypto.subtle.exportKey("pkcs8", keyPair.privateKey)) as ArrayBuffer);
+  let bin = "";
+  for (let i = 0; i < pkcs8.length; i++) {
+    bin += String.fromCharCode(pkcs8[i]);
+  }
+  const pem = `-----BEGIN PRIVATE KEY-----\n${btoa(bin)}\n-----END PRIVATE KEY-----`;
+  return JSON.stringify({
+    client_email: "coval-edge@test-project.iam.gserviceaccount.com",
+    private_key: pem,
+    project_id: "coval-test-proj",
+    token_uri: "https://oauth2.googleapis.com/token",
+  });
+}
+
 test("WakeGateDO rejects non-POST and malformed payloads", async () => {
   const mock = createMockState();
   const gate = new WakeGateDO(mock.state, {});
@@ -85,7 +110,7 @@ test("WakeGateDO returns 503 when FCM is unconfigured without burning nonce or l
   }
 });
 
-test("WakeGateDO does not burn nonce or lock cooldown on upstream HTTP 502 or fetch throw", async () => {
+test("WakeGateDO does not burn nonce, lock cooldown, or schedule alarm on upstream HTTP 502 or fetch throw", async () => {
   const mock = createMockState();
   const env: WakeGateEnv = {
     FCM_PROJECT_ID: "coval-test-proj",
@@ -115,15 +140,18 @@ test("WakeGateDO does not burn nonce or lock cooldown on upstream HTTP 502 or fe
     const res1 = await gate.fetch(makeWakeRequest("nonce-retryable"));
     assert.equal(res1.status, 502);
     assert.deepEqual(await res1.json(), { error: "fcm_delivery_failed" });
+    assert.equal(mock.alarms.length, 0);
 
     const res2 = await gate.fetch(makeWakeRequest("nonce-retryable"));
     assert.equal(res2.status, 502);
     assert.deepEqual(await res2.json(), { error: "fcm_delivery_failed" });
+    assert.equal(mock.alarms.length, 0);
 
     // Same nonce succeeds once upstream recovers.
     const res3 = await gate.fetch(makeWakeRequest("nonce-retryable"));
     assert.equal(res3.status, 200);
     assert.deepEqual(await res3.json(), { status: "dispatched", fcmDispatched: true, cooldownSec: 900 });
+    assert.equal(mock.alarms.length, 1);
 
     // Structured error logs must never leak the FCM token or access token.
     assert.equal(logged.length, 2);
@@ -135,6 +163,86 @@ test("WakeGateDO does not burn nonce or lock cooldown on upstream HTTP 502 or fe
   } finally {
     globalThis.fetch = origFetch;
     console.error = origError;
+  }
+});
+
+test("WakeGateDO returns 502 fcm_auth_failed without scheduling alarm or burning nonce when accessToken is empty", async () => {
+  const mock = createMockState();
+  const env: WakeGateEnv = {
+    FCM_SERVICE_ACCOUNT_JSON: JSON.stringify({
+      client_email: "coval-edge@test-project.iam.gserviceaccount.com",
+      private_key: "secret-malformed-pem",
+      project_id: "coval-test-proj",
+    }),
+  };
+  const gate = new WakeGateDO(mock.state, env);
+  const origFetch = globalThis.fetch;
+  const origError = console.error;
+  const logged: string[] = [];
+  console.error = (msg?: unknown) => {
+    logged.push(String(msg ?? ""));
+  };
+
+  try {
+    const authFail = await gate.fetch(makeWakeRequest("nonce-auth-fail"));
+    assert.equal(authFail.status, 502);
+    assert.deepEqual(await authFail.json(), { error: "fcm_auth_failed" });
+    assert.equal(mock.alarms.length, 0);
+    assert.ok(logged.some((entry) => entry.includes("fcm_auth_failed")));
+    for (const entry of logged) {
+      assert.ok(!entry.includes("fcm-token-sample"));
+      assert.ok(!entry.includes("secret-malformed-pem"));
+    }
+
+    // Switching to valid credentials allows retrying the exact same nonce.
+    delete env.FCM_SERVICE_ACCOUNT_JSON;
+    env.FCM_PROJECT_ID = "coval-test-proj";
+    env.FCM_ACCESS_TOKEN = "recovered-token";
+    globalThis.fetch = (async () => new Response(JSON.stringify({ name: "msg/recovered" }), { status: 200 })) as typeof fetch;
+
+    const retryOk = await gate.fetch(makeWakeRequest("nonce-auth-fail"));
+    assert.equal(retryOk.status, 200);
+    assert.equal(mock.alarms.length, 1);
+  } finally {
+    globalThis.fetch = origFetch;
+    console.error = origError;
+  }
+});
+
+test("WakeGateDO invalidates cached service account token and retries once on FCM 401", async () => {
+  const mock = createMockState();
+  const saJson = await generateTestServiceAccountJson();
+  const gate = new WakeGateDO(mock.state, { FCM_SERVICE_ACCOUNT_JSON: saJson });
+  const origFetch = globalThis.fetch;
+
+  let oauthCalls = 0;
+  const fcmAuthHeaders: string[] = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.startsWith("https://oauth2.googleapis.com/token")) {
+      oauthCalls += 1;
+      return new Response(JSON.stringify({ access_token: `sa-token-${oauthCalls}`, expires_in: 3600 }), {
+        status: 200,
+      });
+    }
+    const headers = new Headers(init?.headers);
+    fcmAuthHeaders.push(headers.get("Authorization") ?? "");
+    if (fcmAuthHeaders.length === 1) {
+      return new Response("unauthorized", { status: 401 });
+    }
+    return new Response(JSON.stringify({ name: "msg/retried" }), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const res = await gate.fetch(makeWakeRequest("nonce-401-retry"));
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { status: "dispatched", fcmDispatched: true, cooldownSec: 900 });
+    assert.equal(oauthCalls, 2);
+    assert.deepEqual(fcmAuthHeaders, ["Bearer sa-token-1", "Bearer sa-token-2"]);
+    assert.equal(mock.alarms.length, 1);
+  } finally {
+    globalThis.fetch = origFetch;
   }
 });
 
@@ -205,6 +313,7 @@ test("WakeGateDO rejects concurrent in-flight wake with 429 without burning seco
     releaseFirst();
     const res1 = await p1;
     assert.equal(res1.status, 502);
+    assert.equal(mock.alarms.length, 0);
 
     // Neither nonce was burned; switching fetch to 200 allows nonce-inflight-2 to succeed.
     globalThis.fetch = (async () => new Response(JSON.stringify({ name: "msg/3" }), { status: 200 })) as typeof fetch;

@@ -153,7 +153,6 @@ export class WakeGateDO {
     let accessToken = await this.tokenProvider.getAccessToken(this.env, now);
     if (!accessToken) {
       console.error(JSON.stringify({ event: "fcm_auth_failed" }));
-      await this.scheduleAlarmAtLeast(now + SKEW_WINDOW_MS);
       return secureJson({ error: "fcm_auth_failed" }, 502);
     }
 
@@ -181,7 +180,6 @@ export class WakeGateDO {
           reason: fcmRes ? "upstream_http_error" : "fetch_error",
         }),
       );
-      await this.scheduleAlarmAtLeast(now + SKEW_WINDOW_MS);
       return secureJson({ error: "fcm_delivery_failed" }, 502);
     }
 
