@@ -1,28 +1,102 @@
 name: Coval CI
 
 on:
+  pull_request:
+    branches:
+      - main
   push:
+    branches:
+      - main
     tags:
       - 'v*'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: coval-ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  windows-build-and-smoke:
-    runs-on: windows-latest
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      windows: ${{ steps.filter.outputs.windows }}
+      android: ${{ steps.filter.outputs.android }}
+      edge: ${{ steps.filter.outputs.edge }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Verify 450-line source limit
-        shell: pwsh
         run: |
-          $over = @(Get-ChildItem apps,infra/coval-edge/src -Recurse -Include *.cs,*.kt,*.cpp,*.h,*.ts) |
-            Where-Object { $_.FullName -notmatch '\\(obj|bin|build|\.gradle|\.cxx|build-native|node_modules)\\' } |
-            ForEach-Object { $n = (Get-Content $_.FullName).Count; if ($n -gt 450) { "$($_.FullName): $n" } }
-          if ($over) { Write-Error ("Files exceeding 450 lines:`n" + ($over -join "`n")); exit 1 }
+          python3 - << 'EOF'
+          import pathlib, subprocess, sys
+          excluded = {"obj", "bin", "build", ".gradle", ".cxx", ".kotlin", "build-native", "node_modules"}
+          exts = {".cs", ".kt", ".cpp", ".h", ".ts"}
+          tracked = subprocess.check_output(
+              ["git", "ls-files", "-z", "--", "apps", "infra/coval-edge/src"]
+          ).decode("utf-8").split("\0")
+          over = []
+          for raw in tracked:
+              if not raw:
+                  continue
+              f = pathlib.Path(raw)
+              if not f.is_file() or f.suffix not in exts:
+                  continue
+              if any(part in excluded or part.startswith("build-") for part in f.parts):
+                  continue
+              n = sum(1 for _ in f.open("rb"))
+              if n > 450:
+                  over.append(f"{f}: {n}")
+          if over:
+              print("Files exceeding 450 lines:\n" + "\n".join(over), file=sys.stderr)
+              sys.exit(1)
+          EOF
+
+      - name: Detect changed targets
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "windows=true" >> "$GITHUB_OUTPUT"
+            echo "android=true" >> "$GITHUB_OUTPUT"
+            echo "edge=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          CHANGED=$(git -c core.quotepath=false diff --name-only --no-renames "origin/${BASE_REF}...HEAD")
+          echo "Changed files:"
+          echo "$CHANGED"
+
+          WIN=false
+          AND=false
+          EDGE=false
+
+          if echo "$CHANGED" | grep -qE '^(\.github/workflows/ci\.yml|spec/)'; then
+            WIN=true; AND=true; EDGE=true
+          else
+            echo "$CHANGED" | grep -qE '^(apps/windows/|global\.json$)' && WIN=true || true
+            echo "$CHANGED" | grep -qE '^apps/android/' && AND=true || true
+            echo "$CHANGED" | grep -qE '^infra/coval-edge/' && EDGE=true || true
+          fi
+
+          echo "windows=$WIN" >> "$GITHUB_OUTPUT"
+          echo "android=$AND" >> "$GITHUB_OUTPUT"
+          echo "edge=$EDGE" >> "$GITHUB_OUTPUT"
+
+  windows-build-and-smoke:
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@v4
@@ -48,7 +122,10 @@ jobs:
           & "$pubDir/Coval.App.exe" --ci-smoke-test
 
   edge-worker-verify:
+    needs: changes
+    if: needs.changes.outputs.edge == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -67,7 +144,10 @@ jobs:
           npm test
 
   android-build-and-test:
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -76,6 +156,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: 'gradle'
 
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
@@ -85,3 +166,25 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon testDebugUnitTest assembleDebug
+
+  ci-gate:
+    name: Coval CI Gate
+    needs: [changes, windows-build-and-smoke, edge-worker-verify, android-build-and-test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify all triggered jobs succeeded
+        env:
+          CHANGES_RES: ${{ needs.changes.result }}
+          WIN_RES: ${{ needs.windows-build-and-smoke.result }}
+          EDGE_RES: ${{ needs.edge-worker-verify.result }}
+          ANDROID_RES: ${{ needs.android-build-and-test.result }}
+        run: |
+          echo "changes=$CHANGES_RES windows=$WIN_RES edge=$EDGE_RES android=$ANDROID_RES"
+          for r in "$CHANGES_RES" "$WIN_RES" "$EDGE_RES" "$ANDROID_RES"; do
+            if [ "$r" != "success" ] && [ "$r" != "skipped" ]; then
+              echo "CI gate failed: job result '$r'"
+              exit 1
+            fi
+          done
