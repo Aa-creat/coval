@@ -137,10 +137,11 @@ class SameAccountDirectorySyncService(
         spkiBytes: ByteArray,
         requestId: String,
     ): EdgeQuickPairStatusOutcome {
+        val normalizedRequestId = normalizeRequestId(requestId)
         val signer = createEs256PopSigner(privateKey, spkiBytes)
         return quickPairClient.rejectOrCancel(
             baseUrl = baseUrl,
-            requestId = requestId,
+            requestId = normalizedRequestId,
             action = "reject",
             popSigner = signer,
         )
@@ -159,10 +160,11 @@ class SameAccountDirectorySyncService(
         spkiBytes: ByteArray,
         requestId: String,
     ): EdgeQuickPairStatusOutcome {
+        val normalizedRequestId = normalizeRequestId(requestId)
         val signer = createEs256PopSigner(privateKey, spkiBytes)
         return quickPairClient.rejectOrCancel(
             baseUrl = baseUrl,
-            requestId = requestId,
+            requestId = normalizedRequestId,
             action = "cancel",
             popSigner = signer,
         )
@@ -193,8 +195,13 @@ class SameAccountDirectorySyncService(
             popSigner = signer,
         )
         if (outcome.ok) {
-            val rawId = outcome.record?.deviceId?.takeIf { it.isNotBlank() } ?: normalizedTarget
-            onPurgeLocalTrust?.invoke(rawId.trim().lowercase(Locale.ROOT))
+            val returnedId = outcome.record?.deviceId
+                ?.trim()
+                ?.lowercase(Locale.ROOT)
+                ?.takeIf { it.isNotEmpty() }
+            if (returnedId == null || returnedId == normalizedTarget) {
+                onPurgeLocalTrust?.invoke(normalizedTarget)
+            }
         }
         return outcome
     }
@@ -218,6 +225,14 @@ class SameAccountDirectorySyncService(
         val trimmed = value.trim().lowercase(Locale.ROOT)
         require(trimmed.length == 64 && trimmed.all { it in '0'..'9' || it in 'a'..'f' }) {
             "$name must be 64 hex characters."
+        }
+        return trimmed
+    }
+
+    private fun normalizeRequestId(value: String): String {
+        val trimmed = value.trim().lowercase(Locale.ROOT)
+        require(trimmed.length in 32..64 && trimmed.all { it in '0'..'9' || it in 'a'..'f' }) {
+            "requestId must be 32 to 64 hex characters."
         }
         return trimmed
     }

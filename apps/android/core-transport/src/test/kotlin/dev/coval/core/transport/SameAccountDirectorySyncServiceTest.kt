@@ -187,4 +187,90 @@ class SameAccountDirectorySyncServiceTest {
         assertEquals(listOf(pairedId), purged)
         assertTrue(dirCalls.all { it.url.endsWith(EdgeAccountDirectoryClient.REVOKE_PATH) })
     }
+
+    @Test
+    fun privateKeySpkiOverload_copiesSpkiDefensively_andValidatesInputsBeforeHttp() {
+        val kp = generateEs256KeyPair()
+        val spki = kp.public.encoded.copyOf()
+        val expectedDeviceId = EdgeDeviceAuthSigner.computeDeviceIdHex(spki)
+
+        val dirCalls = mutableListOf<RecordedCall>()
+        val dirTransport = EdgeDirectoryHttpTransport { method, url, headers, body ->
+            dirCalls += RecordedCall(method, url, headers, body)
+            EdgeDirectoryHttpRawResponse(
+                200,
+                """{"ok":true,"record":{"deviceId":"$revokedId","alg":"ES256","spkiBase64":"k1","subject":"u","enrolledAtMs":1,"revokedAtMs":2}}""",
+            )
+        }
+        val qpCalls = mutableListOf<RecordedCall>()
+        val qpTransport = EdgeQuickPairHttpTransport { method, url, headers, body ->
+            qpCalls += RecordedCall(method, url, headers, body)
+            EdgeQuickPairHttpRawResponse(200, """{"ok":true,"requests":[]}""")
+        }
+
+        val service = SameAccountDirectorySyncService(
+            directoryClient = EdgeAccountDirectoryClient(transport = dirTransport),
+            quickPairClient = EdgeQuickPairClient(transport = qpTransport),
+            clockMs = { fixedNowMs },
+        )
+
+        // Empty spkiBytes throws before signing.
+        var emptyThrew = false
+        try {
+            service.createEs256PopSigner(kp.private, ByteArray(0))
+        } catch (_: IllegalArgumentException) {
+            emptyThrew = true
+        }
+        assertTrue(emptyThrew)
+
+        // Mutating caller's spki array after signer creation does not alter derived deviceId.
+        val signer = service.createEs256PopSigner(kp.private, spki)
+        spki.fill(0)
+        val headers = signer("GET", "/v1/devices", ByteArray(0))
+        assertEquals(expectedDeviceId, headers[EdgeDeviceRequestHeaders.HEADER_DEVICE_ID])
+
+        // Direct (privateKey, spkiBytes) overload works cleanly.
+        val pending = service.listIncomingRequests(baseUrl, kp.private, kp.public.encoded)
+        assertTrue(pending.ok)
+        assertEquals(1, qpCalls.size)
+
+        // Invalid targetDeviceId and requestId fail before HTTP.
+        var badTargetThrew = false
+        try {
+            service.revokeDeviceAndPurgeLocalTrust(baseUrl, kp.private, kp.public.encoded, "not-hex")
+        } catch (_: IllegalArgumentException) {
+            badTargetThrew = true
+        }
+        assertTrue(badTargetThrew)
+        assertTrue(dirCalls.isEmpty())
+
+        var badRejectThrew = false
+        try {
+            service.rejectIncomingRequest(baseUrl, kp.private, kp.public.encoded, "bad-req")
+        } catch (_: IllegalArgumentException) {
+            badRejectThrew = true
+        }
+        assertTrue(badRejectThrew)
+
+        var badCancelThrew = false
+        try {
+            service.cancelOutgoingRequest(baseUrl, kp.private, kp.public.encoded, "   ")
+        } catch (_: IllegalArgumentException) {
+            badCancelThrew = true
+        }
+        assertTrue(badCancelThrew)
+        assertEquals(1, qpCalls.size)
+
+        // Mismatched server record.deviceId does NOT purge an unrelated local peer.
+        val purged = mutableListOf<String>()
+        val mismatched = service.revokeDeviceAndPurgeLocalTrust(
+            baseUrl = baseUrl,
+            privateKey = kp.private,
+            spkiBytes = kp.public.encoded,
+            targetDeviceId = pairedId,
+            onPurgeLocalTrust = { purged += it },
+        )
+        assertTrue(mismatched.ok)
+        assertTrue(purged.isEmpty())
+    }
 }
