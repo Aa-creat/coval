@@ -12,6 +12,7 @@ import { isQuickPairPath } from "./quick-pair-handler.ts";
 import { SignalBoxDO } from "./signal-box-do.ts";
 import {
   handleTurnCredentialsRequest,
+  resetTurnCredentialsCacheForTests,
   resetTurnRateLimiterForTests,
 } from "./turn-credentials-handler.ts";
 import { WakeGateDO } from "./wake-gate-do.ts";
@@ -28,6 +29,7 @@ import {
 export {
   DeviceRegistryDO,
   QuickPairDurableObject,
+  resetTurnCredentialsCacheForTests,
   resetTurnRateLimiterForTests,
   SignalBoxDO,
   WakeGateDO,
@@ -219,7 +221,9 @@ export default {
     }
 
     if ((request.method === "GET" || request.method === "POST") && url.pathname === "/v1/turn-credentials") {
-      return handleTurnCredentialsRequest(request, env);
+      return handleTurnCredentialsRequest(request, env, {
+        cacheScope: verifiedDevice?.deviceId ? `device:${verifiedDevice.deviceId}` : undefined,
+      });
     }
 
     if (request.method === "POST" && url.pathname === "/v1/ticket/issue") {
