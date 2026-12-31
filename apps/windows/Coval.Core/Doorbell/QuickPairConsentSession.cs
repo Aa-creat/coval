@@ -53,7 +53,7 @@ public sealed class QuickPairConsentSession
             .ConfigureAwait(false);
 
         IReadOnlyList<EdgeQuickPairItem> pendingItems = pending.Ok
-            ? pending.Items
+            ? pending.Requests
             : Array.Empty<EdgeQuickPairItem>();
 
         QuickPairConsentSnapshot snapshot = QuickPairConsentCoordinator.BuildSnapshot(

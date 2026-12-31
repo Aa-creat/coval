@@ -66,7 +66,7 @@ public sealed class QuickPairConsentSessionTests
             $"]}}";
 
         string pendingJson =
-            $"{{\"ok\":true,\"items\":[{{\"requestId\":\"{ReqId}\",\"callerDeviceId\":\"{PeerId}\",\"targetDeviceId\":\"{LocalId}\"," +
+            $"{{\"ok\":true,\"requests\":[{{\"requestId\":\"{ReqId}\",\"callerDeviceId\":\"{PeerId}\",\"targetDeviceId\":\"{LocalId}\"," +
             $"\"alg\":\"X25519MLKEM768\",\"status\":\"pending\",\"createdAtMs\":100,\"expiresAtMs\":60000," +
             $"\"callerLabel\":\"Pixel 9\",\"callerEphemeralPubKeyB64\":\"{CallerPub}\"}}]}}";
 
