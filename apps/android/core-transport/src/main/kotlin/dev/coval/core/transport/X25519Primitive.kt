@@ -139,23 +139,28 @@ object X25519Primitive {
     private fun pack25519(o: ByteArray, n: LongArray) {
         val t = n.copyOf()
         val m = LongArray(16)
-        carry25519(t)
-        carry25519(t)
-        carry25519(t)
-        repeat(2) {
-            m[0] = t[0] - 0xffedL
-            for (i in 1 until 15) {
-                m[i] = t[i] - 0xffffL - ((m[i - 1] shr 16) and 1L)
-                m[i - 1] = m[i - 1] and 0xffffL
+        try {
+            carry25519(t)
+            carry25519(t)
+            carry25519(t)
+            repeat(2) {
+                m[0] = t[0] - 0xffedL
+                for (i in 1 until 15) {
+                    m[i] = t[i] - 0xffffL - ((m[i - 1] shr 16) and 1L)
+                    m[i - 1] = m[i - 1] and 0xffffL
+                }
+                m[15] = t[15] - 0x7fffL - ((m[14] shr 16) and 1L)
+                val b = (m[15] shr 16) and 1L
+                m[14] = m[14] and 0xffffL
+                sel25519(t, m, 1L - b)
             }
-            m[15] = t[15] - 0x7fffL - ((m[14] shr 16) and 1L)
-            val b = (m[15] shr 16) and 1L
-            m[14] = m[14] and 0xffffL
-            sel25519(t, m, 1L - b)
-        }
-        for (i in 0 until 16) {
-            o[2 * i] = (t[i] and 0xffL).toByte()
-            o[2 * i + 1] = ((t[i] shr 8) and 0xffL).toByte()
+            for (i in 0 until 16) {
+                o[2 * i] = (t[i] and 0xffL).toByte()
+                o[2 * i + 1] = ((t[i] shr 8) and 0xffL).toByte()
+            }
+        } finally {
+            t.fill(0)
+            m.fill(0)
         }
     }
 
@@ -169,29 +174,37 @@ object X25519Primitive {
 
     private fun mul(o: LongArray, a: LongArray, b: LongArray) {
         val t = LongArray(31)
-        for (i in 0 until 16) {
-            for (j in 0 until 16) {
-                t[i + j] += a[i] * b[j]
+        try {
+            for (i in 0 until 16) {
+                for (j in 0 until 16) {
+                    t[i + j] += a[i] * b[j]
+                }
             }
+            for (i in 0 until 15) {
+                t[i] += 38L * t[i + 16]
+            }
+            for (i in 0 until 16) o[i] = t[i]
+            carry25519(o)
+            carry25519(o)
+        } finally {
+            t.fill(0)
         }
-        for (i in 0 until 15) {
-            t[i] += 38L * t[i + 16]
-        }
-        for (i in 0 until 16) o[i] = t[i]
-        carry25519(o)
-        carry25519(o)
     }
 
     private fun sqr(o: LongArray, a: LongArray) = mul(o, a, a)
 
     private fun inv25519(o: LongArray, i: LongArray) {
         val c = i.copyOf()
-        for (a in 253 downTo 0) {
-            sqr(c, c)
-            if (a != 2 && a != 4) {
-                mul(c, c, i)
+        try {
+            for (a in 253 downTo 0) {
+                sqr(c, c)
+                if (a != 2 && a != 4) {
+                    mul(c, c, i)
+                }
             }
+            c.copyInto(o)
+        } finally {
+            c.fill(0)
         }
-        c.copyInto(o)
     }
 }

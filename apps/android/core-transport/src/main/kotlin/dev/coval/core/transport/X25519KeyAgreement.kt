@@ -50,9 +50,9 @@ class X25519KeyAgreement(
             clearPendingLocked()
 
             val xPriv = X25519Primitive.generatePrivateKey()
-            val xPub = X25519Primitive.derivePublicKey(xPriv)
             var pqcPriv: ByteArray? = null
             try {
+                val xPub = X25519Primitive.derivePublicKey(xPriv)
                 val wirePub = if (alg == QuickPairKeyDerivation.ALG_X25519_ML_KEM_768) {
                     val kem = pqcKem ?: throw UnsupportedOperationException(
                         "X25519MLKEM768 requires a QuickPairPqcKemProvider; refusing silent downgrade.",
@@ -135,8 +135,8 @@ class X25519KeyAgreement(
                     targetDeviceId = peerDeviceId,
                     alg = alg,
                     callerEphemeralPubKeyB64 = callerPubB64,
-                    responderEphemeralPubKeyB64 = responderEphemeralPubKeyB64,
-                    kemCiphertextB64 = kemCiphertextB64,
+                    responderEphemeralPubKeyB64 = responderEphemeralPubKeyB64.trim(),
+                    kemCiphertextB64 = kemCiphertextB64?.trim(),
                 ),
                 classicalSharedSecret = classicalSs,
                 pqcSharedSecret = pqcSs ?: ByteArray(0),
@@ -159,32 +159,38 @@ class X25519KeyAgreement(
         synchronized(lock) { checkNotClosed() }
         validateAlg(alg)
 
-        val callerWire = decodeBase64Url(callerEphemeralPubKeyB64, "callerEphemeralPubKeyB64")
+        val kem = if (alg == QuickPairKeyDerivation.ALG_X25519_ML_KEM_768) {
+            pqcKem ?: throw UnsupportedOperationException(
+                "X25519MLKEM768 requires a QuickPairPqcKemProvider; refusing silent downgrade.",
+            )
+        } else {
+            null
+        }
+
+        val trimmedCallerPubB64 = callerEphemeralPubKeyB64.trim()
+        val callerWire = decodeBase64Url(trimmedCallerPubB64, "callerEphemeralPubKeyB64")
+        val callerXPub = if (alg == QuickPairKeyDerivation.ALG_X25519_ML_KEM_768) {
+            require(callerWire.size > X25519Primitive.KEY_LENGTH) {
+                "Hybrid caller ephemeral key must contain 32-byte X25519 key plus PQC key."
+            }
+            callerWire.copyOfRange(0, X25519Primitive.KEY_LENGTH)
+        } else {
+            require(callerWire.size == X25519Primitive.KEY_LENGTH) {
+                "Classical caller ephemeral key must be 32 bytes."
+            }
+            callerWire
+        }
+
         val responderPriv = X25519Primitive.generatePrivateKey()
         var classicalSs: ByteArray? = null
         var pqcSs: ByteArray? = null
         return try {
-            val callerXPub = if (alg == QuickPairKeyDerivation.ALG_X25519_ML_KEM_768) {
-                require(callerWire.size > X25519Primitive.KEY_LENGTH) {
-                    "Hybrid caller ephemeral key must contain 32-byte X25519 key plus PQC key."
-                }
-                callerWire.copyOfRange(0, X25519Primitive.KEY_LENGTH)
-            } else {
-                require(callerWire.size == X25519Primitive.KEY_LENGTH) {
-                    "Classical caller ephemeral key must be 32 bytes."
-                }
-                callerWire
-            }
-
             val responderPub = X25519Primitive.derivePublicKey(responderPriv)
             val responderPubB64 = encodeBase64Url(responderPub)
             classicalSs = X25519Primitive.scalarMult(responderPriv, callerXPub)
 
             var kemCtB64: String? = null
-            if (alg == QuickPairKeyDerivation.ALG_X25519_ML_KEM_768) {
-                val kem = pqcKem ?: throw UnsupportedOperationException(
-                    "X25519MLKEM768 requires a QuickPairPqcKemProvider; refusing silent downgrade.",
-                )
+            if (kem != null) {
                 val callerPqcPub = callerWire.copyOfRange(X25519Primitive.KEY_LENGTH, callerWire.size)
                 val encap = kem.encapsulate(callerPqcPub)
                 pqcSs = encap.sharedSecret
@@ -197,7 +203,7 @@ class X25519KeyAgreement(
                     callerDeviceId = callerDeviceId,
                     targetDeviceId = localDeviceId,
                     alg = alg,
-                    callerEphemeralPubKeyB64 = callerEphemeralPubKeyB64,
+                    callerEphemeralPubKeyB64 = trimmedCallerPubB64,
                     responderEphemeralPubKeyB64 = responderPubB64,
                     kemCiphertextB64 = kemCtB64,
                 ),
