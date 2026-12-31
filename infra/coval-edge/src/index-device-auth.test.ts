@@ -182,7 +182,7 @@ describe("Worker DeviceRegistryDO wiring & dual-mode PoP auth", () => {
     // 2. Call POST /v1/ticket/issue using per-device PoP headers (body preserved for downstream handler).
     const ticketBody = JSON.stringify({
       fcmToken: "fcm-token-123",
-      targetDeviceId: "1".repeat(64),
+      targetDeviceId: device.deviceId,
       callerAuthPubHash: "2".repeat(64),
       ttlSec: 3600,
     });
