@@ -110,7 +110,7 @@ class QuickPairUiPresenterTest {
             requestId = "req-hybrid-1",
             callerDeviceId = candidateId,
             targetDeviceId = localId,
-            alg = EdgeQuickPairClient.ALG_X25519_ML_KEM_768,
+            alg = EdgeQuickPairClient.ALG_X25519_MLKEM768,
             status = "pending",
             createdAtMs = 1_000L,
             expiresAtMs = 181_000L,
