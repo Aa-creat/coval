@@ -256,3 +256,8 @@
 ## Windows Empty-Catch Diagnostic Logging Hardening (`fix/windows-remaining-empty-catch-logging`)
 
 - **Observable Error Logging (`#115`)**: Replaced 13 remaining silent `catch { }` blocks across [WindowsWifiDirectConnector.cs](apps/windows/Coval.Platform.Windows/WindowsWifiDirectConnector.cs) (6 blocks) and [SynergyOverlaysHelper.cs](apps/windows/Coval.App/SynergyOverlaysHelper.cs) (7 blocks) with structured `Trace.TraceWarning` diagnostics while keeping both files strictly under the 450-line limit.
+
+## Edge RAM-Only Same-Account Quick-Pairing Store (`feat/edge-quick-pair-store`)
+
+- **Quick-Pairing State Machine (`#173`, `#133`)**: Added RAM-only [quick-pair-store.ts](infra/coval-edge/src/quick-pair-store.ts) implementing same-account cross-network quick-pairing requests with 180s max TTL, single-step target consent, caller cancel / target reject, one-shot responder ephemeral key delivery with immediate RAM key wiping, cross-account/actor isolation, per-subject quota caps, and `X25519` / `X25519MLKEM768` algorithm agility.
+- **Unit Tests**: Added [quick-pair-store.test.ts](infra/coval-edge/src/quick-pair-store.test.ts) covering consent flow, one-shot key wipe, cross-account/wrong-actor 403 isolation, reject/cancel blocking, TTL expiry, and quota caps.
