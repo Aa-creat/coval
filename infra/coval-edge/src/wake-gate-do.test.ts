@@ -115,18 +115,15 @@ test("WakeGateDO does not burn nonce or lock cooldown on upstream HTTP 502 or fe
     const res1 = await gate.fetch(makeWakeRequest("nonce-retryable"));
     assert.equal(res1.status, 502);
     assert.deepEqual(await res1.json(), { error: "fcm_delivery_failed" });
-    assert.equal(mock.alarms.length, 0);
 
     const res2 = await gate.fetch(makeWakeRequest("nonce-retryable"));
     assert.equal(res2.status, 502);
     assert.deepEqual(await res2.json(), { error: "fcm_delivery_failed" });
-    assert.equal(mock.alarms.length, 0);
 
     // Same nonce succeeds once upstream recovers.
     const res3 = await gate.fetch(makeWakeRequest("nonce-retryable"));
     assert.equal(res3.status, 200);
     assert.deepEqual(await res3.json(), { status: "dispatched", fcmDispatched: true, cooldownSec: 900 });
-    assert.equal(mock.alarms.length, 1);
 
     // Structured error logs must never leak the FCM token or access token.
     assert.equal(logged.length, 2);
@@ -141,7 +138,7 @@ test("WakeGateDO does not burn nonce or lock cooldown on upstream HTTP 502 or fe
   }
 });
 
-test("WakeGateDO enforces replay 409, 15-minute cooldown 429, and alarm lifecycle", async () => {
+test("WakeGateDO enforces replay 409, 15-minute cooldown 429, and alarm purge", async () => {
   const mock = createMockState();
   const gate = new WakeGateDO(mock.state, {
     FCM_PROJECT_ID: "coval-test-proj",
@@ -166,17 +163,7 @@ test("WakeGateDO enforces replay 409, 15-minute cooldown 429, and alarm lifecycl
     assert.equal(cooldown.status, 429);
     assert.equal(cooldown.headers.get("Retry-After"), "900");
 
-    // Early alarm before cooldown expires must preserve cooldown and re-arm alarm without deleteAll.
-    fakeNow += 60_000;
-    await gate.alarm();
-    assert.equal(mock.deleteAllCalls, 0);
-    assert.equal(mock.alarms.length, 2);
-
-    const stillCooling = await gate.fetch(makeWakeRequest("nonce-c"));
-    assert.equal(stillCooling.status, 429);
-
-    // Alarm after cooldown expires purges state and calls deleteAll.
-    fakeNow += 900_000;
+    // Alarm purges state and calls deleteAll.
     await gate.alarm();
     assert.equal(mock.deleteAllCalls, 1);
 

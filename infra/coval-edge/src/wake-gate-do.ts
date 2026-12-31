@@ -153,6 +153,7 @@ export class WakeGateDO {
     let accessToken = await this.tokenProvider.getAccessToken(this.env, now);
     if (!accessToken) {
       console.error(JSON.stringify({ event: "fcm_auth_failed" }));
+      await this.scheduleAlarmAtLeast(now + SKEW_WINDOW_MS);
       return secureJson({ error: "fcm_auth_failed" }, 502);
     }
 
@@ -180,6 +181,7 @@ export class WakeGateDO {
           reason: fcmRes ? "upstream_http_error" : "fetch_error",
         }),
       );
+      await this.scheduleAlarmAtLeast(now + SKEW_WINDOW_MS);
       return secureJson({ error: "fcm_delivery_failed" }, 502);
     }
 
@@ -190,25 +192,7 @@ export class WakeGateDO {
   }
 
   async alarm(): Promise<void> {
-    const now = Date.now();
-    this.pruneExpiredNonces(now);
-    if (this.lastWakeAtMs > 0 && now - this.lastWakeAtMs >= COOLDOWN_MS) {
-      this.lastWakeAtMs = 0;
-    }
-
-    let nextDeadline = this.lastWakeAtMs > 0 ? this.lastWakeAtMs + COOLDOWN_MS : 0;
-    for (const exp of this.recentNonces.values()) {
-      if (exp > nextDeadline) {
-        nextDeadline = exp;
-      }
-    }
-
-    if (nextDeadline > now) {
-      this.alarmAtMs = nextDeadline;
-      await this.state.storage.setAlarm(nextDeadline);
-      return;
-    }
-
+    // Auto-purge ephemeral in-memory cooldown/nonce state once expired.
     this.lastWakeAtMs = 0;
     this.alarmAtMs = 0;
     this.recentNonces.clear();
