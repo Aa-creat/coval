@@ -82,8 +82,13 @@
 
 - **2026-12-31（`#116` / `#126` / `#133` 双端 `EdgeSignalBoxClient` 与 Android `EdgeRelayWebSocketClient` 接入单设备 PoP 鉴权 — `feat/edge-signalbox-and-relay-pop-auth`）**：
   - **Windows & Android `EdgeSignalBoxClient` PoP 接线**：[EdgeSignalBoxClient.cs](apps/windows/Coval.Core/Doorbell/EdgeSignalBoxClient.cs) 与 [EdgeSignalBoxClient.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/EdgeSignalBoxClient.kt) 新增可选 `popSigner` 回调，支持 `POST/GET /v1/signal/{rendezvousId}` 按无查询串路径与实际传输 UTF-8 字节生成 5 个 `X-Coval-*` PoP 头（保持 `bearerToken` 向下兼容）。
-  - **Android `EdgeRelayWebSocketClient` WSS 握手 PoP 接线**：[EdgeRelayWebSocketClient.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/EdgeRelayWebSocketClient.kt) 新增可选 `popSigner` 与 `buildUpgradeRequest`/`sanitizeHeaderValue`，支持 `GET /v1/relay/{roomId}` WebSocket 握手携带 PoP 头并拦截控制字符注入。
+  - **Android `EdgeRelayWebSocketClient` WSS 握手 PoP 接线**：[EdgeRelayWebSocketClient.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/EdgeRelayWebSocketClient.kt) 新增可选 `popSigner` 与 `buildUpgradeRequest`/`sanitizeHeaderName`/`sanitizeHeaderValue`，支持 `GET /v1/relay/{roomId}` WebSocket 握手携带 PoP 头并按 RFC 9110 拦截非法头名与非 ASCII/控制字符注入。
   - **测试覆盖**：扩展 [EdgeSignalBoxClientTests.cs](apps/windows/Coval.Core.Tests/EdgeSignalBoxClientTests.cs)、[EdgeSignalBoxClientTest.kt](apps/android/core-transport/src/test/kotlin/dev/coval/core/transport/EdgeSignalBoxClientTest.kt) 与 [EdgeRelayWebSocketClientTest.kt](apps/android/core-transport/src/test/kotlin/dev/coval/core/transport/EdgeRelayWebSocketClientTest.kt)。
+
+- **2026-12-31（`#126` Edge `WakeGateDO` 与 `SignalBoxDO` P0 生命周期与告警加固 — `fix/edge-wake-and-signalbox-p0`）**：
+  - **`WakeGateDO` 误锁冷却与单调告警修复**：[wake-gate-do.ts](infra/coval-edge/src/wake-gate-do.ts) 在未配置 FCM 时前置校验并直接返回 `503 { error: "fcm_not_configured", fcmDispatched: false }`（不再记录 nonce 或误锁 15 分钟冷却）；新增 `scheduleAlarmAtLeast` 保证告警时间单调递增不被瞬态失败 60s 告警缩短，`alarm()` 清理内存后调用 `storage.deleteAll?.()` 彻底回收存储。
+  - **`SignalBoxDO` 存储彻底回收**：[signal-box-do.ts](infra/coval-edge/src/signal-box-do.ts) 在最后一条信令被消费且无活跃 WebSocket 时及 `alarm()` 触发且无活跃连接时调用 `storage.deleteAll?.()`，确保 SQLite DO 零残留。
+  - **测试覆盖**：更新 [index.test.ts](infra/coval-edge/src/index.test.ts) 并扩充 [p1-hardening.test.ts](infra/coval-edge/src/p1-hardening.test.ts)（`50/50` 绿灯）。
 
 - **2026-12-30（`#115` §4.2-1 双端强制 TLS 1.3 + `ConnectAsync` 10s 超时门禁 & §4.6-5 权限页过时文案清理 — `fix/audit-p2-tls13-only-and-permissions-copy`）**：
   - **严格强制 TLS 1.3（移除 TLS 1.2 降级）**：Windows [LanTlsSessionTransport.cs](apps/windows/Coval.Core/Transport/LanTlsSessionTransport.cs)（客户端与服务端均收敛为 `SslProtocols.Tls13`，并为 `ConnectAsync` 补充 10s 关联超时门禁防止 `CancellationToken.None` 永久阻塞）与 Android [LanTlsClient.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/LanTlsClient.kt)、[LanTlsServer.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/LanTlsServer.kt)（显式要求并仅启用 `TLSv1.3`）全面对齐 `spec/protocol.md §1`。
@@ -252,3 +257,7 @@
 
 - **Worker Routing & Bindings (`#116`, `#126`, `#133`)**: Wired `DeviceRegistryDO` (`DEVICE_REGISTRY_DO` binding + `v2` SQLite DO migration) into [index.ts](infra/coval-edge/src/index.ts) and [wrangler.toml](infra/coval-edge/wrangler.toml), routing `/v1/enroll`, `/v1/devices`, and `/v1/devices/revoke` directly to `DeviceRegistryDO` while keeping `/v1/devices/verify` internal-only, enabling dual-mode authentication (per-device `coval-edge-req-v1` PoP headers validated before streaming bounded body read, or legacy `EDGE_ISSUE_TOKEN` Bearer fallback during migration), and dropping spoofable `X-Forwarded-For` from `/v1/turn-credentials` rate limiting.
 - **Unit Tests**: Added [index-device-auth.test.ts](infra/coval-edge/src/index-device-auth.test.ts) verifying end-to-end enrollment, PoP-authenticated `/v1/ticket/issue` with body preservation, `Upgrade: websocket` POST body tampering rejection, partial-PoP non-downgrade over Bearer, replay `409`, revocation `403`, internal route isolation, and unbound `503` / legacy Bearer compatibility.
+
+## Windows Empty-Catch Diagnostic Logging Hardening (`fix/windows-remaining-empty-catch-logging`)
+
+- **Observable Error Logging (`#115`)**: Replaced 13 remaining silent `catch { }` blocks across [WindowsWifiDirectConnector.cs](apps/windows/Coval.Platform.Windows/WindowsWifiDirectConnector.cs) (6 blocks) and [SynergyOverlaysHelper.cs](apps/windows/Coval.App/SynergyOverlaysHelper.cs) (7 blocks) with structured `Trace.TraceWarning` diagnostics while keeping both files strictly under the 450-line limit.

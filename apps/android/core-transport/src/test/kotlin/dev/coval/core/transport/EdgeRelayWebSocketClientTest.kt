@@ -149,5 +149,17 @@ class EdgeRelayWebSocketClientTest {
         assertThrows(IllegalArgumentException::class.java) {
             EdgeRelayWebSocketClient.sanitizeHeaderValue("bad\r\nInjected: 1")
         }
+        assertThrows(IllegalArgumentException::class.java) {
+            EdgeRelayWebSocketClient.sanitizeHeaderValue("non-ascii-é")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            EdgeRelayWebSocketClient.sanitizeHeaderValue("del\u007fchar")
+        }
+        assertEquals("X-Coval-Device-Id", EdgeRelayWebSocketClient.sanitizeHeaderName("X-Coval-Device-Id"))
+        for (badName in listOf("", "X-Bad:Name", "X Bad", "X-Bad\r\n", "X-非ASCII")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                EdgeRelayWebSocketClient.sanitizeHeaderName(badName)
+            }
+        }
     }
 }

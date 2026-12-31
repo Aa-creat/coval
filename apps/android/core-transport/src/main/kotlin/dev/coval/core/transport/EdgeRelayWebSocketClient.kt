@@ -65,9 +65,23 @@ class EdgeRelayWebSocketClient(
             return trimmed.ifEmpty { null }
         }
 
+        internal fun sanitizeHeaderName(name: String): String {
+            require(name.isNotEmpty() && name.all { isRfc9110TokenChar(it) }) {
+                "Header name must be a non-empty RFC 9110 token."
+            }
+            return name
+        }
+
+        private fun isRfc9110TokenChar(c: Char): Boolean {
+            return (c in '0'..'9') ||
+                (c in 'A'..'Z') ||
+                (c in 'a'..'z') ||
+                c in "!#$%&'*+-.^_`|~"
+        }
+
         internal fun sanitizeHeaderValue(value: String): String {
-            require(value.none { it.code < 0x20 || it.code == 0x7f }) {
-                "Header value cannot contain ASCII control characters."
+            require(value.none { it.code < 0x20 || it.code >= 0x7f }) {
+                "Header value must contain only printable ASCII characters."
             }
             return value
         }
@@ -113,7 +127,7 @@ class EdgeRelayWebSocketClient(
         append("Sec-WebSocket-Version: 13\r\n")
         if (popSigner != null) {
             popSigner.invoke("GET", path, ByteArray(0)).toHeaderMap().forEach { (k, v) ->
-                append("${sanitizeHeaderValue(k)}: ${sanitizeHeaderValue(v)}\r\n")
+                append("${sanitizeHeaderName(k)}: ${sanitizeHeaderValue(v)}\r\n")
             }
         } else if (sanitizedBearer != null) {
             append("Authorization: Bearer $sanitizedBearer\r\n")
