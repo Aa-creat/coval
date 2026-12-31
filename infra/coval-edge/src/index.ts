@@ -7,17 +7,31 @@ import {
   verifyCallerProofHex,
 } from "./crypto.ts";
 import { DeviceRegistryDO } from "./device-registry-do.ts";
+import { QuickPairDurableObject } from "./quick-pair-do.ts";
+import { isQuickPairPath } from "./quick-pair-handler.ts";
 import { SignalBoxDO } from "./signal-box-do.ts";
+import {
+  handleTurnCredentialsRequest,
+  resetTurnRateLimiterForTests,
+} from "./turn-credentials-handler.ts";
 import { WakeGateDO } from "./wake-gate-do.ts";
 import {
+  computeSubjectHashHex,
   DEVICE_REGISTRY_SHARD,
   hasDevicePopHeaders,
   isDeviceRegistryPublicPath,
   validateDevicePopHeaders,
-  verifyDevicePopAuth,
+  verifyDevicePopAuthWithIdentity,
+  type VerifiedDeviceIdentity,
 } from "./worker-device-auth.ts";
 
-export { DeviceRegistryDO, SignalBoxDO, WakeGateDO };
+export {
+  DeviceRegistryDO,
+  QuickPairDurableObject,
+  resetTurnRateLimiterForTests,
+  SignalBoxDO,
+  WakeGateDO,
+};
 
 export interface Env {
   K_GW_HEX?: string;
@@ -32,6 +46,7 @@ export interface Env {
   WAKE_GATE_DO: DurableObjectNamespace;
   SIGNAL_BOX_DO: DurableObjectNamespace;
   DEVICE_REGISTRY_DO?: DurableObjectNamespace;
+  QUICK_PAIR_DO?: DurableObjectNamespace;
 }
 
 interface TicketIssueBody {
@@ -55,54 +70,18 @@ const SKEW_WINDOW_MS = 60_000;
 const MAX_TICKET_LEN = 2048;
 const MAX_DOORBELL_B64_LEN = 768;
 const BASE64_RE = /^[A-Za-z0-9+/_-]+={0,2}$/;
+const DECIMAL_INT_RE = /^\d+$/;
 const MAX_TICKET_BODY_BYTES = 4 * 1024;
 const MAX_WAKE_BODY_BYTES = 8 * 1024;
+const MAX_QUICK_PAIR_BODY_BYTES = 16 * 1024;
 const MAX_SIGNAL_BODY_BYTES = 20 * 1024;
-const TURN_RATE_WINDOW_MS = 60_000;
-const TURN_RATE_MAX_REQUESTS = 20;
-const TURN_RATE_MAX_KEYS = 256;
-
-const turnRateBuckets = new Map<string, number[]>();
-
-export function resetTurnRateLimiterForTests(): void {
-  turnRateBuckets.clear();
-}
-
-function checkTurnRateLimit(request: Request, nowMs: number): number | null {
-  const ip = request.headers.get("cf-connecting-ip")?.trim() || "default";
-  const cutoff = nowMs - TURN_RATE_WINDOW_MS;
-  let hits = turnRateBuckets.get(ip);
-  if (hits) {
-    hits = hits.filter((ts) => ts > cutoff);
-    turnRateBuckets.delete(ip);
-    if (hits.length > 0) {
-      turnRateBuckets.set(ip, hits);
-    } else {
-      hits = undefined;
-    }
-  }
-  if (hits && hits.length >= TURN_RATE_MAX_REQUESTS) {
-    const oldest = hits[0];
-    return Math.max(1, Math.ceil((oldest + TURN_RATE_WINDOW_MS - nowMs) / 1000));
-  }
-  if (!hits && turnRateBuckets.size >= TURN_RATE_MAX_KEYS) {
-    const oldestKey = turnRateBuckets.keys().next().value;
-    if (oldestKey !== undefined) {
-      turnRateBuckets.delete(oldestKey);
-    }
-  }
-  const nextHits = hits ? [...hits, nowMs] : [nowMs];
-  turnRateBuckets.delete(ip);
-  turnRateBuckets.set(ip, nextHits);
-  return null;
-}
-
 const MAX_DEFAULT_POP_BODY_BYTES = 20 * 1024;
 const UTF8_DECODER = new TextDecoder();
 
 function maxBodyBytesForPath(pathname: string): number {
   if (pathname === "/v1/ticket/issue") return MAX_TICKET_BODY_BYTES;
   if (pathname === "/v1/wake") return MAX_WAKE_BODY_BYTES;
+  if (isQuickPairPath(pathname)) return MAX_QUICK_PAIR_BODY_BYTES;
   if (pathname.startsWith("/v1/signal/")) return MAX_SIGNAL_BODY_BYTES;
   return MAX_DEFAULT_POP_BODY_BYTES;
 }
@@ -110,8 +89,10 @@ function maxBodyBytesForPath(pathname: string): number {
 async function readBoundedBytes(request: Request, maxBytes: number): Promise<Uint8Array | null> {
   const cl = request.headers.get("content-length");
   if (cl !== null) {
-    const n = Number(cl);
-    if (!Number.isFinite(n) || n < 0 || n > maxBytes) return null;
+    const trimmed = cl.trim();
+    if (!DECIMAL_INT_RE.test(trimmed)) return null;
+    const n = Number(trimmed);
+    if (!Number.isSafeInteger(n) || n < 0 || n > maxBytes) return null;
   }
   if (!request.body) return new Uint8Array(0);
   const reader = request.body.getReader();
@@ -167,8 +148,14 @@ export default {
       return stub.fetch(request);
     }
 
+    if (isQuickPairPath(url.pathname) && !env.QUICK_PAIR_DO) {
+      return secureJson({ error: "quick_pair_not_configured" }, 503);
+    }
+
     // Dual-mode auth: per-device PoP (coval-edge-req-v1) or legacy Bearer token during migration.
+    // /v1/pair/* strictly requires per-device PoP so verified subject & deviceId bind every call.
     let preReadBodyText: string | null = null;
+    let verifiedDevice: VerifiedDeviceIdentity | null = null;
     if (hasDevicePopHeaders(request)) {
       const headerCheck = validateDevicePopHeaders(request, env.DEVICE_REGISTRY_DO);
       if (!headerCheck.ok) return headerCheck.response;
@@ -180,14 +167,17 @@ export default {
         bodyBytes = read;
         preReadBodyText = UTF8_DECODER.decode(read);
       }
-      const authError = await verifyDevicePopAuth(
+      const authResult = await verifyDevicePopAuthWithIdentity(
         request,
         url.pathname,
         bodyBytes,
         env.DEVICE_REGISTRY_DO,
         headerCheck.parsed,
       );
-      if (authError) return authError;
+      if (!authResult.ok) return authResult.response;
+      verifiedDevice = authResult.identity;
+    } else if (isQuickPairPath(url.pathname)) {
+      return secureJson({ error: "device_pop_required" }, 401);
     } else {
       if (!env.EDGE_ISSUE_TOKEN) {
         return secureJson({ error: "service_unavailable" }, 503);
@@ -201,78 +191,35 @@ export default {
       return secureJson({ ok: true }, 200);
     }
 
+    if (isQuickPairPath(url.pathname)) {
+      if (!env.QUICK_PAIR_DO) {
+        return secureJson({ error: "quick_pair_not_configured" }, 503);
+      }
+      if (!verifiedDevice || !verifiedDevice.subject || !verifiedDevice.deviceId) {
+        return secureJson({ error: "missing_verified_identity" }, 401);
+      }
+      const subjectHash = await computeSubjectHashHex(verifiedDevice.subject);
+      const internalUrl = new URL(url.toString());
+      internalUrl.pathname = `/internal${url.pathname.slice("/v1".length)}`;
+      const hasBody = request.method !== "GET" && request.method !== "HEAD";
+      const sanitizedHeaders = new Headers();
+      sanitizedHeaders.set("X-Coval-Subject", subjectHash);
+      sanitizedHeaders.set("X-Coval-Device-Id", verifiedDevice.deviceId);
+      if (hasBody) {
+        sanitizedHeaders.set("Content-Type", "application/json");
+      }
+      const stub = env.QUICK_PAIR_DO.get(env.QUICK_PAIR_DO.idFromName(subjectHash));
+      return stub.fetch(
+        new Request(internalUrl.toString(), {
+          method: request.method,
+          headers: sanitizedHeaders,
+          body: hasBody ? (preReadBodyText ?? "") : undefined,
+        }),
+      );
+    }
+
     if ((request.method === "GET" || request.method === "POST") && url.pathname === "/v1/turn-credentials") {
-      const retryAfterSec = checkTurnRateLimit(request, Date.now());
-      if (retryAfterSec !== null) {
-        return secureJson(
-          { error: "rate_limited", retryAfterSec },
-          429,
-          { "Retry-After": String(retryAfterSec) },
-        );
-      }
-      if (!env.CF_TURN_KEY_ID || !env.CF_TURN_API_TOKEN) {
-        return secureJson({ error: "turn_not_configured" }, 503);
-      }
-      let cfResp: Response;
-      try {
-        cfResp = await fetch(
-          `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(env.CF_TURN_KEY_ID)}/credentials/generate-ice-servers`,
-          {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${env.CF_TURN_API_TOKEN}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({ ttl: 3600 }),
-          },
-        );
-      } catch (err) {
-        console.error(JSON.stringify({
-          event: "turn_upstream_error",
-          errorName: err instanceof Error ? err.name : "Error",
-        }));
-        return secureJson({ error: "turn_upstream_failed" }, 502);
-      }
-      if (!cfResp.ok) {
-        console.error(JSON.stringify({
-          event: "turn_upstream_failed",
-          status: cfResp.status,
-        }));
-        return secureJson({ error: "turn_upstream_failed", status: cfResp.status }, 502);
-      }
-      let data: {
-        iceServers?: Array<{ urls?: string | string[]; username?: string; credential?: string }>;
-      };
-      try {
-        const parsed: unknown = await cfResp.json();
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          throw new TypeError("turn_upstream_non_object_json");
-        }
-        data = parsed as {
-          iceServers?: Array<{ urls?: string | string[]; username?: string; credential?: string }>;
-        };
-      } catch {
-        console.error(JSON.stringify({
-          event: "turn_upstream_invalid_json",
-          status: cfResp.status,
-        }));
-        return secureJson({ error: "turn_upstream_failed" }, 502);
-      }
-      const iceUrls: string[] = [];
-      for (const entry of data.iceServers ?? []) {
-        const rawUrls = Array.isArray(entry.urls) ? entry.urls : entry.urls ? [entry.urls] : [];
-        for (const u of rawUrls) {
-          if (u.startsWith("stun:")) {
-            iceUrls.push(u);
-          } else if ((u.startsWith("turn:") || u.startsWith("turns:")) && entry.username && entry.credential) {
-            const schemeIdx = u.indexOf(":");
-            const scheme = u.slice(0, schemeIdx);
-            const rest = u.slice(schemeIdx + 1);
-            iceUrls.push(`${scheme}:${encodeURIComponent(entry.username)}:${encodeURIComponent(entry.credential)}@${rest}`);
-          }
-        }
-      }
-      return secureJson({ iceUrls, ttlSec: 3600 }, 200);
+      return handleTurnCredentialsRequest(request, env);
     }
 
     if (request.method === "POST" && url.pathname === "/v1/ticket/issue") {
