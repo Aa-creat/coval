@@ -58,6 +58,25 @@ object DiagnosticExportHelper {
         return Intent.createChooser(sendIntent, "分享脱敏诊断记录")
     }
 
+    suspend fun exportAndShare(
+        context: Context,
+        logger: dev.coval.core.session.BlackBoxLogger,
+        monoMs: Long
+    ): Pair<String?, String> {
+        val res = runCatching {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                logger.log(monoMs, "info", "system", "user_diagnostic_snapshot")
+                writeSnapshotFile(context.cacheDir, logger.exportCombinedJsonl())
+            }
+        }.getOrNull() ?: return null to "导出诊断记录失败"
+        val shared = runCatching {
+            context.startActivity(buildShareChooserIntent(context, res.file))
+        }.isSuccess
+        val summary = "已导出诊断记录（${res.lineCount} 条）"
+        val toast = if (shared) "已生成诊断记录，可选择应用保存或分享" else summary
+        return summary to toast
+    }
+
     private fun pruneOldSnapshots(dir: File) {
         val files = dir.listFiles { f ->
             f.isFile && f.name.startsWith(FILE_PREFIX) && f.name.endsWith(FILE_SUFFIX)

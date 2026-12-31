@@ -345,29 +345,11 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onExportDiagnosticSnapshot = {
                                     scope.launch {
-                                        val exportRes = runCatching {
-                                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                                logger.log(SystemClock.elapsedRealtime(), "info", "system", "user_diagnostic_snapshot")
-                                                val jsonl = logger.exportCombinedJsonl()
-                                                dev.coval.app.util.DiagnosticExportHelper.writeSnapshotFile(cacheDir, jsonl)
-                                            }
-                                        }
-                                        exportRes.onSuccess { res ->
-                                            diagnosticSummary = "已导出诊断记录（${res.lineCount} 条）"
-                                            val shared = runCatching {
-                                                startActivity(
-                                                    dev.coval.app.util.DiagnosticExportHelper.buildShareChooserIntent(
-                                                        this@MainActivity,
-                                                        res.file
-                                                    )
-                                                )
-                                            }.isSuccess
-                                            snackbarHostState.showSnackbar(
-                                                if (shared) "已生成诊断记录，可选择应用保存或分享" else "已生成诊断记录（${res.lineCount} 条）"
-                                            )
-                                        }.onFailure {
-                                            snackbarHostState.showSnackbar("导出诊断记录失败")
-                                        }
+                                        val (summary, msg) = dev.coval.app.util.DiagnosticExportHelper.exportAndShare(
+                                            this@MainActivity, logger, SystemClock.elapsedRealtime()
+                                        )
+                                        if (summary != null) diagnosticSummary = summary
+                                        snackbarHostState.showSnackbar(msg)
                                     }
                                 },
                                 isExpandedScreen = isExpandedScreen
