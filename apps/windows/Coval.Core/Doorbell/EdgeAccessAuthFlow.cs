@@ -250,6 +250,14 @@ public static class EdgeAccessAuthFlow
         return pathStart < 0 ? string.Empty : rawUri[pathStart..end];
     }
 
+    internal static string ExtractRawQuery(string rawUri)
+    {
+        int q = rawUri.IndexOf('?');
+        if (q < 0) return string.Empty;
+        int f = rawUri.IndexOf('#', q + 1);
+        return f < 0 ? rawUri[q..] : rawUri[q..f];
+    }
+
     private static bool TryUnescapeFormComponent(string raw, out string decoded)
     {
         decoded = string.Empty;
@@ -325,7 +333,7 @@ public sealed class EdgeAccessAuthSession
             return new EdgeAccessCallbackResult(EdgeAccessCallbackStatus.InvalidRedirectUri);
         }
 
-        if (!EdgeAccessAuthFlow.TryParseQueryString(actualUri.Query, out Dictionary<string, string> query))
+        if (!EdgeAccessAuthFlow.TryParseQueryString(EdgeAccessAuthFlow.ExtractRawQuery(callbackUri), out Dictionary<string, string> query))
             return new EdgeAccessCallbackResult(EdgeAccessCallbackStatus.InvalidRedirectUri);
 
         if (!query.TryGetValue("state", out string? actualState) ||
