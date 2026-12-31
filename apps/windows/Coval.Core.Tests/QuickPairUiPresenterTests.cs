@@ -104,6 +104,49 @@ public sealed class QuickPairUiPresenterTests
     }
 
     [Fact]
+    public void ToDeviceCardCoversFallbackAndConvergedRePairBranches()
+    {
+        QuickPairDeviceCardModel pairedButLocallyRevoked = QuickPairUiPresenter.ToDeviceCard(
+            new QuickPairDirectoryEntry(
+                DeviceId: PairedId,
+                DisplayName: "Stale Paired",
+                Alg: "ES256",
+                State: AccountDeviceTrustState.Paired,
+                CanInitiateQuickPair: false,
+                IsLocallyRevoked: true,
+                RequiresRePairConfirmation: false));
+        Assert.Equal(QuickPairUiPresenter.BadgeUnpairedLocalRevoked, pairedButLocallyRevoked.StatusBadge);
+        Assert.Equal(QuickPairDeviceAction.None, pairedButLocallyRevoked.PrimaryAction);
+        Assert.Null(pairedButLocallyRevoked.PrimaryActionLabel);
+
+        QuickPairDeviceCardModel unpairedCannotInitiate = QuickPairUiPresenter.ToDeviceCard(
+            new QuickPairDirectoryEntry(
+                DeviceId: CandidateId,
+                DisplayName: "Read-Only Peer",
+                Alg: "ES256",
+                State: AccountDeviceTrustState.UnpairedSameAccount,
+                CanInitiateQuickPair: false,
+                IsLocallyRevoked: false,
+                RequiresRePairConfirmation: false));
+        Assert.Equal(QuickPairUiPresenter.BadgeUnpaired, unpairedCannotInitiate.StatusBadge);
+        Assert.Equal(QuickPairDeviceAction.None, unpairedCannotInitiate.PrimaryAction);
+        Assert.Null(unpairedCannotInitiate.PrimaryActionLabel);
+
+        QuickPairDeviceCardModel locallyRevokedWithoutExplicitFlag = QuickPairUiPresenter.ToDeviceCard(
+            new QuickPairDirectoryEntry(
+                DeviceId: RePairId,
+                DisplayName: "Locally Revoked",
+                Alg: "ML-DSA-65",
+                State: AccountDeviceTrustState.UnpairedSameAccount,
+                CanInitiateQuickPair: true,
+                IsLocallyRevoked: true,
+                RequiresRePairConfirmation: false));
+        Assert.Equal(QuickPairUiPresenter.BadgeUnpairedLocalRevoked, locallyRevokedWithoutExplicitFlag.StatusBadge);
+        Assert.Equal(QuickPairDeviceAction.RePairAfterUnpair, locallyRevokedWithoutExplicitFlag.PrimaryAction);
+        Assert.Equal(QuickPairUiPresenter.ActionRePair, locallyRevokedWithoutExplicitFlag.PrimaryActionLabel);
+    }
+
+    [Fact]
     public void ProjectBuildsHybridPqcAndRePairConsentDialogModels()
     {
         var rawHybrid = new EdgeQuickPairItem(
@@ -163,5 +206,40 @@ public sealed class QuickPairUiPresenterTests
         Assert.Equal(0, rePairDialog.RemainingSeconds);
         Assert.True(rePairDialog.RequiresRePairConfirmation);
         Assert.Contains("此前已在本机取消配对", rePairDialog.Subtitle);
+    }
+
+    [Fact]
+    public void ToDialogModelHandlesRemainingMsBoundariesAndEmptyFingerprint()
+    {
+        var raw = new EdgeQuickPairItem(
+            RequestId: "req-boundary",
+            CallerDeviceId: "   ",
+            TargetDeviceId: LocalId,
+            Alg: EdgeQuickPairClient.AlgX25519,
+            Status: "pending",
+            CreatedAtMs: 1_000,
+            ExpiresAtMs: 2_000,
+            CallerLabel: "Unknown");
+
+        QuickPairIncomingPrompt PromptWith(long remainingMs, string? callerId = null) => new(
+            RequestId: raw.RequestId,
+            CallerDeviceId: callerId ?? CandidateId,
+            CallerDisplayName: "Unknown",
+            Alg: raw.Alg,
+            IsHybridPqc: false,
+            RemainingMs: remainingMs,
+            RequiresRePairConfirmation: false,
+            RawItem: raw);
+
+        Assert.Equal(0, QuickPairUiPresenter.ToDialogModel(PromptWith(0)).RemainingSeconds);
+        Assert.Equal(1, QuickPairUiPresenter.ToDialogModel(PromptWith(1)).RemainingSeconds);
+        Assert.Equal(1, QuickPairUiPresenter.ToDialogModel(PromptWith(1_000)).RemainingSeconds);
+        Assert.Equal(
+            long.MaxValue / 1000 + 1,
+            QuickPairUiPresenter.ToDialogModel(PromptWith(long.MaxValue)).RemainingSeconds);
+
+        QuickPairConsentDialogModel blankFp = QuickPairUiPresenter.ToDialogModel(PromptWith(500, "   "));
+        Assert.Equal(string.Empty, blankFp.ShortFingerprint);
+        Assert.Equal(1, blankFp.RemainingSeconds);
     }
 }

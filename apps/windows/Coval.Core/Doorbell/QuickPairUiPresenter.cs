@@ -134,7 +134,7 @@ public static class QuickPairUiPresenter
             primaryAction = QuickPairDeviceAction.Unpair;
             primaryActionLabel = ActionUnpair;
         }
-        else if (entry.CanInitiateQuickPair && entry.RequiresRePairConfirmation)
+        else if (entry.CanInitiateQuickPair && (entry.RequiresRePairConfirmation || entry.IsLocallyRevoked))
         {
             statusBadge = BadgeUnpairedLocalRevoked;
             primaryAction = QuickPairDeviceAction.RePairAfterUnpair;
@@ -169,7 +169,13 @@ public static class QuickPairUiPresenter
         ArgumentNullException.ThrowIfNull(prompt);
 
         string fingerprint = FormatShortFingerprint(prompt.CallerDeviceId);
-        long remainingSec = prompt.RemainingMs <= 0 ? 0 : (prompt.RemainingMs + 999) / 1000;
+        long remainingSec = 0;
+        if (prompt.RemainingMs > 0)
+        {
+            remainingSec = prompt.RemainingMs / 1000;
+            if (prompt.RemainingMs % 1000 > 0)
+                remainingSec++;
+        }
         string title = $"{prompt.CallerDisplayName}（同账号）请求配对";
         string subtitle = prompt.RequiresRePairConfirmation
             ? $"该设备此前已在本机取消配对，同意后将协商全新密钥并恢复信任（设备指纹：{fingerprint}）"
