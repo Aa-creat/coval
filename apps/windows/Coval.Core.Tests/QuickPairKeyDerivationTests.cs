@@ -62,8 +62,13 @@ public sealed class QuickPairKeyDerivationTests
         byte[] classical = SeqBytes(1);
         byte[] pqc = SeqBytes(0x41);
 
+        Assert.Throws<ArgumentNullException>(() => QuickPairKeyDerivation.DerivePairSecretHex(null!, classical));
         Assert.Throws<ArgumentException>(() => QuickPairKeyDerivation.DerivePairSecretHex(
             new QuickPairTranscriptInput("short", CallerId, TargetId, QuickPairKeyDerivation.AlgX25519, CallerPub, ResponderPub), classical));
+        Assert.Throws<ArgumentException>(() => QuickPairKeyDerivation.DerivePairSecretHex(
+            new QuickPairTranscriptInput(ReqId, "abcd", TargetId, QuickPairKeyDerivation.AlgX25519, CallerPub, ResponderPub), classical));
+        Assert.Throws<ArgumentException>(() => QuickPairKeyDerivation.DerivePairSecretHex(
+            new QuickPairTranscriptInput(ReqId, CallerId, "ef01", QuickPairKeyDerivation.AlgX25519, CallerPub, ResponderPub), classical));
         Assert.Throws<ArgumentException>(() => QuickPairKeyDerivation.DerivePairSecretHex(
             new QuickPairTranscriptInput(ReqId, CallerId, CallerId, QuickPairKeyDerivation.AlgX25519, CallerPub, ResponderPub), classical));
         Assert.Throws<ArgumentException>(() => QuickPairKeyDerivation.DerivePairSecretHex(
@@ -75,6 +80,14 @@ public sealed class QuickPairKeyDerivationTests
         Assert.Throws<ArgumentException>(() => QuickPairKeyDerivation.DerivePairSecretHex(
             new QuickPairTranscriptInput(ReqId, CallerId, TargetId, QuickPairKeyDerivation.AlgX25519MlKem768, CallerPub, ResponderPub, null), classical, pqc));
         Assert.Throws<ArgumentException>(() => QuickPairKeyDerivation.DerivePairSecretHex(
+            new QuickPairTranscriptInput(ReqId, CallerId, TargetId, QuickPairKeyDerivation.AlgX25519MlKem768, CallerPub, ResponderPub, "   "), classical, pqc));
+        Assert.Throws<ArgumentException>(() => QuickPairKeyDerivation.DerivePairSecretHex(
+            new QuickPairTranscriptInput(ReqId, CallerId, TargetId, QuickPairKeyDerivation.AlgX25519MlKem768, CallerPub, ResponderPub, KemCt + "=="), classical, pqc));
+        Assert.Throws<ArgumentException>(() => QuickPairKeyDerivation.DerivePairSecretHex(
             new QuickPairTranscriptInput(ReqId, CallerId, TargetId, QuickPairKeyDerivation.AlgX25519, CallerPub, ResponderPub), new byte[32]));
+        Assert.Throws<ArgumentException>(() => QuickPairKeyDerivation.DerivePairSecretHex(
+            new QuickPairTranscriptInput(ReqId, CallerId, TargetId, QuickPairKeyDerivation.AlgX25519MlKem768, CallerPub, ResponderPub, KemCt), classical));
+        Assert.Throws<ArgumentException>(() => QuickPairKeyDerivation.DerivePairSecretHex(
+            new QuickPairTranscriptInput(ReqId, CallerId, TargetId, QuickPairKeyDerivation.AlgX25519MlKem768, CallerPub, ResponderPub, KemCt), classical, new byte[32]));
     }
 }

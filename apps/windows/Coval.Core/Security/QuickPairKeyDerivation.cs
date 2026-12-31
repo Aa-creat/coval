@@ -14,7 +14,7 @@ public sealed record QuickPairTranscriptInput(
 
 /// <summary>
 /// Transcript-bound HKDF-SHA256 pairSecretHex derivation for same-account cross-network quick pairing
-/// (spec/edge-doorbell.md §2.7, spec/protocol.md §2.3-§2.4, Issues #173 & #133).
+/// (spec/edge-doorbell.md §2.7, spec/protocol.md §2.3-§2.4, Issues #173 &amp; #133).
 /// Delegates secret combination to HybridKemCombiner and zeroizes intermediate key material.
 /// </summary>
 public static class QuickPairKeyDerivation
@@ -105,7 +105,7 @@ public static class QuickPairKeyDerivation
         foreach (char c in norm)
         {
             if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
-                throw new ArgumentException($"{paramName} must be lowercase hexadecimal.", paramName);
+                throw new ArgumentException($"{paramName} must be hexadecimal.", paramName);
         }
         return norm;
     }
