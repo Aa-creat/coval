@@ -11,7 +11,7 @@ async function generateTestRsaServiceAccount(tokenUri?: string): Promise<{
   sa: ServiceAccountCredentials;
   publicKey: CryptoKey;
 }> {
-  const keyPair = await crypto.subtle.generateKey(
+  const keyPair = (await crypto.subtle.generateKey(
     {
       name: "RSASSA-PKCS1-v1_5",
       modulusLength: 2048,
@@ -20,8 +20,8 @@ async function generateTestRsaServiceAccount(tokenUri?: string): Promise<{
     },
     true,
     ["sign", "verify"],
-  );
-  const pkcs8 = new Uint8Array(await crypto.subtle.exportKey("pkcs8", keyPair.privateKey));
+  )) as CryptoKeyPair;
+  const pkcs8 = new Uint8Array((await crypto.subtle.exportKey("pkcs8", keyPair.privateKey)) as ArrayBuffer);
   let bin = "";
   for (let i = 0; i < pkcs8.length; i++) {
     bin += String.fromCharCode(pkcs8[i]);
