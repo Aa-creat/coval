@@ -7,6 +7,7 @@ import {
   verifyCallerProofHex,
 } from "./crypto.ts";
 import { DeviceRegistryDO } from "./device-registry-do.ts";
+import { verifyEdgeMtlsClientAuth } from "./mtls-guard.ts";
 import { QuickPairDurableObject } from "./quick-pair-do.ts";
 import { isQuickPairPath } from "./quick-pair-handler.ts";
 import { SignalBoxDO } from "./signal-box-do.ts";
@@ -38,6 +39,9 @@ export interface Env {
   EDGE_ISSUE_TOKEN?: string;
   CF_ACCESS_TEAM_DOMAIN?: string;
   CF_ACCESS_AUD?: string;
+  REQUIRE_MTLS_CLIENT_AUTH?: string;
+  MTLS_ALLOWED_CERT_FINGERPRINTS?: string;
+  MTLS_ALLOWED_SUBJECT_DN?: string;
   CF_TURN_KEY_ID?: string;
   CF_TURN_API_TOKEN?: string;
   FCM_PROJECT_ID?: string;
@@ -137,6 +141,9 @@ async function isAuthorizedBearer(request: Request, env: Env): Promise<boolean> 
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    const mtlsError = verifyEdgeMtlsClientAuth(request, env);
+    if (mtlsError) return mtlsError;
+
     const url = new URL(request.url);
 
     // Access-authenticated device enrollment & management routes (handled by DeviceRegistryDO).
