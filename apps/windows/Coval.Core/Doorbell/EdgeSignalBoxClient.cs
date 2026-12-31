@@ -31,11 +31,16 @@ public sealed class EdgeSignalBoxClient : IDisposable
 
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
+    private readonly Func<string, string, byte[], EdgeDeviceRequestHeaders>? _popSigner;
 
-    public EdgeSignalBoxClient(HttpClient? httpClient = null, bool ownsHttp = false)
+    public EdgeSignalBoxClient(
+        HttpClient? httpClient = null,
+        bool ownsHttp = false,
+        Func<string, string, byte[], EdgeDeviceRequestHeaders>? popSigner = null)
     {
         _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
         _ownsHttp = httpClient is null || ownsHttp;
+        _popSigner = popSigner;
     }
 
     public void Dispose()
@@ -144,14 +149,11 @@ public sealed class EdgeSignalBoxClient : IDisposable
             SignalBoxJsonContext.Default.SignalBoxPostRequest);
 
         Uri target = new(EnsureTrailingSlash(baseUri), $"v1/signal/{normalizedId}");
-        using var req = new HttpRequestMessage(HttpMethod.Post, target)
-        {
-            Content = new StringContent(json, Encoding.UTF8, "application/json")
-        };
-        if (!string.IsNullOrWhiteSpace(bearerToken))
-        {
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken.Trim());
-        }
+        byte[] bodyBytes = Encoding.UTF8.GetBytes(json);
+        using var content = new ByteArrayContent(bodyBytes);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
+        using var req = new HttpRequestMessage(HttpMethod.Post, target) { Content = content };
+        ApplyAuthHeaders(req, "POST", target.AbsolutePath, bodyBytes, bearerToken);
         using HttpResponseMessage res = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
         return res.IsSuccessStatusCode;
     }
@@ -169,10 +171,7 @@ public sealed class EdgeSignalBoxClient : IDisposable
         ValidateRole(role);
         Uri target = new(EnsureTrailingSlash(baseUri), $"v1/signal/{normalizedId}?role={role}");
         using var req = new HttpRequestMessage(HttpMethod.Get, target);
-        if (!string.IsNullOrWhiteSpace(bearerToken))
-        {
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken.Trim());
-        }
+        ApplyAuthHeaders(req, "GET", target.AbsolutePath, [], bearerToken);
         using HttpResponseMessage res = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
         if (res.StatusCode == HttpStatusCode.NotFound) return null;
         if (!res.IsSuccessStatusCode) return null;
@@ -181,6 +180,31 @@ public sealed class EdgeSignalBoxClient : IDisposable
         SignalBoxGetResponse? parsed = JsonSerializer.Deserialize(body, SignalBoxJsonContext.Default.SignalBoxGetResponse);
         if (parsed is null || string.IsNullOrWhiteSpace(parsed.Blob)) return null;
         return DecryptSignalBlobB64(pairKey32.Span, parsed.Blob, normalizedId, role);
+    }
+
+    private void ApplyAuthHeaders(
+        HttpRequestMessage req,
+        string method,
+        string path,
+        byte[] body,
+        string? bearerToken)
+    {
+        if (_popSigner is not null)
+        {
+            EdgeDeviceRequestHeaders pop = _popSigner(method, path, body);
+            req.Headers.TryAddWithoutValidation(EdgeDeviceRequestHeaders.HeaderDeviceId, pop.DeviceId);
+            req.Headers.TryAddWithoutValidation(EdgeDeviceRequestHeaders.HeaderKeyAlg, pop.Alg);
+            req.Headers.TryAddWithoutValidation(
+                EdgeDeviceRequestHeaders.HeaderTimestamp,
+                pop.TimestampMs.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            req.Headers.TryAddWithoutValidation(EdgeDeviceRequestHeaders.HeaderNonce, pop.NonceHex);
+            req.Headers.TryAddWithoutValidation(EdgeDeviceRequestHeaders.HeaderSignature, pop.SignatureB64Url);
+            return;
+        }
+        if (!string.IsNullOrWhiteSpace(bearerToken))
+        {
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken.Trim());
+        }
     }
 
     private static byte[] BuildAad(string normalizedRendezvousId, string role) =>

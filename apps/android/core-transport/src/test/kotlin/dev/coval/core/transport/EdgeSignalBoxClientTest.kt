@@ -50,4 +50,37 @@ class EdgeSignalBoxClientTest {
             EdgeSignalBoxClient.decryptSignalBlobB64(pairKey, blob, rvId, "answer")
         }
     }
+
+    @Test
+    fun buildAuthHeadersUsesDevicePopAndVerifiesAgainstExactPathAndBody() {
+        val kpg = java.security.KeyPairGenerator.getInstance("EC").apply {
+            initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
+        }
+        val kp = kpg.generateKeyPair()
+        val spki = kp.public.encoded
+        val nowMs = 1_735_600_000_000L
+        val path = "/v1/signal/${"a".repeat(64)}"
+        val body = """{"role":"offer","blob":"abc"}""".toByteArray(Charsets.UTF_8)
+
+        val headers = EdgeSignalBoxClient.buildAuthHeaders(
+            method = "POST",
+            path = path,
+            body = body,
+            bearerToken = "ignored",
+            popSigner = { m, p, b -> EdgeDeviceAuthSigner.signEs256(kp.private, spki, m, p, b, nowMs) }
+        )
+        assertEquals(5, headers.size)
+        val parsed = EdgeDeviceRequestHeaders(
+            deviceId = headers.getValue(EdgeDeviceRequestHeaders.HEADER_DEVICE_ID),
+            alg = headers.getValue(EdgeDeviceRequestHeaders.HEADER_KEY_ALG),
+            timestampMs = headers.getValue(EdgeDeviceRequestHeaders.HEADER_TIMESTAMP).toLong(),
+            nonceHex = headers.getValue(EdgeDeviceRequestHeaders.HEADER_NONCE),
+            signatureB64Url = headers.getValue(EdgeDeviceRequestHeaders.HEADER_SIGNATURE),
+        )
+        val verify = EdgeDeviceAuthSigner.verify(parsed, "POST", path, body, spki, nowMs)
+        assertEquals(true, verify.isValid)
+
+        val bearer = EdgeSignalBoxClient.buildAuthHeaders("GET", path, ByteArray(0), " tok_1 ", null)
+        assertEquals(mapOf("Authorization" to "Bearer tok_1"), bearer)
+    }
 }
