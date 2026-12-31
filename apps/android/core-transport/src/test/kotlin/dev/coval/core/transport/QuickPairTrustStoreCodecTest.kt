@@ -10,6 +10,7 @@ import org.junit.Test
 class QuickPairTrustStoreCodecTest {
     private val peerA = "a".repeat(64)
     private val peerB = "b".repeat(64)
+    private val peerC = "c".repeat(64)
     private val secret1 = "1".repeat(64)
     private val secret2 = "2".repeat(64)
 
@@ -34,9 +35,9 @@ class QuickPairTrustStoreCodecTest {
     }
 
     @Test
-    fun serializeAndDeserializeRevoked_filtersInvalidAndSortsDistinct() {
+    fun serializeAndDeserializeRevoked_filtersInvalidAndUppercaseAndSortsDistinct() {
         val serialized = QuickPairTrustStoreCodec.serializeRevoked(
-            listOf(peerB, "bad", peerA, peerB, peerA.uppercase()),
+            listOf(peerB, "bad", peerA, peerB, peerC.uppercase()),
         )
         assertEquals("$peerA\n$peerB", serialized)
         assertEquals(listOf(peerA, peerB), QuickPairTrustStoreCodec.deserializeRevoked(serialized))
@@ -49,10 +50,18 @@ class QuickPairTrustStoreCodecTest {
         assertTrue(store.isTrusted(peerA))
         assertEquals(secret1, store.getPairSecretHex(peerA))
 
+        // Updating display name with pairSecretHex = null preserves existing secret.
+        store.trust(peerA, "Phone Renamed", 150L, pairSecretHex = null)
+        assertEquals(secret1, store.getPairSecretHex(peerA))
+
         store.revoke(peerA)
         assertFalse(store.isTrusted(peerA))
         assertTrue(store.isRevoked(peerA))
         assertNull(store.getPairSecretHex(peerA))
+
+        // unpair() must not silently clear revocation.
+        store.unpair(peerA)
+        assertTrue(store.isRevoked(peerA))
 
         try {
             store.trust(peerA, "Phone", 200L, secret2)
@@ -65,6 +74,34 @@ class QuickPairTrustStoreCodecTest {
         store.trust(peerA, "Phone Re-paired", 300L, secret2)
         assertTrue(store.isTrusted(peerA))
         assertEquals(secret2, store.getPairSecretHex(peerA))
+
+        // unpair() removes an active trusted peer cleanly.
+        store.unpair(peerA)
+        assertFalse(store.isTrusted(peerA))
+        assertFalse(store.isRevoked(peerA))
+    }
+
+    @Test
+    fun trustStore_rejectsInvalidHexInputs() {
+        val store = QuickPairTrustStore()
+        try {
+            store.trust("not-hex", "Bad", 100L, secret1)
+            fail("Expected IllegalArgumentException for invalid deviceId")
+        } catch (_: IllegalArgumentException) {
+            // Expected.
+        }
+        try {
+            store.trust(peerA, "BadSecret", 100L, "not-secret")
+            fail("Expected IllegalArgumentException for invalid pairSecretHex")
+        } catch (_: IllegalArgumentException) {
+            // Expected.
+        }
+        try {
+            store.revoke("short")
+            fail("Expected IllegalArgumentException for invalid revoke deviceId")
+        } catch (_: IllegalArgumentException) {
+            // Expected.
+        }
     }
 
     @Test

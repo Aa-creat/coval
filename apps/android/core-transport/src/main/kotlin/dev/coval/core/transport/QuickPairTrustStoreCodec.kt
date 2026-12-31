@@ -33,6 +33,12 @@ object QuickPairTrustStoreCodec {
         return if (cleaned.isEmpty()) "Unknown Device" else cleaned
     }
 
+    /**
+     * Serializes trusted peers sorted by `deviceId`.
+     * Callers must supply canonical 64-character lowercase hex `deviceId` (non-canonical records are
+     * skipped) and optional canonical 64-character lowercase hex `pairSecretHex` (non-canonical
+     * secrets are omitted).
+     */
     fun serializeTrusted(trusted: Iterable<QuickPairTrustedPeerRecord>): String {
         val deduped = linkedMapOf<String, QuickPairTrustedPeerRecord>()
         for (peer in trusted) {
@@ -158,11 +164,14 @@ class QuickPairTrustStore {
         }
     }
 
+    /**
+     * Removes [deviceId] from the local trusted set without lifting any revocation entry.
+     * Use [clearRevoked] to explicitly re-allow a previously revoked peer.
+     */
     fun unpair(deviceId: String) {
         val norm = normalizeOrNull(deviceId) ?: return
         synchronized(gate) {
             trusted.remove(norm)
-            revoked.remove(norm)
         }
     }
 
