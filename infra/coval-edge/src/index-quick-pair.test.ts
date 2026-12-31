@@ -205,10 +205,14 @@ describe("index.ts /v1/pair/* Quick-Pair routing", () => {
       env,
     );
     assert.equal(statusRes.status, 200);
-    const statusBody = (await statusRes.json()) as { ok: boolean; state: string; responderEphemeralPubKeyB64?: string };
+    const statusBody = (await statusRes.json()) as {
+      ok: boolean;
+      status: string;
+      request?: { responderEphemeralPubKeyB64?: string };
+    };
     assert.equal(statusBody.ok, true);
-    assert.equal(statusBody.state, "accepted");
-    assert.equal(statusBody.responderEphemeralPubKeyB64, RESPONDER_PUB);
+    assert.equal(statusBody.status, "accepted");
+    assert.equal(statusBody.request?.responderEphemeralPubKeyB64, RESPONDER_PUB);
     assert.equal(qp.seenRequests[3].path, `/internal/pair/status?requestId=${REQ_ID}`);
     now += 1000;
   });
