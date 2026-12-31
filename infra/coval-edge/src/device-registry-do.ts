@@ -46,6 +46,7 @@ export interface DeviceRegistryDOOptions {
 
 const STORAGE_KEY_DEVICES = "devices_v1";
 const DEFAULT_MAX_BODY_BYTES = 32 * 1024;
+const MAX_REASON_LENGTH = 256;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const TEXT_DECODER = new TextDecoder("utf-8", { fatal: true });
 
@@ -62,13 +63,7 @@ function sanitizeRateKey(raw: string, fallback: string): string {
 
 function extractClientKey(request: Request): string {
   const cfIp = request.headers.get("cf-connecting-ip");
-  if (cfIp && cfIp.trim().length > 0) return sanitizeRateKey(cfIp, "unknown");
-  const xff = request.headers.get("x-forwarded-for");
-  if (xff && xff.trim().length > 0) {
-    const first = xff.split(",", 1)[0] ?? "";
-    return sanitizeRateKey(first, "unknown");
-  }
-  return "anonymous";
+  return cfIp && cfIp.trim().length > 0 ? sanitizeRateKey(cfIp, "unknown") : "anonymous";
 }
 
 async function readBoundedJsonObject(
@@ -138,6 +133,7 @@ async function readBoundedJsonObject(
 export class DeviceRegistryDO {
   private readonly state: DeviceRegistryStateLike;
   private readonly env: DeviceRegistryEnv;
+  private readonly storeOptions?: DeviceRegistryOptions;
   private readonly store: DeviceRegistryStore;
   private readonly nowMs: () => number;
   private readonly jwksCache?: JwksCache;
@@ -145,10 +141,11 @@ export class DeviceRegistryDO {
   private readonly pqcVerifier?: PqcPopVerifier;
   private readonly enrollLimiter: FixedWindowRateLimiter;
   private readonly verifyLimiter: FixedWindowRateLimiter;
+  private readonly verifyDeviceLimiter: FixedWindowRateLimiter;
   private readonly adminLimiter: FixedWindowRateLimiter;
   private readonly maxBodyBytes: number;
   private loaded = false;
-  private loadPromise: Promise<void> | null = null;
+  private loadPromise: Promise<boolean> | null = null;
   private mutationQueue: Promise<void> = Promise.resolve();
 
   constructor(
@@ -158,17 +155,18 @@ export class DeviceRegistryDO {
   ) {
     this.state = state;
     this.env = env;
+    this.storeOptions = options.storeOptions;
     this.store = new DeviceRegistryStore(options.storeOptions);
     this.nowMs = options.nowMs ?? (() => Date.now());
     this.jwksCache = options.jwksCache;
     this.fetcher = options.fetcher;
     this.pqcVerifier = options.pqcVerifier;
+    const verifyOpts = options.verifyRateLimit ?? { windowMs: 60_000, maxRequests: 120, maxKeys: 4096 };
     this.enrollLimiter = new FixedWindowRateLimiter(
       options.enrollRateLimit ?? { windowMs: 60_000, maxRequests: 20, maxKeys: 2048 },
     );
-    this.verifyLimiter = new FixedWindowRateLimiter(
-      options.verifyRateLimit ?? { windowMs: 60_000, maxRequests: 120, maxKeys: 4096 },
-    );
+    this.verifyLimiter = new FixedWindowRateLimiter(verifyOpts);
+    this.verifyDeviceLimiter = new FixedWindowRateLimiter(verifyOpts);
     this.adminLimiter = new FixedWindowRateLimiter(
       options.adminRateLimit ?? { windowMs: 60_000, maxRequests: 30, maxKeys: 2048 },
     );
@@ -208,20 +206,37 @@ export class DeviceRegistryDO {
     return { teamDomain, audience };
   }
 
-  private async ensureLoaded(): Promise<void> {
-    if (this.loaded) return;
+  private async ensureLoaded(): Promise<boolean> {
+    if (this.loaded) return true;
     if (!this.loadPromise) {
       this.loadPromise = (async () => {
-        const stored = await this.state.storage.get<EnrolledDeviceRecord[]>(STORAGE_KEY_DEVICES);
-        if (Array.isArray(stored)) {
-          this.store.importSnapshot(stored);
+        try {
+          const stored = await this.state.storage.get<EnrolledDeviceRecord[]>(STORAGE_KEY_DEVICES);
+          if (Array.isArray(stored)) this.store.importSnapshot(stored);
+          this.loaded = true;
+          return true;
+        } catch {
+          return false;
         }
-        this.loaded = true;
       })().finally(() => {
         this.loadPromise = null;
       });
     }
-    await this.loadPromise;
+    return this.loadPromise;
+  }
+
+  private createStagedStore(): DeviceRegistryStore {
+    const staged = new DeviceRegistryStore(this.storeOptions);
+    staged.importSnapshot(this.store.exportSnapshot());
+    return staged;
+  }
+
+  private rateLimited(retryAfterSec: number, error?: string): Response {
+    return secureJson(
+      { ok: false, error: error ?? "rate_limited", retryAfterSec },
+      429,
+      { "Retry-After": String(retryAfterSec) },
+    );
   }
 
   private enqueueMutation<T>(fn: () => Promise<T>): Promise<T> {
@@ -271,13 +286,7 @@ export class DeviceRegistryDO {
 
     const nowMs = this.nowMs();
     const rate = this.enrollLimiter.check(`enroll:${extractClientKey(request)}`, nowMs);
-    if (!rate.allowed) {
-      return secureJson(
-        { ok: false, error: rate.error ?? "rate_limited", retryAfterSec: rate.retryAfterSec },
-        429,
-        { "Retry-After": String(rate.retryAfterSec) },
-      );
-    }
+    if (!rate.allowed) return this.rateLimited(rate.retryAfterSec, rate.error);
 
     return handleAccessEnrollmentRequest(request, {
       config,
@@ -287,13 +296,13 @@ export class DeviceRegistryDO {
       pqcVerifier: this.pqcVerifier,
       sink: async (record) => {
         const subject = record.enrolledBySub ?? record.enrolledByEmail ?? "";
-        if (!subject) {
-          return { ok: false, status: 401, error: "jwt_subject_missing" };
-        }
+        if (!subject) return { ok: false, status: 401, error: "jwt_subject_missing" };
         return this.enqueueMutation(async () => {
-          await this.ensureLoaded();
-          const before = this.store.exportSnapshot();
-          const res = await this.store.enrollDevice({
+          if (!(await this.ensureLoaded())) {
+            return { ok: false, status: 500, error: "storage_load_failed" };
+          }
+          const staged = this.createStagedStore();
+          const res = await staged.enrollDevice({
             deviceId: record.deviceId,
             alg: record.alg,
             spkiBase64: record.devicePubKeyB64,
@@ -301,15 +310,14 @@ export class DeviceRegistryDO {
             enrolledAtMs: record.enrolledAtMs,
             label: record.label,
           });
-          if (!res.ok) {
-            return { ok: false, status: res.status, error: res.error ?? "enroll_failed" };
-          }
+          if (!res.ok) return { ok: false, status: res.status, error: res.error ?? "enroll_failed" };
+          const nextSnapshot = staged.exportSnapshot();
           try {
-            await this.state.storage.put(STORAGE_KEY_DEVICES, this.store.exportSnapshot());
+            await this.state.storage.put(STORAGE_KEY_DEVICES, nextSnapshot);
           } catch {
-            this.store.importSnapshot(before);
             return { ok: false, status: 500, error: "storage_persist_failed" };
           }
+          this.store.importSnapshot(nextSnapshot);
           return { ok: true, created: res.status === 201 };
         });
       },
@@ -317,10 +325,12 @@ export class DeviceRegistryDO {
   }
 
   private async handleVerifyDeviceRequest(request: Request): Promise<Response> {
+    const nowMs = this.nowMs();
+    const srcRate = this.verifyLimiter.check(`verify-src:${extractClientKey(request)}`, nowMs);
+    if (!srcRate.allowed) return this.rateLimited(srcRate.retryAfterSec, srcRate.error);
+
     const bodyRes = await readBoundedJsonObject(request, this.maxBodyBytes);
-    if (!bodyRes.ok) {
-      return secureJson({ ok: false, error: bodyRes.error }, bodyRes.status);
-    }
+    if (!bodyRes.ok) return secureJson({ ok: false, error: bodyRes.error }, bodyRes.status);
     const obj = bodyRes.obj;
     if (
       typeof obj.method !== "string" ||
@@ -328,6 +338,7 @@ export class DeviceRegistryDO {
       typeof obj.deviceId !== "string" ||
       typeof obj.alg !== "string" ||
       typeof obj.timestampMs !== "number" ||
+      !Number.isFinite(obj.timestampMs) ||
       typeof obj.nonceHex !== "string" ||
       typeof obj.signatureB64Url !== "string" ||
       (obj.bodyB64 !== undefined && typeof obj.bodyB64 !== "string")
@@ -335,29 +346,18 @@ export class DeviceRegistryDO {
       return secureJson({ ok: false, error: "missing_or_invalid_fields" }, 400);
     }
 
-    const nowMs = this.nowMs();
-    const rateKey = `verify:${sanitizeRateKey(obj.deviceId, "anon")}`;
-    const rate = this.verifyLimiter.check(rateKey, nowMs);
-    if (!rate.allowed) {
-      return secureJson(
-        { ok: false, error: rate.error ?? "rate_limited", retryAfterSec: rate.retryAfterSec },
-        429,
-        { "Retry-After": String(rate.retryAfterSec) },
-      );
-    }
-
     let bodyBytes: Uint8Array<ArrayBuffer>;
     if (!obj.bodyB64) {
       bodyBytes = new Uint8Array(new ArrayBuffer(0));
     } else {
       const decoded = decodeStandardBase64(obj.bodyB64);
-      if (!decoded) {
-        return secureJson({ ok: false, error: "invalid_body_base64" }, 400);
-      }
+      if (!decoded) return secureJson({ ok: false, error: "invalid_body_base64" }, 400);
       bodyBytes = decoded;
     }
 
-    await this.ensureLoaded();
+    if (!(await this.ensureLoaded())) {
+      return secureJson({ ok: false, error: "storage_load_failed" }, 500);
+    }
     const result = await this.store.verifyRequest(
       {
         method: obj.method,
@@ -372,9 +372,15 @@ export class DeviceRegistryDO {
       { nowMs, pqcVerifier: this.pqcVerifier },
     );
 
-    if (!result.ok) {
+    if (!result.ok || !result.deviceId) {
       return secureJson({ ok: false, error: result.error ?? "unauthorized" }, result.status);
     }
+    const devRate = this.verifyDeviceLimiter.check(
+      `verify-dev:${sanitizeRateKey(result.deviceId, "dev")}`,
+      nowMs,
+    );
+    if (!devRate.allowed) return this.rateLimited(devRate.retryAfterSec, devRate.error);
+
     return secureJson(
       { ok: true, deviceId: result.deviceId, subject: result.subject, alg: result.alg },
       200,
@@ -387,15 +393,11 @@ export class DeviceRegistryDO {
     if (!auth.ok) return auth.response;
 
     const rate = this.adminLimiter.check(`list:${sanitizeRateKey(auth.subject, "user")}`, nowMs);
-    if (!rate.allowed) {
-      return secureJson(
-        { ok: false, error: rate.error ?? "rate_limited", retryAfterSec: rate.retryAfterSec },
-        429,
-        { "Retry-After": String(rate.retryAfterSec) },
-      );
-    }
+    if (!rate.allowed) return this.rateLimited(rate.retryAfterSec, rate.error);
 
-    await this.ensureLoaded();
+    if (!(await this.ensureLoaded())) {
+      return secureJson({ ok: false, error: "storage_load_failed" }, 500);
+    }
     const devices = this.store.listDevicesBySubject(auth.subject);
     return secureJson({ ok: true, subject: auth.subject, devices }, 200);
   }
@@ -406,39 +408,35 @@ export class DeviceRegistryDO {
     if (!auth.ok) return auth.response;
 
     const rate = this.adminLimiter.check(`revoke:${sanitizeRateKey(auth.subject, "user")}`, nowMs);
-    if (!rate.allowed) {
-      return secureJson(
-        { ok: false, error: rate.error ?? "rate_limited", retryAfterSec: rate.retryAfterSec },
-        429,
-        { "Retry-After": String(rate.retryAfterSec) },
-      );
-    }
+    if (!rate.allowed) return this.rateLimited(rate.retryAfterSec, rate.error);
 
     const bodyRes = await readBoundedJsonObject(request, this.maxBodyBytes);
-    if (!bodyRes.ok) {
-      return secureJson({ ok: false, error: bodyRes.error }, bodyRes.status);
-    }
+    if (!bodyRes.ok) return secureJson({ ok: false, error: bodyRes.error }, bodyRes.status);
     const { deviceId, reason } = bodyRes.obj;
     if (typeof deviceId !== "string") {
       return secureJson({ ok: false, error: "missing_device_id" }, 400);
     }
-    if (reason !== undefined && (typeof reason !== "string" || CONTROL_CHAR_RE.test(reason))) {
+    if (
+      reason !== undefined &&
+      (typeof reason !== "string" || reason.length > MAX_REASON_LENGTH || CONTROL_CHAR_RE.test(reason))
+    ) {
       return secureJson({ ok: false, error: "invalid_reason" }, 400);
     }
 
     return this.enqueueMutation(async () => {
-      await this.ensureLoaded();
-      const before = this.store.exportSnapshot();
-      const res = this.store.revokeDevice(deviceId, auth.subject, nowMs, reason);
-      if (!res.ok) {
-        return secureJson({ ok: false, error: res.error ?? "revoke_failed" }, res.status);
+      if (!(await this.ensureLoaded())) {
+        return secureJson({ ok: false, error: "storage_load_failed" }, 500);
       }
+      const staged = this.createStagedStore();
+      const res = staged.revokeDevice(deviceId, auth.subject, nowMs, reason);
+      if (!res.ok) return secureJson({ ok: false, error: res.error ?? "revoke_failed" }, res.status);
+      const nextSnapshot = staged.exportSnapshot();
       try {
-        await this.state.storage.put(STORAGE_KEY_DEVICES, this.store.exportSnapshot());
+        await this.state.storage.put(STORAGE_KEY_DEVICES, nextSnapshot);
       } catch {
-        this.store.importSnapshot(before);
         return secureJson({ ok: false, error: "storage_persist_failed" }, 500);
       }
+      this.store.importSnapshot(nextSnapshot);
       return secureJson({ ok: true, record: res.record }, 200);
     });
   }
