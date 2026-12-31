@@ -22,6 +22,8 @@ export interface QuickPairDoOptions {
 const DEFAULT_MAX_BODY_BYTES = 16_384;
 const HEADER_SUBJECT = "X-Coval-Subject";
 const HEADER_DEVICE_ID = "X-Coval-Device-Id";
+const DECIMAL_INT_RE = /^\d+$/;
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 /**
  * Strictly RAM-only Durable Object for same-account cross-network quick-pairing rendezvous
@@ -60,7 +62,7 @@ export class QuickPairDurableObject {
         if (request.method !== "GET") return this.methodNotAllowed("GET");
         const pending = this.store.listPendingForTarget(subjectHash, deviceId, now);
         await this.syncAlarm();
-        return secureJson({ ok: true, pending }, 200);
+        return secureJson({ ok: true, requests: pending }, 200);
       }
 
       case "/internal/pair/accept":
@@ -89,13 +91,13 @@ export class QuickPairDurableObject {
     this.store.pruneExpired(now);
     const next = this.store.nextAlarmMs();
     if (next === null) {
-      this.alarmAtMs = 0;
       await this.state.storage.deleteAlarm?.();
       await this.state.storage.deleteAll?.();
+      this.alarmAtMs = 0;
       return;
     }
-    this.alarmAtMs = next;
     await this.state.storage.setAlarm(next);
+    this.alarmAtMs = next;
   }
 
   private async handleCreate(
@@ -200,26 +202,73 @@ export class QuickPairDurableObject {
     const next = this.store.nextAlarmMs();
     if (next === null) {
       if (this.alarmAtMs !== 0) {
-        this.alarmAtMs = 0;
         await this.state.storage.deleteAlarm?.();
         await this.state.storage.deleteAll?.();
+        this.alarmAtMs = 0;
       }
       return;
     }
     if (this.alarmAtMs === 0 || next < this.alarmAtMs) {
-      this.alarmAtMs = next;
       await this.state.storage.setAlarm(next);
+      this.alarmAtMs = next;
     }
   }
 
   private async readJsonBody(
     request: Request,
   ): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; response: Response }> {
-    const raw = await request.text();
-    const byteLen = new TextEncoder().encode(raw).byteLength;
-    if (byteLen > this.maxBodyBytes) {
-      return { ok: false, response: secureJson({ ok: false, error: "payload_too_large" }, 413) };
+    const contentLength = request.headers.get("content-length");
+    if (contentLength !== null) {
+      const trimmedLen = contentLength.trim();
+      if (!DECIMAL_INT_RE.test(trimmedLen)) {
+        return { ok: false, response: secureJson({ ok: false, error: "invalid_content_length" }, 400) };
+      }
+      const parsedLen = Number(trimmedLen);
+      if (!Number.isSafeInteger(parsedLen)) {
+        return { ok: false, response: secureJson({ ok: false, error: "invalid_content_length" }, 400) };
+      }
+      if (parsedLen > this.maxBodyBytes) {
+        return { ok: false, response: secureJson({ ok: false, error: "payload_too_large" }, 413) };
+      }
     }
+
+    const reader = request.body?.getReader();
+    if (!reader) {
+      return { ok: false, response: secureJson({ ok: false, error: "empty_body" }, 400) };
+    }
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          total += value.byteLength;
+          if (total > this.maxBodyBytes) {
+            await reader.cancel().catch(() => undefined);
+            return { ok: false, response: secureJson({ ok: false, error: "payload_too_large" }, 413) };
+          }
+          chunks.push(value);
+        }
+      }
+    } catch {
+      return { ok: false, response: secureJson({ ok: false, error: "body_read_failed" }, 400) };
+    }
+
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+
+    let raw: string;
+    try {
+      raw = UTF8_DECODER.decode(merged);
+    } catch {
+      return { ok: false, response: secureJson({ ok: false, error: "invalid_utf8" }, 400) };
+    }
+
     try {
       const parsed: unknown = JSON.parse(raw);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {

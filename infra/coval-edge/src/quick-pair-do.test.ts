@@ -85,9 +85,9 @@ test("QuickPairDurableObject completes hybrid handshake, schedules alarm, and wi
     makeReq("/internal/pair/pending", "GET", { subject: SUBJECT_A, deviceId: DEV_TARGET }),
   );
   assert.equal(pending.status, 200);
-  const pendingJson = (await pending.json()) as { pending: Array<{ requestId: string }> };
-  assert.equal(pendingJson.pending.length, 1);
-  assert.equal(pendingJson.pending[0].requestId, REQ_ID);
+  const pendingJson = (await pending.json()) as { requests: Array<{ requestId: string }> };
+  assert.equal(pendingJson.requests.length, 1);
+  assert.equal(pendingJson.requests[0].requestId, REQ_ID);
 
   const accepted = await doObj.fetch(
     makeReq(
@@ -185,4 +185,106 @@ test("QuickPairDurableObject sweeps expired records on alarm() and enforces iden
     }),
   );
   assert.equal(afterAlarm.status, 404);
+});
+
+test("QuickPairDurableObject handles reject/cancel, 400/404 guards, and monotonic setAlarm across overlapping TTLs", async () => {
+  const mock = createMockState();
+  let now = 1_798_000_000_000;
+  const doObj = new QuickPairDurableObject(mock.state, { nowMs: () => now, maxBodyBytes: 512 });
+
+  const reqA = "11111111111111111111111111111111";
+  const reqB = "22222222222222222222222222222222";
+  const reqC = "33333333333333333333333333333333";
+
+  // Unknown route -> 404
+  const notFound = await doObj.fetch(
+    makeReq("/internal/pair/unknown", "GET", { subject: SUBJECT_A, deviceId: DEV_CALLER }),
+  );
+  assert.equal(notFound.status, 404);
+
+  // Missing requestId on /status -> 400
+  const missingId = await doObj.fetch(
+    makeReq("/internal/pair/status", "GET", { subject: SUBJECT_A, deviceId: DEV_CALLER }),
+  );
+  assert.equal(missingId.status, 400);
+
+  // Invalid JSON -> 400
+  const badJson = await doObj.fetch(
+    new Request("https://do.internal/internal/pair/request", {
+      method: "POST",
+      headers: {
+        "X-Coval-Subject": SUBJECT_A,
+        "X-Coval-Device-Id": DEV_CALLER,
+        "Content-Type": "application/json",
+      },
+      body: "{not-json",
+    }),
+  );
+  assert.equal(badJson.status, 400);
+
+  // Overlapping TTLs: 60s -> alarm at +60s; 90s -> no extra alarm; 30s -> rescheduled to +30s.
+  assert.equal(
+    (
+      await doObj.fetch(
+        makeReq(
+          "/internal/pair/request",
+          "POST",
+          { subject: SUBJECT_A, deviceId: DEV_CALLER },
+          { requestId: reqA, targetDeviceId: DEV_TARGET, callerEphemeralPubKeyB64: CALLER_PUB, ttlMs: 60_000 },
+        ),
+      )
+    ).status,
+    201,
+  );
+  assert.equal(
+    (
+      await doObj.fetch(
+        makeReq(
+          "/internal/pair/request",
+          "POST",
+          { subject: SUBJECT_A, deviceId: DEV_CALLER },
+          { requestId: reqB, targetDeviceId: DEV_TARGET, callerEphemeralPubKeyB64: CALLER_PUB, ttlMs: 90_000 },
+        ),
+      )
+    ).status,
+    201,
+  );
+  assert.equal(
+    (
+      await doObj.fetch(
+        makeReq(
+          "/internal/pair/request",
+          "POST",
+          { subject: SUBJECT_A, deviceId: DEV_CALLER },
+          { requestId: reqC, targetDeviceId: DEV_TARGET, callerEphemeralPubKeyB64: CALLER_PUB, ttlMs: 30_000 },
+        ),
+      )
+    ).status,
+    201,
+  );
+  assert.deepEqual(mock.alarms, [now + 60_000, now + 30_000]);
+
+  // Target rejects reqA
+  const rejected = await doObj.fetch(
+    makeReq(
+      "/internal/pair/reject",
+      "POST",
+      { subject: SUBJECT_A, deviceId: DEV_TARGET },
+      { requestId: reqA },
+    ),
+  );
+  assert.equal(rejected.status, 200);
+  assert.equal(((await rejected.json()) as { status: string }).status, "rejected");
+
+  // Caller cancels reqB
+  const cancelled = await doObj.fetch(
+    makeReq(
+      "/internal/pair/cancel",
+      "POST",
+      { subject: SUBJECT_A, deviceId: DEV_CALLER },
+      { requestId: reqB },
+    ),
+  );
+  assert.equal(cancelled.status, 200);
+  assert.equal(((await cancelled.json()) as { status: string }).status, "cancelled");
 });
