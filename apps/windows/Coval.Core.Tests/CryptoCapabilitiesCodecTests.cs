@@ -96,7 +96,7 @@ public sealed class CryptoCapabilitiesCodecTests
     [Fact]
     public void TryParse_RejectsOversizedPayloadAndExcessiveArrayLength()
     {
-        var oversized = new string(' ', CryptoCapabilitiesCodec.MaxPayloadBytes + 1);
+        var oversized = "{\"pad\":\"" + new string('a', CryptoCapabilitiesCodec.MaxPayloadBytes) + "\"}";
         Assert.False(CryptoCapabilitiesCodec.TryParse(oversized, out _, out var sizeErr));
         Assert.Equal("payload_too_large", sizeErr);
 
