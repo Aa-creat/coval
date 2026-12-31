@@ -72,13 +72,14 @@
 ### 2.6 `GET /v1/devices` 与 `POST /v1/devices/revoke` — 同账号永久设备目录（#173）
 - **访问控制**：均须通过同账号已注册且未吊销设备的 `coval-edge-req-v1` PoP 鉴权（或同账号 Cloudflare Access JWT），严格按账号 `sub` 隔离，禁止跨账号枚举或吊销。
 - **`GET /v1/devices`**：返回当前账号下的设备目录列表（`deviceId`、`label`、`platform`、`alg`、`devicePubKeyB64`、`status`、`enrolledAtMs`、`lastSeenAtMs`），供客户端「远程连接与账号」设置页与「同账号设备」分组展示。
-- **`POST /v1/devices/revoke`**：按 `deviceId` 将设备标记为 `revoked`（用于「退出此设备」或设备丢失时「从此账号移除」）；被吊销设备后续所有 PoP 请求立即返回 `401`/`403`，不影响同账号其他设备。
+- **`POST /v1/devices/revoke`**：按 `deviceId` 将设备标记为 `revoked`（用于「退出此设备」或设备丢失时「从此账号移除」）；被吊销设备后续所有 PoP 请求立即返回 `401`，不影响同账号其他设备。
 
 ### 2.7 同账号跨网快捷配对信令（`/v1/pair/*`，RAM-only，#173）
 - **安全前提**：账户绑定绝不等于自动配对；同账号新设备或已取消配对设备默认均为「未配对」态，必须由用户显式发起并经对端单步同意后方可协商新密钥；Worker 全程不接触明文 `pairSecretHex`。
 - **端点与生命周期（最长 TTL `180 秒`）**：
   - `POST /v1/pair/request`：发起方（已通过 `coval-edge-req-v1` PoP 鉴权）向同账号 `targetDeviceId` 提交短时配对请求，携带 `requestId`、`callerEphemeralPubKeyB64` 与密钥协商算法 `alg`（`X25519` 或 `X25519MLKEM768`，预留 #133 PQC 敏捷性）；
   - `GET /v1/pair/pending`：目标设备拉取当前账号下指向自己的待处理请求（仅返回同 `sub` 且 `targetDeviceId == caller` 的未过期请求）；
-  - `POST /v1/pair/accept`：仅目标设备可调用，携带 `responderEphemeralPubKeyB64` 与确认 `alg` 将状态推进为 `accepted`；发起方读取一次 `accepted` 响应后，服务端立即擦除内存中的临时公钥材料；
+  - `POST /v1/pair/accept`：仅目标设备可调用，携带 `responderEphemeralPubKeyB64`、确认 `alg` 及可选 `kemCiphertextB64`（当 `alg` 为 `X25519MLKEM768` 等混合 KEM 时携带封装密文供发起方解封装）将状态推进为 `accepted`，并立即擦除服务端缓存的发起方临时公钥；
+  - `GET /v1/pair/status?requestId=<id>`：仅同 `sub` 且 `callerDeviceId == caller`（或目标设备查询状态）可调用，返回当前状态（`pending` / `accepted` / `rejected` / `cancelled`，超时或不存在返回 `404`）及 `accepted` 时的响应方临时公钥与可选 `kemCiphertextB64`；发起方读取一次 `accepted` 或 `rejected` 后，服务端立即从内存删除该记录及全部临时密钥材料（读取即焚）；
   - `POST /v1/pair/reject` 与 `POST /v1/pair/cancel`：目标设备可随时拒绝、发起方可随时取消；触发后立即销毁临时公钥，双方均不得写入本地 `TrustStore`；
   - **超时自毁**：满 180 秒未完成或全部会话结束时由 Alarm 清空内存并调用 `deleteAll()`。
