@@ -50,6 +50,17 @@ public sealed class FileTrustStorePersistenceTests : IDisposable
     }
 
     [Fact]
+    public void SaveTrusted_WritesUtf8WithoutBom()
+    {
+        var persistence = new FileTrustStorePersistence(_tempDir);
+        persistence.SaveTrusted($"{PeerA}|Pixel 9|{SecretA}");
+
+        byte[] rawBytes = File.ReadAllBytes(persistence.TrustedFilePath);
+        Assert.True(rawBytes.Length >= 3);
+        Assert.False(rawBytes[0] == 0xEF && rawBytes[1] == 0xBB && rawBytes[2] == 0xBF);
+    }
+
+    [Fact]
     public void LoadInto_WhenPeerPresentInBothFiles_RemainsRevokedFailClosed()
     {
         var persistence = new FileTrustStorePersistence(_tempDir);
@@ -92,10 +103,20 @@ public sealed class FileTrustStorePersistenceTests : IDisposable
     }
 
     [Fact]
-    public void Constructor_RejectsInvalidPathsAndDuplicateFileNames()
+    public void Constructor_RejectsInvalidPathsReservedWindowsNamesAndDuplicateFileNames()
     {
         Assert.Throws<ArgumentException>(() => new FileTrustStorePersistence("   "));
         Assert.Throws<ArgumentException>(() => new FileTrustStorePersistence(_tempDir, "../evil.txt", "revoked.txt"));
         Assert.Throws<ArgumentException>(() => new FileTrustStorePersistence(_tempDir, "same.txt", "SAME.TXT"));
+        Assert.Throws<ArgumentException>(() => new FileTrustStorePersistence(_tempDir, "C:evil.txt", "revoked.txt"));
+        Assert.Throws<ArgumentException>(() => new FileTrustStorePersistence(_tempDir, "a.txt:stream", "revoked.txt"));
+        Assert.Throws<ArgumentException>(() => new FileTrustStorePersistence(_tempDir, "NUL.txt", "revoked.txt"));
+        Assert.Throws<ArgumentException>(() => new FileTrustStorePersistence(_tempDir, "COM1", "revoked.txt"));
+        Assert.Throws<ArgumentException>(() => new FileTrustStorePersistence(_tempDir, ".", "revoked.txt"));
+        Assert.Throws<ArgumentException>(() => new FileTrustStorePersistence(_tempDir, "..", "revoked.txt"));
+        Assert.Throws<ArgumentException>(() => new FileTrustStorePersistence(_tempDir, "same.txt", "same.txt."));
+
+        var doubleDotValid = new FileTrustStorePersistence(_tempDir, "a..b.txt", "revoked.txt");
+        Assert.Equal(Path.Combine(Path.GetFullPath(_tempDir), "a..b.txt"), doubleDotValid.TrustedFilePath);
     }
 }
