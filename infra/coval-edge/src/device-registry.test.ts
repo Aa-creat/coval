@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { sha256Hex } from "./access-jwt";
+import { sha256Hex } from "./access-jwt.ts";
 import {
   buildEdgeRequestCanonicalString,
   DeviceRegistryStore,
   isValidEdgePath,
-} from "./device-registry";
+} from "./device-registry.ts";
 
 function toBase64(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString("base64");

@@ -4,7 +4,7 @@ import {
   sha256Hex,
   SUPPORTED_ENROLL_ALGS,
   type PqcPopVerifier,
-} from "./access-jwt";
+} from "./access-jwt.ts";
 
 export const EDGE_REQ_TRANSCRIPT_PREFIX = "coval-edge-req-v1";
 export const DEFAULT_REQ_SKEW_MS = 300_000;
