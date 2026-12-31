@@ -103,7 +103,7 @@ object QuickPairUiPresenter {
                 primaryAction = QuickPairDeviceAction.UNPAIR
                 primaryActionLabel = ACTION_UNPAIR
             }
-            entry.canInitiateQuickPair && entry.requiresRePairConfirmation -> {
+            entry.canInitiateQuickPair && (entry.requiresRePairConfirmation || entry.isLocallyRevoked) -> {
                 statusBadge = BADGE_UNPAIRED_LOCAL_REVOKED
                 primaryAction = QuickPairDeviceAction.RE_PAIR_AFTER_UNPAIR
                 primaryActionLabel = ACTION_RE_PAIR
@@ -134,7 +134,12 @@ object QuickPairUiPresenter {
 
     fun toDialogModel(prompt: QuickPairIncomingPrompt): QuickPairConsentDialogModel {
         val fingerprint = formatShortFingerprint(prompt.callerDeviceId)
-        val remainingSec = if (prompt.remainingMs <= 0L) 0L else (prompt.remainingMs + 999L) / 1000L
+        val remainingSec = if (prompt.remainingMs <= 0L) {
+            0L
+        } else {
+            val secs = prompt.remainingMs / 1000L
+            if (prompt.remainingMs % 1000L > 0L) secs + 1L else secs
+        }
         val title = "${prompt.callerDisplayName}（同账号）请求配对"
         val subtitle = if (prompt.requiresRePairConfirmation) {
             "该设备此前已在本机取消配对，同意后将协商全新密钥并恢复信任（设备指纹：$fingerprint）"

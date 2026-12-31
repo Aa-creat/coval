@@ -105,6 +105,54 @@ class QuickPairUiPresenterTest {
     }
 
     @Test
+    fun toDeviceCardCoversFallbackAndConvergedRePairBranches() {
+        val pairedButLocallyRevoked = QuickPairUiPresenter.toDeviceCard(
+            QuickPairDirectoryEntry(
+                deviceId = pairedId,
+                displayName = "Stale Paired",
+                alg = "ES256",
+                state = AccountDeviceTrustState.PAIRED,
+                canInitiateQuickPair = false,
+                isLocallyRevoked = true,
+                requiresRePairConfirmation = false,
+            ),
+        )
+        assertEquals(QuickPairUiPresenter.BADGE_UNPAIRED_LOCAL_REVOKED, pairedButLocallyRevoked.statusBadge)
+        assertEquals(QuickPairDeviceAction.NONE, pairedButLocallyRevoked.primaryAction)
+        assertNull(pairedButLocallyRevoked.primaryActionLabel)
+
+        val unpairedCannotInitiate = QuickPairUiPresenter.toDeviceCard(
+            QuickPairDirectoryEntry(
+                deviceId = candidateId,
+                displayName = "Read-Only Peer",
+                alg = "ES256",
+                state = AccountDeviceTrustState.UNPAIRED_SAME_ACCOUNT,
+                canInitiateQuickPair = false,
+                isLocallyRevoked = false,
+                requiresRePairConfirmation = false,
+            ),
+        )
+        assertEquals(QuickPairUiPresenter.BADGE_UNPAIRED, unpairedCannotInitiate.statusBadge)
+        assertEquals(QuickPairDeviceAction.NONE, unpairedCannotInitiate.primaryAction)
+        assertNull(unpairedCannotInitiate.primaryActionLabel)
+
+        val locallyRevokedWithoutExplicitFlag = QuickPairUiPresenter.toDeviceCard(
+            QuickPairDirectoryEntry(
+                deviceId = rePairId,
+                displayName = "Locally Revoked",
+                alg = "ML-DSA-65",
+                state = AccountDeviceTrustState.UNPAIRED_SAME_ACCOUNT,
+                canInitiateQuickPair = true,
+                isLocallyRevoked = true,
+                requiresRePairConfirmation = false,
+            ),
+        )
+        assertEquals(QuickPairUiPresenter.BADGE_UNPAIRED_LOCAL_REVOKED, locallyRevokedWithoutExplicitFlag.statusBadge)
+        assertEquals(QuickPairDeviceAction.RE_PAIR_AFTER_UNPAIR, locallyRevokedWithoutExplicitFlag.primaryAction)
+        assertEquals(QuickPairUiPresenter.ACTION_RE_PAIR, locallyRevokedWithoutExplicitFlag.primaryActionLabel)
+    }
+
+    @Test
     fun projectBuildsHybridPqcAndRePairConsentDialogModels() {
         val rawHybrid = EdgeQuickPairItem(
             requestId = "req-hybrid-1",
@@ -175,5 +223,41 @@ class QuickPairUiPresenterTest {
         assertEquals(0L, rePairDialog.remainingSeconds)
         assertTrue(rePairDialog.requiresRePairConfirmation)
         assertTrue(rePairDialog.subtitle.contains("此前已在本机取消配对"))
+    }
+
+    @Test
+    fun toDialogModelHandlesRemainingMsBoundariesAndEmptyFingerprint() {
+        val raw = EdgeQuickPairItem(
+            requestId = "req-boundary",
+            callerDeviceId = "   ",
+            targetDeviceId = localId,
+            alg = EdgeQuickPairClient.ALG_X25519,
+            status = "pending",
+            createdAtMs = 1_000L,
+            expiresAtMs = 2_000L,
+            callerLabel = "Unknown",
+        )
+        fun promptWith(remainingMs: Long, callerId: String = candidateId) = QuickPairIncomingPrompt(
+            requestId = raw.requestId,
+            callerDeviceId = callerId,
+            callerDisplayName = "Unknown",
+            alg = raw.alg,
+            isHybridPqc = false,
+            remainingMs = remainingMs,
+            requiresRePairConfirmation = false,
+            rawItem = raw,
+        )
+
+        assertEquals(0L, QuickPairUiPresenter.toDialogModel(promptWith(0L)).remainingSeconds)
+        assertEquals(1L, QuickPairUiPresenter.toDialogModel(promptWith(1L)).remainingSeconds)
+        assertEquals(1L, QuickPairUiPresenter.toDialogModel(promptWith(1_000L)).remainingSeconds)
+        assertEquals(
+            Long.MAX_VALUE / 1000L + 1L,
+            QuickPairUiPresenter.toDialogModel(promptWith(Long.MAX_VALUE)).remainingSeconds,
+        )
+
+        val blankFp = QuickPairUiPresenter.toDialogModel(promptWith(500L, callerId = "   "))
+        assertEquals("", blankFp.shortFingerprint)
+        assertEquals(1L, blankFp.remainingSeconds)
     }
 }
