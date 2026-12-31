@@ -4,6 +4,12 @@ compatibility_date = "2026-03-01"
 compatibility_flags = ["nodejs_compat"]
 preview_urls = false
 
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
+
 [vars]
 # 部署时通过 Cloudflare Encrypted Secrets / Vars 注入（严禁明文写入敏感值）：
 # - K_GW_HEX (64 hex chars = 256-bit AES-GCM 主密钥)
