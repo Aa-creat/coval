@@ -3,9 +3,13 @@ package dev.coval.core.transport
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.util.Locale
 
 @Serializable
 data class EdgeEnrollWirePayload(
@@ -64,6 +68,7 @@ object EdgeEnrollmentHttpClient {
     const val HEADER_ACCESS_JWT = "Cf-Access-Jwt-Assertion"
     const val ENROLL_PATH = "/v1/enroll"
     const val MAX_LABEL_LENGTH = 64
+    const val MAX_RESPONSE_BODY_BYTES = 64 * 1024
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -71,9 +76,9 @@ object EdgeEnrollmentHttpClient {
     }
 
     fun validateBaseUrl(baseUrl: String, allowLoopbackHttp: Boolean = false): String {
+        require(!containsControlChars(baseUrl)) { "Edge base URL contains control characters." }
         val trimmed = baseUrl.trim()
         require(trimmed.isNotEmpty()) { "Edge base URL cannot be empty." }
-        require(!containsControlChars(trimmed)) { "Edge base URL contains control characters." }
 
         val uri = try {
             URI(trimmed)
@@ -88,8 +93,8 @@ object EdgeEnrollmentHttpClient {
             "Edge base URL must not contain query or fragment."
         }
 
-        val scheme = uri.scheme?.lowercase() ?: ""
-        val host = uri.host.lowercase()
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: ""
+        val host = uri.host.lowercase(Locale.ROOT)
         val isLoopback = host == "localhost" || host == "127.0.0.1" || host == "[::1]" || host == "::1"
         val allowed = scheme == "https" || (allowLoopbackHttp && scheme == "http" && isLoopback)
         require(allowed) { "Edge base URL must use HTTPS." }
@@ -106,9 +111,9 @@ object EdgeEnrollmentHttpClient {
         allowLoopbackHttp: Boolean = false,
     ): PreparedEdgeHttpRequest {
         val root = validateBaseUrl(baseUrl, allowLoopbackHttp)
+        require(!containsControlChars(accessJwt)) { "Cloudflare Access JWT contains control characters." }
         val trimmedJwt = accessJwt.trim()
         require(trimmedJwt.isNotEmpty()) { "Cloudflare Access JWT cannot be empty." }
-        require(!containsControlChars(trimmedJwt)) { "Cloudflare Access JWT contains control characters." }
 
         val normalizedLabel = validateOptionalLabel(label)
         val payload = EdgeEnrollWirePayload(
@@ -169,7 +174,7 @@ object EdgeEnrollmentHttpClient {
         } else {
             null
         }
-        val retryAfter = dto?.retryAfterSec
+        val retryAfter = dto?.retryAfterSec?.takeIf { it >= 0 }
             ?: retryAfterHeader?.trim()?.toIntOrNull()?.takeIf { it >= 0 }
 
         if ((statusCode == 200 || statusCode == 201) && dto?.ok != false) {
@@ -236,7 +241,7 @@ object EdgeEnrollmentHttpClient {
                 }
                 val code = conn.responseCode
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                val body = stream?.use { readBoundedUtf8(it, MAX_RESPONSE_BODY_BYTES) }
                 EdgeRawHttpResponse(
                     statusCode = code,
                     body = body,
@@ -246,6 +251,22 @@ object EdgeEnrollmentHttpClient {
                 conn.disconnect()
             }
         }
+
+    internal fun readBoundedUtf8(stream: InputStream, maxBytes: Int = MAX_RESPONSE_BODY_BYTES): String {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(minOf(8192, maxBytes + 1))
+        var total = 0
+        while (true) {
+            val read = stream.read(buf)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) {
+                throw IOException("Edge response body exceeds $maxBytes bytes.")
+            }
+            out.write(buf, 0, read)
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
 
     private fun validateOptionalLabel(label: String?): String? {
         if (label == null) return null

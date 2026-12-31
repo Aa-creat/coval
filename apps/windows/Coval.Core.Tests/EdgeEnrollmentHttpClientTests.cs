@@ -41,6 +41,10 @@ public sealed class EdgeEnrollmentHttpClientTests
             EdgeEnrollmentHttpClient.ValidateBaseUrl($"{EdgeOrigin}/api?x=1"));
         Assert.Throws<ArgumentException>(() =>
             EdgeEnrollmentHttpClient.ValidateBaseUrl($"{EdgeOrigin}\r\nX-Inject: 1"));
+        Assert.Throws<ArgumentException>(() =>
+            EdgeEnrollmentHttpClient.ValidateBaseUrl($"{EdgeOrigin}\r\n"));
+        Assert.Throws<ArgumentException>(() =>
+            EdgeEnrollmentHttpClient.ValidateBaseUrl($"{HttpsScheme}:///no-host"));
 
         Uri loopback = EdgeEnrollmentHttpClient.ValidateBaseUrl(
             $"{HttpScheme}://127.0.0.1:8787", allowLoopbackHttp: true);
@@ -120,5 +124,31 @@ public sealed class EdgeEnrollmentHttpClientTests
         EdgeEnrollHttpOutcome nonJson = EdgeEnrollmentHttpClient.ParseEnrollResponse(403, "forbidden");
         Assert.False(nonJson.IsSuccess);
         Assert.Equal("forbidden", nonJson.ErrorCode);
+
+        EdgeEnrollHttpOutcome negRetry = EdgeEnrollmentHttpClient.ParseEnrollResponse(
+            429, "{\"ok\":false,\"error\":\"rate_limited\",\"retryAfterSec\":-5}", "12");
+        Assert.Equal(12, negRetry.RetryAfterSec);
+    }
+
+    [Fact]
+    public async Task SendEnrollAsync_RejectsTrailingControlCharsInJwtAndOversizedResponseBody()
+    {
+        using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        EdgeEnrollmentRequest enrollReq = EdgeEnrollmentCodec.CreateEs256EnrollRequest(
+            key, 1_750_000_000_000L, new string('c', 32));
+
+        Assert.Throws<ArgumentException>(() => EdgeEnrollmentHttpClient.BuildEnrollHttpRequest(
+            EdgeOrigin, "eyJhbGciOiJFUzI1NiJ9.e30.sig\r\n", enrollReq));
+
+        var bigHandler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(new byte[EdgeEnrollmentHttpClient.MaxResponseBodyBytes + 1]),
+        });
+        using var client = new HttpClient(bigHandler);
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            EdgeEnrollmentHttpClient.SendEnrollAsync(client, EdgeOrigin, "eyJhbGciOiJFUzI1NiJ9.e30.sig", enrollReq));
+
+        using HttpClient defaultClient = EdgeEnrollmentHttpClient.CreateDefaultHttpClient(TimeSpan.FromSeconds(5));
+        Assert.Equal(TimeSpan.FromSeconds(5), defaultClient.Timeout);
     }
 }

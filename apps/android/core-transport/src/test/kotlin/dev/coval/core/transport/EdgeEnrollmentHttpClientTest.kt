@@ -4,6 +4,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.IOException
 import java.security.KeyPairGenerator
 import java.security.spec.ECGenParameterSpec
 
@@ -30,6 +32,7 @@ class EdgeEnrollmentHttpClientTest {
             "$edgeOrigin/api?x=1",
             "$edgeOrigin#frag",
             "$edgeOrigin\r\nX-Inject: 1",
+            "$edgeOrigin\r\n",
         )
         for (url in invalid) {
             val threw = runCatching { EdgeEnrollmentHttpClient.validateBaseUrl(url) }.isFailure
@@ -109,5 +112,30 @@ class EdgeEnrollmentHttpClientTest {
         val nonJson = EdgeEnrollmentHttpClient.parseEnrollResponse(403, "forbidden")
         assertFalse(nonJson.isSuccess)
         assertEquals("forbidden", nonJson.errorCode)
+
+        val negRetry = EdgeEnrollmentHttpClient.parseEnrollResponse(
+            429, """{"ok":false,"error":"rate_limited","retryAfterSec":-5}""", "12",
+        )
+        assertEquals(12, negRetry.retryAfterSec)
+    }
+
+    @Test
+    fun rejectsTrailingControlCharsInJwtAndOversizedResponseBody() {
+        val kp = generateP256KeyPair()
+        val enrollReq = EdgeEnrollmentCodec.createEs256EnrollRequest(kp, 1_750_000_000_000L, "c".repeat(32))
+        val jwtThrew = runCatching {
+            EdgeEnrollmentHttpClient.buildEnrollRequest(edgeOrigin, "eyJhbGciOiJFUzI1NiJ9.e30.sig\r\n", enrollReq)
+        }.isFailure
+        assertTrue(jwtThrew)
+
+        val exact = ByteArray(EdgeEnrollmentHttpClient.MAX_RESPONSE_BODY_BYTES) { 'a'.code.toByte() }
+        assertEquals(
+            EdgeEnrollmentHttpClient.MAX_RESPONSE_BODY_BYTES,
+            EdgeEnrollmentHttpClient.readBoundedUtf8(ByteArrayInputStream(exact)).length,
+        )
+
+        val oversized = ByteArray(EdgeEnrollmentHttpClient.MAX_RESPONSE_BODY_BYTES + 1) { 'a'.code.toByte() }
+        val res = runCatching { EdgeEnrollmentHttpClient.readBoundedUtf8(ByteArrayInputStream(oversized)) }
+        assertTrue(res.exceptionOrNull() is IOException)
     }
 }

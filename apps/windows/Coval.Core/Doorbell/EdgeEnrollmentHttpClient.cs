@@ -47,15 +47,23 @@ public static class EdgeEnrollmentHttpClient
     public const string HeaderAccessJwt = "Cf-Access-Jwt-Assertion";
     public const string EnrollPath = "/v1/enroll";
     public const int MaxLabelLength = 64;
+    public const int MaxResponseBodyBytes = 64 * 1024;
+
+    /// <summary>Creates a hardened HttpClient with automatic redirects disabled to match Android transport.</summary>
+    public static HttpClient CreateDefaultHttpClient(TimeSpan? timeout = null) =>
+        new(new SocketsHttpHandler { AllowAutoRedirect = false }, disposeHandler: true)
+        {
+            Timeout = timeout ?? TimeSpan.FromSeconds(10),
+        };
 
     public static Uri ValidateBaseUrl(string baseUrl, bool allowLoopbackHttp = false)
     {
         if (string.IsNullOrWhiteSpace(baseUrl))
             throw new ArgumentException("Edge base URL cannot be empty.", nameof(baseUrl));
-        string trimmed = baseUrl.Trim();
-        if (ContainsControlChars(trimmed))
+        if (ContainsControlChars(baseUrl))
             throw new ArgumentException("Edge base URL contains control characters.", nameof(baseUrl));
-        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out Uri? uri))
+        string trimmed = baseUrl.Trim();
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out Uri? uri) || string.IsNullOrEmpty(uri.Host))
             throw new ArgumentException("Edge base URL must be a valid absolute URI.", nameof(baseUrl));
         if (!string.IsNullOrEmpty(uri.UserInfo))
             throw new ArgumentException("Edge base URL must not contain userinfo.", nameof(baseUrl));
@@ -85,9 +93,9 @@ public static class EdgeEnrollmentHttpClient
 
         if (string.IsNullOrWhiteSpace(accessJwt))
             throw new ArgumentException("Cloudflare Access JWT cannot be empty.", nameof(accessJwt));
-        string trimmedJwt = accessJwt.Trim();
-        if (ContainsControlChars(trimmedJwt))
+        if (ContainsControlChars(accessJwt))
             throw new ArgumentException("Cloudflare Access JWT contains control characters.", nameof(accessJwt));
+        string trimmedJwt = accessJwt.Trim();
 
         string? normalizedLabel = ValidateOptionalLabel(label);
         var payload = new EdgeEnrollWirePayload(
@@ -115,7 +123,7 @@ public static class EdgeEnrollmentHttpClient
         string path,
         byte[]? body,
         EdgeDeviceRequestHeaders signedHeaders,
-        string contentType = "application/json",
+        string contentType = "application/json; charset=utf-8",
         bool allowLoopbackHttp = false)
     {
         ArgumentNullException.ThrowIfNull(signedHeaders);
@@ -162,7 +170,7 @@ public static class EdgeEnrollmentHttpClient
             }
         }
 
-        int? retryAfter = dto?.RetryAfterSec;
+        int? retryAfter = dto?.RetryAfterSec is >= 0 ? dto.RetryAfterSec : null;
         if (retryAfter is null
             && !string.IsNullOrWhiteSpace(retryAfterHeader)
             && int.TryParse(retryAfterHeader.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed)
@@ -213,12 +221,37 @@ public static class EdgeEnrollmentHttpClient
         ArgumentNullException.ThrowIfNull(httpClient);
         using HttpRequestMessage req = BuildEnrollHttpRequest(
             baseUrl, accessJwt, enrollRequest, label, allowLoopbackHttp);
-        using HttpResponseMessage res = await httpClient.SendAsync(req, ct).ConfigureAwait(false);
-        string body = await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        using HttpResponseMessage res = await httpClient
+            .SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct)
+            .ConfigureAwait(false);
+        string body = await ReadBoundedUtf8Async(res.Content, MaxResponseBodyBytes, ct).ConfigureAwait(false);
         string? retryHeader = res.Headers.TryGetValues("Retry-After", out IEnumerable<string>? vals)
             ? vals.FirstOrDefault()
             : null;
         return ParseEnrollResponse((int)res.StatusCode, body, retryHeader);
+    }
+
+    internal static async Task<string> ReadBoundedUtf8Async(
+        HttpContent content,
+        int maxBytes,
+        CancellationToken ct)
+    {
+        if (content.Headers.ContentLength is long declared && declared > maxBytes)
+            throw new InvalidDataException($"Edge response body exceeds {maxBytes} bytes.");
+        await using Stream stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var ms = new MemoryStream();
+        byte[] buf = new byte[Math.Min(8192, maxBytes + 1)];
+        int total = 0;
+        while (true)
+        {
+            int read = await stream.ReadAsync(buf.AsMemory(0, buf.Length), ct).ConfigureAwait(false);
+            if (read == 0) break;
+            total += read;
+            if (total > maxBytes)
+                throw new InvalidDataException($"Edge response body exceeds {maxBytes} bytes.");
+            ms.Write(buf, 0, read);
+        }
+        return Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
     }
 
     private static string? ValidateOptionalLabel(string? label)
