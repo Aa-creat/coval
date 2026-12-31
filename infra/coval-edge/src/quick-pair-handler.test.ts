@@ -54,7 +54,7 @@ test("QuickPairHandler supports full X25519MLKEM768 lifecycle with read-once-and
     { subjectHash: SUBJECT_A, deviceId: DEV_CALLER },
   );
   assert.equal(createResp.status, 201);
-  assert.equal(createResp.headers.get("cache-control"), "no-store");
+  assert.equal(createResp.headers.get("cache-control"), "no-store, no-cache, must-revalidate");
   assert.equal(createResp.headers.get("x-content-type-options"), "nosniff");
   const createJson = (await createResp.json()) as { ok: boolean; requestId: string; expiresAtMs: number };
   assert.equal(createJson.ok, true);
