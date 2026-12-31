@@ -174,8 +174,8 @@ class BleDoorbellController(
                 val plain = if (peerId != null) WifiDirectLinkManager.currentCredentials()?.encodeBlePayload() else null
                 val payload = if (peerId != null && plain != null && plain.isNotEmpty()) {
                     val myId = dev.coval.app.security.AndroidIdentityStore.loadOrCreate().deviceId
-                    val pairKey = WanAutoDialCoordinator.derivePairKey32(myId, peerId, context)
-                    runCatching { encryptBleCreds(pairKey, plain) }.getOrDefault(ByteArray(0))
+                    val pairKey = WanAutoDialCoordinator.derivePairKey32OrNull(myId, peerId, context)
+                    if (pairKey != null) runCatching { encryptBleCreds(pairKey, plain) }.getOrDefault(ByteArray(0)) else ByteArray(0)
                 } else ByteArray(0)
                 val slice = if (offset in 0..payload.size) payload.copyOfRange(offset, payload.size) else ByteArray(0)
                 if (payload.isNotEmpty() && offset + slice.size >= payload.size) {
@@ -201,7 +201,7 @@ class BleDoorbellController(
         val myId = dev.coval.app.security.AndroidIdentityStore.loadOrCreate().deviceId
         val prefixHex = payload.copyOfRange(4, 12).joinToString("") { "%02x".format(it) }
         val peer = trustedPeers.firstOrNull { it.deviceId.startsWith(prefixHex, ignoreCase = true) } ?: return null
-        val key = WanAutoDialCoordinator.derivePairKey32(myId, peer.deviceId, context)
+        val key = WanAutoDialCoordinator.derivePairKey32OrNull(myId, peer.deviceId, context) ?: return null
         val mac = javax.crypto.Mac.getInstance("HmacSHA256").apply {
             init(javax.crypto.spec.SecretKeySpec(key, "HmacSHA256"))
             update(payload, 0, payload.size - 16)

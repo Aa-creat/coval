@@ -106,7 +106,7 @@ internal static class WanAutoDialCoordinator
         foreach (string peerId in ActiveP2pSessions.Keys.Union(ActiveRelays.Keys).ToList()) CloseWanSession(peerId);
     }
 
-    public static byte[] DerivePairKey32(string localDeviceId, string remoteDeviceId, Coval.Core.Security.TrustStore? trustStore = null)
+    public static byte[]? TryDerivePairKey32(string localDeviceId, string remoteDeviceId, Coval.Core.Security.TrustStore? trustStore = null)
     {
         string a = string.CompareOrdinal(localDeviceId, remoteDeviceId) <= 0 ? localDeviceId : remoteDeviceId;
         string b = string.CompareOrdinal(localDeviceId, remoteDeviceId) <= 0 ? remoteDeviceId : localDeviceId;
@@ -116,7 +116,7 @@ internal static class WanAutoDialCoordinator
         {
             return HKDF.DeriveKey(HashAlgorithmName.SHA256, secret32, 32, salt, "coval-wan-key-v5"u8.ToArray());
         }
-        return salt;
+        return null;
     }
 
     public static string DeriveRoomId(byte[] pairKey32)
@@ -160,7 +160,12 @@ internal static class WanAutoDialCoordinator
             }
 
             // Strict rule: NEVER switch or disconnect the PC's Wi-Fi adapter.
-            byte[] pairKey = DerivePairKey32(localDeviceId, peerId, AppLocalState.ActiveTrustStore);
+            byte[]? pairKey = TryDerivePairKey32(localDeviceId, peerId, AppLocalState.ActiveTrustStore);
+            if (pairKey is null)
+            {
+                LogWan($"Skipped {peerDisplayName}: missing pairSecretHex; re-pair on LAN to enable WAN/BLE");
+                return false;
+            }
             WanWebRtcSession? p2p = await WanWebRtcSession.TryConnectOfferAsync(
                 synergyHub, peerId, peerDisplayName, pairKey, baseUri, cfg.IssueToken, bleClient, BackoffScheduler,
                 onWanConnected, pid => { ActiveP2pSessions.TryRemove(pid, out _); onWanDisconnected(pid); }, LogWan, ct).ConfigureAwait(false);
@@ -190,7 +195,12 @@ internal static class WanAutoDialCoordinator
         Action<string> onStatus,
         CancellationToken ct)
     {
-        byte[] pairKey = DerivePairKey32(localDeviceId, peerId, AppLocalState.ActiveTrustStore);
+        byte[]? pairKey = TryDerivePairKey32(localDeviceId, peerId, AppLocalState.ActiveTrustStore);
+        if (pairKey is null)
+        {
+            LogWan($"Skipped WSS relay for {peerDisplayName}: missing pairSecretHex");
+            return false;
+        }
         string roomId = DeriveRoomId(pairKey);
         string wsUriText = baseUri.AbsoluteUri.TrimEnd('/').Replace("https://", "wss://", StringComparison.OrdinalIgnoreCase) + $"/v1/relay/{roomId}";
         onStatus($"正在通过跨网加密通道连接「{peerDisplayName}」…");

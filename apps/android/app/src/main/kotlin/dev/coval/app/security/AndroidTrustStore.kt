@@ -95,6 +95,8 @@ object AndroidTrustStore {
         appContext = context.applicationContext
     }
 
+    internal fun appContextOrNull(): Context? = appContext
+
     @Synchronized
     fun loadAll(context: Context): List<TrustedPeer> {
         cachedPeers?.let { return it }
