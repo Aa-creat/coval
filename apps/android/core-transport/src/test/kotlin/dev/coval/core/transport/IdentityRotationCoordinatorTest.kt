@@ -171,7 +171,7 @@ class IdentityRotationCoordinatorTest {
             monoMs = 200L,
         )
         assertFalse(expired.applied)
-        assertEquals("timestamp_out_of_window", expired.errorCode)
+        assertEquals("clock_skew_exceeded", expired.errorCode)
         assertTrue(trustStore.isTrusted(oldKey.deviceId))
         assertFalse(trustStore.isTrusted(newKey.deviceId))
     }
