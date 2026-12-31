@@ -100,6 +100,45 @@ public sealed class QuickPairConsentCoordinatorTests
     }
 
     [Fact]
+    public void BuildSnapshot_HandlesDedup_PairedLocallyRevoked_CaseSensitivePqc_AndBlankOrInvalidIds()
+    {
+        var directory = new[]
+        {
+            new AccountDirectoryDeviceSummary(LocalId, "ES256", false, "This PC"),
+            new AccountDirectoryDeviceSummary(PairedId, "ES256", false, "Pixel 9"),
+        };
+        AccountTrustReconciliationResult reconciled = AccountDeviceTrustReconciler.Reconcile(
+            LocalId, directory, [PairedId]);
+
+        var pending = new[]
+        {
+            new EdgeQuickPairItem("  ABCDEF00000000000000000000000001  ", CandidateId, LocalId, "X25519", "pending", 100L, 5_000L, "Older", CallerPub),
+            new EdgeQuickPairItem("abcdef00000000000000000000000001", CandidateId, LocalId, "x25519mlkem768", "pending", 250L, 5_000L, "NewerLowerAlg", CallerPub),
+            new EdgeQuickPairItem("   ", CandidateId, LocalId, "X25519", "pending", 300L, 5_000L, "BlankReqId", CallerPub),
+            new EdgeQuickPairItem("00000000000000000000000000000009", "not-hex", LocalId, "X25519", "pending", 300L, 5_000L, "BadCaller", CallerPub),
+        };
+
+        QuickPairConsentSnapshot snap = QuickPairConsentCoordinator.BuildSnapshot(
+            localDeviceId: LocalId,
+            reconciliation: reconciled,
+            pendingItems: pending,
+            locallyRevokedDeviceIds: [PairedId],
+            nowEpochMs: 1_000L);
+
+        Assert.Empty(snap.PairedDevices);
+        Assert.Single(snap.RevokedDevices);
+        Assert.Equal(PairedId, snap.RevokedDevices[0].DeviceId);
+        Assert.True(snap.RevokedDevices[0].IsLocallyRevoked);
+        Assert.False(snap.RevokedDevices[0].CanInitiateQuickPair);
+
+        Assert.Single(snap.IncomingPrompts);
+        QuickPairIncomingPrompt prompt = snap.IncomingPrompts[0];
+        Assert.Equal("abcdef00000000000000000000000001", prompt.RequestId);
+        Assert.Equal("NewerLowerAlg", prompt.CallerDisplayName);
+        Assert.False(prompt.IsHybridPqc);
+    }
+
+    [Fact]
     public void BuildSnapshot_RejectsInvalidLocalDeviceId()
     {
         AccountTrustReconciliationResult reconciled = AccountDeviceTrustReconciler.Reconcile(LocalId, [], []);
