@@ -9,7 +9,7 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
 {
     private const long DirCacheTtlMs = 30_000;
     private const long SpaceCacheTtlMs = 30_000;
-    private const uint DefaultIrpTimeoutMs = 25_000;
+    private const uint DefaultIrpTimeoutMs = 8_000;
     private readonly string _peerId, _label;
     private readonly IRemoteFsClient _fs;
     private readonly WinFspPathMapper _mapper = new();
@@ -201,7 +201,8 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
             if (!_handles.TryClose(fileContext, out WinFspCloseAction act) || !act.LastHandleClosed) return;
             _fs.CancelActiveReads(_peerId, act.PosixPath);
             if (act.ShouldDelete) ExecuteDeletePath(act.WinPath, act.PosixPath);
-            else if (act.ShouldFlush) { _ = _writeBuf.FlushBlocking(_peerId, act.PosixPath); _ = _fs.FlushCloseAsync(_peerId, act.PosixPath).GetAwaiter().GetResult(); }
+            else if (act.ShouldFlush) { _ = _writeBuf.FlushBlocking(_peerId, act.PosixPath); _ = _fs.FlushCloseAsync(_peerId, act.PosixPath).GetAwaiter().GetResult(); _writeBuf.ReleaseSlot(_peerId, act.PosixPath); }
+            else _writeBuf.ReleaseSlot(_peerId, act.PosixPath);
         }
         catch (Exception ex) { WinFspDriveHost.Log($"OnClose EX drive={DriveLetter}: {ex.Message}"); }
     }
