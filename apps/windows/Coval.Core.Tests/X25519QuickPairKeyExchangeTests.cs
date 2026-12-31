@@ -1,6 +1,7 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Coval.Core.Doorbell;
 using Coval.Core.Security;
 using Xunit;
@@ -155,45 +156,85 @@ public sealed class X25519QuickPairKeyExchangeTests
 
         string? storedCallerPub = null;
         string? storedResponderPub = null;
+        string? responderSecret = null;
+        string? initiatorSecret = null;
+
         EdgeRequestPopSigner pop = (_, _, _) => new EdgeDeviceRequestHeaders(
             CallerId, "ES256", 1798000000000L, "00112233445566778899aabbccddeeff", "stubsig");
 
-        var responderHandler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        var responderHandler = new StubHandler(req =>
         {
-            Content = new StringContent("{\"ok\":true,\"status\":\"accepted\"}", Encoding.UTF8, "application/json")
+            Assert.Equal("/v1/pair/accept", req.RequestUri!.AbsolutePath);
+            string body = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            using JsonDocument doc = JsonDocument.Parse(body);
+            storedResponderPub = doc.RootElement.GetProperty("responderEphemeralPubKeyB64").GetString();
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true,\"status\":\"accepted\"}", Encoding.UTF8, "application/json")
+            };
         });
         using var responderHttp = new HttpClient(responderHandler);
         using var responderClient = new EdgeQuickPairClient(responderHttp, defaultPopSigner: pop);
         var responderOrch = new QuickPairOrchestrator(responderClient, responderKex);
 
-        string? responderSecret = null;
         var initiatorHandler = new StubHandler(req =>
         {
             if (req.RequestUri!.AbsolutePath == "/v1/pair/request")
             {
                 string body = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
-                int idx = body.IndexOf("\"callerEphemeralPubKeyB64\":\"", StringComparison.Ordinal) + 28;
-                int end = body.IndexOf('"', idx);
-                storedCallerPub = body[idx..end];
+                using JsonDocument doc = JsonDocument.Parse(body);
+                storedCallerPub = doc.RootElement.GetProperty("callerEphemeralPubKeyB64").GetString();
                 var pending = new EdgeQuickPairItem(
                     ReqId, CallerId, TargetId, EdgeQuickPairClient.AlgX25519, "pending", 1, 2,
                     CallerEphemeralPubKeyB64: storedCallerPub);
                 var acceptRes = responderOrch.AcceptPendingAsync(
-                    "https://coval-edge.example.com", TargetId, pending,
+                    "https://coval-edge.example.com",
+                    TargetId,
+                    pending,
                     onTrustEstablished: (_, s, _) => responderSecret = s).GetAwaiter().GetResult();
                 Assert.Equal(QuickPairOrchestrationState.Accepted, acceptRes.State);
-                storedResponderPub = responderKex.Respond(ReqId, EdgeQuickPairClient.AlgX25519, CallerId, TargetId, storedCallerPub)
-                    is not null ? null : null;
                 return new HttpResponseMessage(HttpStatusCode.Created)
                 {
                     Content = new StringContent($"{{\"ok\":true,\"requestId\":\"{ReqId}\"}}", Encoding.UTF8, "application/json")
                 };
             }
-            throw new InvalidOperationException("Unexpected path");
+
+            if (req.RequestUri!.AbsolutePath == "/v1/pair/status")
+            {
+                Assert.False(string.IsNullOrWhiteSpace(storedResponderPub));
+                string statusJson =
+                    $"{{\"ok\":true,\"status\":\"accepted\",\"request\":{{\"requestId\":\"{ReqId}\",\"callerDeviceId\":\"{CallerId}\",\"targetDeviceId\":\"{TargetId}\",\"alg\":\"X25519\",\"status\":\"accepted\",\"responderEphemeralPubKeyB64\":\"{storedResponderPub}\",\"createdAtMs\":1,\"expiresAtMs\":2}}}}";
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(statusJson, Encoding.UTF8, "application/json")
+                };
+            }
+
+            throw new InvalidOperationException($"Unexpected path: {req.RequestUri.AbsolutePath}");
         });
-        _ = initiatorHandler;
-        _ = storedResponderPub;
-        _ = responderSecret;
-        await Task.CompletedTask;
+
+        using var initiatorHttp = new HttpClient(initiatorHandler);
+        using var initiatorClient = new EdgeQuickPairClient(initiatorHttp, defaultPopSigner: pop);
+        var initiatorOrch = new QuickPairOrchestrator(
+            initiatorClient,
+            initiatorKex,
+            delay: (_, _) => Task.CompletedTask,
+            requestIdGenerator: () => ReqId);
+
+        QuickPairOrchestrationResult initRes = await initiatorOrch.InitiateAndPollAsync(
+            "https://coval-edge.example.com",
+            CallerId,
+            TargetId,
+            alg: EdgeQuickPairClient.AlgX25519,
+            pollInterval: TimeSpan.Zero,
+            maxPollAttempts: 3,
+            onTrustEstablished: (_, s, _) => initiatorSecret = s);
+
+        Assert.Equal(QuickPairOrchestrationState.Accepted, initRes.State);
+        Assert.NotNull(responderSecret);
+        Assert.NotNull(initiatorSecret);
+        Assert.Equal(64, initiatorSecret!.Length);
+        Assert.Equal(responderSecret, initiatorSecret);
+        Assert.Equal(responderSecret, initRes.PairSecretHex);
     }
 }
