@@ -80,6 +80,11 @@
 
 ## 5. 最近会话摘要（详细归档见 [docs/PROJECT_HISTORY.md](docs/PROJECT_HISTORY.md)）
 
+- **2026-12-31（`#116` / `#126` / `#133` 双端 `EdgeSignalBoxClient` 与 Android `EdgeRelayWebSocketClient` 接入单设备 PoP 鉴权 — `feat/edge-signalbox-and-relay-pop-auth`）**：
+  - **Windows & Android `EdgeSignalBoxClient` PoP 接线**：[EdgeSignalBoxClient.cs](apps/windows/Coval.Core/Doorbell/EdgeSignalBoxClient.cs) 与 [EdgeSignalBoxClient.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/EdgeSignalBoxClient.kt) 新增可选 `popSigner` 回调，支持 `POST/GET /v1/signal/{rendezvousId}` 按无查询串路径与实际传输 UTF-8 字节生成 5 个 `X-Coval-*` PoP 头（保持 `bearerToken` 向下兼容）。
+  - **Android `EdgeRelayWebSocketClient` WSS 握手 PoP 接线**：[EdgeRelayWebSocketClient.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/EdgeRelayWebSocketClient.kt) 新增可选 `popSigner` 与 `buildUpgradeRequest`/`sanitizeHeaderName`/`sanitizeHeaderValue`，支持 `GET /v1/relay/{roomId}` WebSocket 握手携带 PoP 头并按 RFC 9110 拦截非法头名与非 ASCII/控制字符注入。
+  - **测试覆盖**：扩展 [EdgeSignalBoxClientTests.cs](apps/windows/Coval.Core.Tests/EdgeSignalBoxClientTests.cs)、[EdgeSignalBoxClientTest.kt](apps/android/core-transport/src/test/kotlin/dev/coval/core/transport/EdgeSignalBoxClientTest.kt) 与 [EdgeRelayWebSocketClientTest.kt](apps/android/core-transport/src/test/kotlin/dev/coval/core/transport/EdgeRelayWebSocketClientTest.kt)。
+
 - **2026-12-31（`#116` / `#126` / `#133` 双端 `EdgeDoorbellClient` 接入单设备 PoP 请求签名 — `feat/edge-doorbell-client-pop-auth`）**：
   - **Windows 零反射 PoP 鉴权接线**：[EdgeDoorbellClient.cs](apps/windows/Coval.Core/Doorbell/EdgeDoorbellClient.cs) 新增 `EdgeRequestPopSigner` 回调并接入 `CheckHealthDetailedAsync`、`FetchTurnIceUrlsAsync`、`IssueWakeTicketAsync` 与 `SendWakeAsync`（支持无 `EDGE_ISSUE_TOKEN` 仅凭设备 PoP 签发唤醒票据，并对 `POST` 请求按实际传输 UTF-8 字节签名、隔离 TURN 缓存键）。
   - **Android 对称 PoP 鉴权接线**：[EdgeDoorbellClient.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/EdgeDoorbellClient.kt) 新增 `EdgeRequestPopSigner` 可选参数与 `buildAuthHeaders` 辅助函数，与 `EdgeDeviceAuthSigner` 对齐并保持 `bearerToken` 向下兼容。
