@@ -256,3 +256,7 @@
 ## Windows Empty-Catch Diagnostic Logging Hardening (`fix/windows-remaining-empty-catch-logging`)
 
 - **Observable Error Logging (`#115`)**: Replaced 13 remaining silent `catch { }` blocks across [WindowsWifiDirectConnector.cs](apps/windows/Coval.Platform.Windows/WindowsWifiDirectConnector.cs) (6 blocks) and [SynergyOverlaysHelper.cs](apps/windows/Coval.App/SynergyOverlaysHelper.cs) (7 blocks) with structured `Trace.TraceWarning` diagnostics while keeping both files strictly under the 450-line limit.
+
+## Same-Account Cross-Network Quick Pairing & AccountDirectoryDO Spec (`docs/quick-pair-account-directory-spec`)
+
+- **Protocol & Edge Contract Alignment (`#173`, `#133`)**: Updated [edge-doorbell.md](spec/edge-doorbell.md) (§1.2 persistent minimal `AccountDirectoryDO` vs RAM-only data plane, §2.6 `GET /v1/devices` & `POST /v1/devices/revoke`, §2.7 RAM-only `/v1/pair/*` 180s quick-pairing signaling with PQC `alg` agility) and [protocol.md](spec/protocol.md) (§2.3–§2.4 single-step same-account consent, zero-auto-pair, fresh 32-byte `pairSecretHex` E2EE negotiation, and unilateral unpair with off-LAN re-pair state machine).
