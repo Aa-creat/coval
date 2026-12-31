@@ -16,6 +16,7 @@ import java.security.Provider
 import java.security.PublicKey
 import java.security.SecureRandom
 import java.security.SignatureSpi
+import java.security.spec.AlgorithmParameterSpec
 import java.security.spec.InvalidKeySpecException
 import java.security.spec.KeySpec
 import java.security.spec.X509EncodedKeySpec
@@ -29,10 +30,13 @@ class JcaMlDsaIdentityKeyProviderTest {
         private val alg: String,
         private val formatName: String,
         private val raw: ByteArray,
+        private val paramSpec: AlgorithmParameterSpec? = null,
     ) : PublicKey, PrivateKey {
         override fun getAlgorithm(): String = alg
         override fun getFormat(): String = formatName
         override fun getEncoded(): ByteArray = raw.copyOf()
+        @Suppress("unused")
+        fun getParams(): AlgorithmParameterSpec? = paramSpec
     }
 
     class TestMlDsa65Kpg : KeyPairGeneratorSpi() {
@@ -104,6 +108,43 @@ class JcaMlDsaIdentityKeyProviderTest {
     class TestMlDsa65Signature : TestMlDsaSignature("ML-DSA-65")
     class TestMlDsa87Signature : TestMlDsaSignature("ML-DSA-87")
 
+    /**
+     * Simulates a parameterized family-name JCA provider (such as JDK 24+ SunJCE) that registers
+     * only `"ML-DSA"` for KeyPairGenerator/KeyFactory/Signature and encodes parameter sets in SPKI OIDs.
+     */
+    class ParameterizedMlDsaKpg : KeyPairGeneratorSpi() {
+        private val rng = SecureRandom()
+        private var paramSpec: AlgorithmParameterSpec? = null
+        private var paramName: String = "ML-DSA-65"
+
+        override fun initialize(keysize: Int, random: SecureRandom?) = Unit
+
+        override fun initialize(params: AlgorithmParameterSpec?, random: SecureRandom?) {
+            paramSpec = params
+            paramName = params?.javaClass?.getMethod("getName")?.invoke(params) as? String ?: "ML-DSA-65"
+        }
+
+        override fun generateKeyPair(): KeyPair {
+            val spki = buildSyntheticSpki(paramName, rng)
+            return KeyPair(
+                SyntheticKey("ML-DSA", "X.509", spki, paramSpec),
+                SyntheticKey("ML-DSA", "PKCS#8", spki, paramSpec),
+            )
+        }
+    }
+
+    class ParameterizedMlDsaKeyFactory : KeyFactorySpi() {
+        override fun engineGeneratePublic(keySpec: KeySpec?): PublicKey {
+            val x509 = keySpec as? X509EncodedKeySpec ?: throw InvalidKeySpecException("Expected X509")
+            return SyntheticKey("ML-DSA", "X.509", x509.encoded)
+        }
+        override fun engineGeneratePrivate(keySpec: KeySpec?): PrivateKey = throw InvalidKeySpecException()
+        override fun <T : KeySpec?> engineGetKeySpec(key: Key?, keySpec: Class<T>?): T = throw InvalidKeySpecException()
+        override fun engineTranslateKey(key: Key?): Key = key ?: throw InvalidKeySpecException()
+    }
+
+    class ParameterizedMlDsaSignature : TestMlDsaSignature("ML-DSA")
+
     private class TestMlDsaProvider : Provider("TestMlDsa", 1.0, "Synthetic ML-DSA test provider") {
         init {
             put("KeyPairGenerator.ML-DSA-65", TestMlDsa65Kpg::class.java.name)
@@ -115,15 +156,48 @@ class JcaMlDsaIdentityKeyProviderTest {
         }
     }
 
+    private class ParameterizedMlDsaProvider :
+        Provider("ParameterizedMlDsa", 1.0, "Parameterized family-only ML-DSA test provider") {
+        init {
+            put("KeyPairGenerator.ML-DSA", ParameterizedMlDsaKpg::class.java.name)
+            put("KeyFactory.ML-DSA", ParameterizedMlDsaKeyFactory::class.java.name)
+            put("Signature.ML-DSA", ParameterizedMlDsaSignature::class.java.name)
+        }
+    }
+
     private class EmptyProvider : Provider("EmptyTestProvider", 1.0, "No algorithms")
 
     companion object {
+        private val OID_65 = byteArrayOf(0x60, 0x86.toByte(), 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12)
+        private val OID_87 = byteArrayOf(0x60, 0x86.toByte(), 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x13)
+
+        private fun buildSyntheticSpki(alg: String, rng: SecureRandom): ByteArray {
+            val oid = if (alg == "ML-DSA-87") OID_87 else OID_65
+            val keyPayload = ByteArray(32).also { rng.nextBytes(it) }
+            // SEQUENCE { SEQUENCE { OID }, BIT STRING (0 unused bits + 32 bytes) }
+            val out = ByteArrayOutputStream()
+            val body = ByteArrayOutputStream()
+            body.write(0x30)
+            body.write(2 + oid.size)
+            body.write(0x06)
+            body.write(oid.size)
+            body.write(oid)
+            body.write(0x03)
+            body.write(1 + keyPayload.size)
+            body.write(0x00)
+            body.write(keyPayload)
+            val bodyBytes = body.toByteArray()
+            out.write(0x30)
+            out.write(bodyBytes.size)
+            out.write(bodyBytes)
+            return out.toByteArray()
+        }
+
         private fun generateFor(alg: String, rng: SecureRandom): KeyPair {
-            val seed = ByteArray(48)
-            rng.nextBytes(seed)
+            val spki = buildSyntheticSpki(alg, rng)
             return KeyPair(
-                SyntheticKey(alg, "X.509", seed),
-                SyntheticKey(alg, "PKCS#8", seed),
+                SyntheticKey(alg, "X.509", spki),
+                SyntheticKey(alg, "PKCS#8", spki),
             )
         }
 
@@ -169,6 +243,71 @@ class JcaMlDsaIdentityKeyProviderTest {
         assertFalse(id87.verifyData(payload, sig))
         assertFalse(id65.verifyData(payload, ByteArray(0)))
         assertFalse(id65.verifyData(payload, ByteArray(IdentityKeyAlgorithm.ML_DSA_65.maxSignatureBytes + 1)))
+    }
+
+    @Test
+    fun `parameterized ML-DSA provider rejects cross-parameter-set verification and missing OID`() {
+        val provider = ParameterizedMlDsaProvider()
+        assertTrue(JcaMlDsaIdentityKeyProvider.isSupported(IdentityKeyAlgorithm.ML_DSA_65, provider))
+        assertTrue(JcaMlDsaIdentityKeyProvider.isSupported(IdentityKeyAlgorithm.ML_DSA_87, provider))
+
+        val id65 = JcaMlDsaIdentityKeyProvider.createEphemeral(IdentityKeyAlgorithm.ML_DSA_65, provider)
+        val id87 = JcaMlDsaIdentityKeyProvider.createEphemeral(IdentityKeyAlgorithm.ML_DSA_87, provider)
+        val payload = "coval-parameterized-mldsa-payload".toByteArray(Charsets.UTF_8)
+        val sig65 = id65.signData(payload)
+        val sig87 = id87.signData(payload)
+
+        assertTrue(
+            JcaMlDsaIdentityKeyProvider.verifyWithSpki(
+                IdentityKeyAlgorithm.ML_DSA_65,
+                id65.exportSubjectPublicKeyInfo(),
+                payload,
+                sig65,
+                provider,
+            ),
+        )
+        assertTrue(
+            JcaMlDsaIdentityKeyProvider.verifyWithSpki(
+                IdentityKeyAlgorithm.ML_DSA_87,
+                id87.exportSubjectPublicKeyInfo(),
+                payload,
+                sig87,
+                provider,
+            ),
+        )
+
+        // Cross-parameter-set verification must fail closed even on family-only "ML-DSA" providers.
+        assertFalse(
+            JcaMlDsaIdentityKeyProvider.verifyWithSpki(
+                IdentityKeyAlgorithm.ML_DSA_87,
+                id65.exportSubjectPublicKeyInfo(),
+                payload,
+                sig65,
+                provider,
+            ),
+        )
+        assertFalse(
+            JcaMlDsaIdentityKeyProvider.verifyWithSpki(
+                IdentityKeyAlgorithm.ML_DSA_65,
+                id87.exportSubjectPublicKeyInfo(),
+                payload,
+                sig87,
+                provider,
+            ),
+        )
+
+        // Family-only key with opaque non-OID SPKI and no NamedParameterSpec must fail closed.
+        val opaqueBytes = ByteArray(48) { (it + 1).toByte() }
+        val opaqueSig = computeTag("ML-DSA", opaqueBytes, payload)
+        assertFalse(
+            JcaMlDsaIdentityKeyProvider.verifyWithSpki(
+                IdentityKeyAlgorithm.ML_DSA_65,
+                opaqueBytes,
+                payload,
+                opaqueSig,
+                provider,
+            ),
+        )
     }
 
     @Test

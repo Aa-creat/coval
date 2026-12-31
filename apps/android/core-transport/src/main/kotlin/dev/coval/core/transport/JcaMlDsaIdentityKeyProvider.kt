@@ -5,6 +5,7 @@ import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.NoSuchAlgorithmException
 import java.security.Provider
+import java.security.PublicKey
 import java.security.Signature
 import java.security.spec.AlgorithmParameterSpec
 import java.security.spec.X509EncodedKeySpec
@@ -26,6 +27,9 @@ class JcaMlDsaIdentityKeyProvider private constructor(
 
     init {
         require(spkiDer.isNotEmpty()) { "ML-DSA SPKI encoding must not be empty." }
+        require(matchesExpectedAlgorithm(keyPair.public, spkiDer, algorithm)) {
+            "Public key parameter set does not match requested ${algorithm.wireName}."
+        }
     }
 
     override val deviceId: String = IdentityKeyAlgorithm.computeDeviceId(spkiDer)
@@ -57,6 +61,16 @@ class JcaMlDsaIdentityKeyProvider private constructor(
 
     companion object {
         private const val FAMILY_ALGORITHM = "ML-DSA"
+
+        // NIST FIPS 204 / RFC 9881 OIDs:
+        // id-ml-dsa-65 = 2.16.840.1.101.3.4.3.18
+        // id-ml-dsa-87 = 2.16.840.1.101.3.4.3.19
+        private val OID_ML_DSA_65 = byteArrayOf(
+            0x60, 0x86.toByte(), 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12,
+        )
+        private val OID_ML_DSA_87 = byteArrayOf(
+            0x60, 0x86.toByte(), 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x13,
+        )
 
         fun isSupported(
             algorithm: IdentityKeyAlgorithm = IdentityKeyAlgorithm.ML_DSA_65,
@@ -113,6 +127,9 @@ class JcaMlDsaIdentityKeyProvider private constructor(
             return try {
                 val kf = resolveKeyFactory(algorithm, provider)
                 val pub = kf.generatePublic(X509EncodedKeySpec(spkiDer))
+                if (!matchesExpectedAlgorithm(pub, spkiDer, algorithm)) {
+                    return false
+                }
                 val verifier = resolveSignature(algorithm, provider)
                 verifier.initVerify(pub)
                 verifier.update(data)
@@ -140,6 +157,85 @@ class JcaMlDsaIdentityKeyProvider private constructor(
             require(algorithm.isPostQuantum) {
                 "Unsupported ML-DSA algorithm: ${algorithm.wireName}."
             }
+        }
+
+        /**
+         * Strictly verifies that the decoded [PublicKey] and its X.509 SPKI DER belong to the
+         * exact requested ML-DSA parameter set (ML-DSA-65 vs ML-DSA-87). Under parameterized
+         * family-name providers (`KeyFactory.getInstance("ML-DSA")` / `Signature.getInstance("ML-DSA")`),
+         * this prevents cross-parameter-set verification bypasses.
+         */
+        internal fun matchesExpectedAlgorithm(
+            publicKey: PublicKey,
+            spkiDer: ByteArray,
+            expected: IdentityKeyAlgorithm,
+        ): Boolean {
+            val expectedOid = when (expected) {
+                IdentityKeyAlgorithm.ML_DSA_65 -> OID_ML_DSA_65
+                IdentityKeyAlgorithm.ML_DSA_87 -> OID_ML_DSA_87
+                else -> return false
+            }
+
+            // 1. If SPKI carries an ASN.1 AlgorithmIdentifier OID, it must match expectedOid exactly.
+            val spkiOid = extractSpkiAlgorithmOid(spkiDer)
+            if (spkiOid != null && !spkiOid.contentEquals(expectedOid)) {
+                return false
+            }
+            val oidMatched = spkiOid != null
+
+            // 2. If the JCA PublicKey exposes NamedParameterSpec via AsymmetricKey.getParams(), it must match.
+            val paramName = extractNamedParameterSpecName(publicKey)
+            if (paramName != null && !paramName.equals(expected.wireName, ignoreCase = true)) {
+                return false
+            }
+            val paramMatched = paramName != null
+
+            // 3. Validate publicKey.algorithm: exact wireName matches; family "ML-DSA" requires OID or params match.
+            val keyAlg = publicKey.algorithm
+            return when {
+                keyAlg.equals(expected.wireName, ignoreCase = true) -> true
+                keyAlg.equals(FAMILY_ALGORITHM, ignoreCase = true) -> oidMatched || paramMatched
+                else -> false
+            }
+        }
+
+        private fun extractNamedParameterSpecName(publicKey: PublicKey): String? =
+            try {
+                val params = publicKey.javaClass.getMethod("getParams").invoke(publicKey) ?: return null
+                params.javaClass.getMethod("getName").invoke(params) as? String
+            } catch (_: Exception) {
+                null
+            }
+
+        private fun extractSpkiAlgorithmOid(spkiDer: ByteArray): ByteArray? {
+            if (spkiDer.size < 6 || spkiDer[0] != 0x30.toByte()) return null
+            val outer = readDerLength(spkiDer, 1) ?: return null
+            val algIdPos = outer.nextOffset
+            if (algIdPos >= spkiDer.size || spkiDer[algIdPos] != 0x30.toByte()) return null
+            val algId = readDerLength(spkiDer, algIdPos + 1) ?: return null
+            val oidPos = algId.nextOffset
+            if (oidPos >= spkiDer.size || spkiDer[oidPos] != 0x06.toByte()) return null
+            val oidLen = readDerLength(spkiDer, oidPos + 1) ?: return null
+            val oidEnd = oidLen.nextOffset + oidLen.length
+            if (oidLen.length <= 0 || oidEnd > spkiDer.size) return null
+            return spkiDer.copyOfRange(oidLen.nextOffset, oidEnd)
+        }
+
+        private data class DerLength(val length: Int, val nextOffset: Int)
+
+        private fun readDerLength(buf: ByteArray, offset: Int): DerLength? {
+            if (offset >= buf.size) return null
+            val first = buf[offset].toInt() and 0xFF
+            if (first < 0x80) {
+                return DerLength(first, offset + 1)
+            }
+            val numBytes = first and 0x7F
+            if (numBytes == 0 || numBytes > 4 || offset + 1 + numBytes > buf.size) return null
+            var len = 0
+            for (i in 0 until numBytes) {
+                len = (len shl 8) or (buf[offset + 1 + i].toInt() and 0xFF)
+            }
+            return DerLength(len, offset + 1 + numBytes)
         }
 
         private fun resolveKeyPairGenerator(
