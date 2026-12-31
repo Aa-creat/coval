@@ -16,8 +16,10 @@ public interface ITrustStorePersistence
 /// Bridges <see cref="SameAccountQuickPairService"/> with local <see cref="TrustStore"/> state
 /// and <see cref="TrustStoreCodec"/> persistence (#173, #116, #133):
 /// - Directory sync never auto-pairs unpaired devices, and immediately purges + persists remotely revoked peers.
-/// - Explicit Quick Pair consent atomically records the peer and derived PairSecretHex into TrustStore.
-/// - Remote revocation only purges local trust after server confirmation.
+/// - Explicit Quick Pair consent checks local revocation fail-closed before network traffic, persists snapshots
+///   before mutating in-memory trust state, and records the peer and derived PairSecretHex into TrustStore.
+/// - Remote revocation only purges local trust after server confirmation, persisting revoked before trusted
+///   so partial-write failures remain fail-closed.
 /// </summary>
 public sealed class QuickPairTrustStoreBridge
 {
@@ -64,7 +66,7 @@ public sealed class QuickPairTrustStoreBridge
 
         if (purgedAny)
         {
-            PersistBoth();
+            PersistBoth(revokedFirst: true);
         }
 
         return snapshot;
@@ -84,6 +86,7 @@ public sealed class QuickPairTrustStoreBridge
         bool allowRePairPreviouslyRevoked = false,
         CancellationToken ct = default)
     {
+        EnsureNotBlockedByLocalRevocation(targetDeviceId, allowRePairPreviouslyRevoked);
         return _service.StartQuickPairAsync(
             baseUrl: baseUrl,
             localDeviceId: localDeviceId,
@@ -114,6 +117,7 @@ public sealed class QuickPairTrustStoreBridge
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(pendingItem);
+        EnsureNotBlockedByLocalRevocation(pendingItem.CallerDeviceId, allowRePairPreviouslyRevoked);
         return _service.ApproveIncomingRequestAsync(
             baseUrl: baseUrl,
             localDeviceId: localDeviceId,
@@ -152,10 +156,24 @@ public sealed class QuickPairTrustStoreBridge
 
         if (purged)
         {
-            PersistBoth();
+            PersistBoth(revokedFirst: true);
         }
 
         return outcome;
+    }
+
+    private void EnsureNotBlockedByLocalRevocation(string? peerDeviceId, bool allowRePairPreviouslyRevoked)
+    {
+        if (allowRePairPreviouslyRevoked || string.IsNullOrWhiteSpace(peerDeviceId))
+        {
+            return;
+        }
+        string normalizedId = peerDeviceId.Trim().ToLowerInvariant();
+        if (_trustStore.IsRevoked(normalizedId))
+        {
+            throw new InvalidOperationException(
+                $"Peer {normalizedId} is locally revoked and requires explicit re-pair approval.");
+        }
     }
 
     private void CommitEstablishedTrust(
@@ -171,35 +189,75 @@ public sealed class QuickPairTrustStoreBridge
         if (!TrustStoreCodec.IsLowerHex64(normalizedSecret))
             throw new ArgumentException("PairSecretHex must be 64 lowercase hex characters.", nameof(pairSecretHex));
 
-        bool clearedRevoked = false;
-        if (_trustStore.IsRevoked(normalizedId))
+        bool wasRevoked = _trustStore.IsRevoked(normalizedId);
+        if (wasRevoked && !allowRePairPreviouslyRevoked)
         {
-            if (!allowRePairPreviouslyRevoked)
-            {
-                throw new InvalidOperationException(
-                    $"Peer {normalizedId} is locally revoked and requires explicit re-pair approval.");
-            }
-            _trustStore.ClearRevoked(normalizedId);
-            clearedRevoked = true;
+            throw new InvalidOperationException(
+                $"Peer {normalizedId} is locally revoked and requires explicit re-pair approval.");
         }
 
+        long nowMs = _monoNowMs();
         string safeName = TrustStoreCodec.SanitizeDisplayName(displayName);
-        _trustStore.Trust(normalizedId, safeName, _monoNowMs(), normalizedSecret);
 
-        if (clearedRevoked)
+        // Persist next snapshots BEFORE mutating in-memory TrustStore so persistence failures
+        // never leave memory and disk diverged.
+        if (_persistence is not null)
         {
-            PersistBoth();
+            TrustedPeerRecord[] nextTrusted = _trustStore
+                .ListTrusted()
+                .Where(p => !string.Equals(p.DeviceId, normalizedId, StringComparison.Ordinal))
+                .Append(new TrustedPeerRecord(normalizedId, safeName, nowMs, normalizedSecret))
+                .ToArray();
+            string serializedTrusted = TrustStoreCodec.SerializeTrusted(nextTrusted);
+
+            if (wasRevoked)
+            {
+                string[] nextRevoked = _trustStore
+                    .ListRevoked()
+                    .Where(id => !string.Equals(id, normalizedId, StringComparison.Ordinal))
+                    .ToArray();
+                string serializedRevoked = TrustStoreCodec.SerializeRevoked(nextRevoked);
+                // Re-pair writes trusted before clearing revoked so a partial-write failure stays fail-closed.
+                PersistSnapshots(serializedTrusted, serializedRevoked, revokedFirst: false);
+            }
+            else
+            {
+                _persistence.SaveTrusted(serializedTrusted);
+            }
+        }
+
+        if (wasRevoked)
+        {
+            _trustStore.ClearRevoked(normalizedId);
+        }
+        _trustStore.Trust(normalizedId, safeName, nowMs, normalizedSecret);
+    }
+
+    private void PersistBoth(bool revokedFirst)
+    {
+        if (_persistence is null) return;
+        string serializedTrusted = TrustStoreCodec.SerializeTrusted(_trustStore.ListTrusted());
+        string serializedRevoked = TrustStoreCodec.SerializeRevoked(_trustStore.ListRevoked());
+        PersistSnapshots(serializedTrusted, serializedRevoked, revokedFirst);
+    }
+
+    /// <summary>
+    /// Writes both snapshots in fail-closed order:
+    /// - Revocation (<paramref name="revokedFirst"/> = true): SaveRevoked then SaveTrusted.
+    /// - Re-pair restore (<paramref name="revokedFirst"/> = false): SaveTrusted then SaveRevoked.
+    /// </summary>
+    private void PersistSnapshots(string serializedTrusted, string serializedRevoked, bool revokedFirst)
+    {
+        if (_persistence is null) return;
+        if (revokedFirst)
+        {
+            _persistence.SaveRevoked(serializedRevoked);
+            _persistence.SaveTrusted(serializedTrusted);
         }
         else
         {
-            _persistence?.SaveTrusted(TrustStoreCodec.SerializeTrusted(_trustStore.ListTrusted()));
+            _persistence.SaveTrusted(serializedTrusted);
+            _persistence.SaveRevoked(serializedRevoked);
         }
-    }
-
-    private void PersistBoth()
-    {
-        if (_persistence is null) return;
-        _persistence.SaveTrusted(TrustStoreCodec.SerializeTrusted(_trustStore.ListTrusted()));
-        _persistence.SaveRevoked(TrustStoreCodec.SerializeRevoked(_trustStore.ListRevoked()));
     }
 }

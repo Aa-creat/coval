@@ -49,16 +49,30 @@ public sealed class QuickPairTrustStoreBridgeTests
     {
         public List<string> TrustedSaves { get; } = [];
         public List<string> RevokedSaves { get; } = [];
+        public List<string> CallOrder { get; } = [];
+        public Exception? ThrowOnSaveTrusted { get; set; }
+        public Exception? ThrowOnSaveRevoked { get; set; }
 
-        public void SaveTrusted(string serializedTrusted) => TrustedSaves.Add(serializedTrusted);
-        public void SaveRevoked(string serializedRevoked) => RevokedSaves.Add(serializedRevoked);
+        public void SaveTrusted(string serializedTrusted)
+        {
+            CallOrder.Add("trusted");
+            if (ThrowOnSaveTrusted is not null) throw ThrowOnSaveTrusted;
+            TrustedSaves.Add(serializedTrusted);
+        }
+
+        public void SaveRevoked(string serializedRevoked)
+        {
+            CallOrder.Add("revoked");
+            if (ThrowOnSaveRevoked is not null) throw ThrowOnSaveRevoked;
+            RevokedSaves.Add(serializedRevoked);
+        }
     }
 
     private static HttpResponseMessage JsonResp(HttpStatusCode code, string json)
         => new(code) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
 
     [Fact]
-    public async Task RefreshDirectoryAndSyncTrustAsync_PurgesRevokedAndPersistsWithoutAutoPairing()
+    public async Task RefreshDirectoryAndSyncTrustAsync_PurgesRevokedAndPersistsRevokedFirstWithoutAutoPairing()
     {
         using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         string devicesJson =
@@ -95,6 +109,7 @@ public sealed class QuickPairTrustStoreBridgeTests
         Assert.False(trustStore.IsTrusted(UnpairedId));
         Assert.False(trustStore.IsTrusted(RevokedId));
         Assert.True(trustStore.IsRevoked(RevokedId));
+        Assert.Equal(["revoked", "trusted"], persistence.CallOrder);
         Assert.Single(persistence.TrustedSaves);
         Assert.Single(persistence.RevokedSaves);
         Assert.Contains(PairedId, persistence.TrustedSaves[0]);
@@ -150,15 +165,19 @@ public sealed class QuickPairTrustStoreBridgeTests
     }
 
     [Fact]
-    public async Task ApproveIncomingRequestAndPersistTrustAsync_FailsClosedForRevokedPeerUnlessExplicitlyAllowed()
+    public async Task ApproveIncomingRequestAndPersistTrustAsync_FailsClosedBeforeNetworkForRevokedPeer()
     {
         using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         using var dirHttp = new HttpClient(new StubHttpHandler(_ => throw new InvalidOperationException("Unexpected")));
         using var dirClient = new EdgeAccountDirectoryClient(dirHttp);
         var enrollment = new EdgeEnrollmentCoordinator(dirClient, () => 1_798_000_000_000L);
 
+        int qpCalls = 0;
         using var qpHttp = new HttpClient(new StubHttpHandler(_ =>
-            JsonResp(HttpStatusCode.OK, $"{{\"ok\":true,\"requestId\":\"{ReqId}\",\"state\":\"accepted\"}}")));
+        {
+            qpCalls++;
+            return JsonResp(HttpStatusCode.OK, $"{{\"ok\":true,\"requestId\":\"{ReqId}\",\"state\":\"accepted\"}}");
+        }));
         using var qpClient = new EdgeQuickPairClient(qpHttp);
         var orchestrator = new QuickPairOrchestrator(qpClient, new FakeKeyExchange());
 
@@ -173,7 +192,7 @@ public sealed class QuickPairTrustStoreBridgeTests
 
         var pending = new EdgeQuickPairItem(
             RequestId: ReqId,
-            CallerDeviceId: RevokedId,
+            CallerDeviceId: RevokedId.ToUpperInvariant(),
             TargetDeviceId: LocalId,
             Alg: EdgeQuickPairClient.AlgX25519,
             CallerEphemeralPubKeyB64: CallerPub,
@@ -189,6 +208,7 @@ public sealed class QuickPairTrustStoreBridgeTests
                 ecdsa,
                 pending,
                 allowRePairPreviouslyRevoked: false));
+        Assert.Equal(0, qpCalls);
         Assert.True(trustStore.IsRevoked(RevokedId));
         Assert.Empty(persistence.TrustedSaves);
 
@@ -199,15 +219,137 @@ public sealed class QuickPairTrustStoreBridgeTests
             pending,
             allowRePairPreviouslyRevoked: true);
 
+        Assert.Equal(1, qpCalls);
         Assert.Equal(QuickPairOrchestrationState.Accepted, allowed.State);
         Assert.True(trustStore.IsTrusted(RevokedId));
         Assert.False(trustStore.IsRevoked(RevokedId));
+        Assert.Equal(["trusted", "revoked"], persistence.CallOrder);
         Assert.Single(persistence.TrustedSaves);
         Assert.Single(persistence.RevokedSaves);
     }
 
     [Fact]
-    public async Task RevokeDeviceAndPersistPurgeAsync_OnlyPurgesAfterServerConfirmation()
+    public async Task StartQuickPairAndPersistTrustAsync_FailsClosedBeforeNetworkAndPersistsOnAccepted()
+    {
+        using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var dirHttp = new HttpClient(new StubHttpHandler(_ => throw new InvalidOperationException("Unexpected")));
+        using var dirClient = new EdgeAccountDirectoryClient(dirHttp);
+        var enrollment = new EdgeEnrollmentCoordinator(dirClient, () => 1_798_000_000_000L);
+
+        int qpCalls = 0;
+        string? lastRequestId = null;
+        using var qpHttp = new HttpClient(new StubHttpHandler(req =>
+        {
+            qpCalls++;
+            string path = req.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/request", StringComparison.Ordinal))
+            {
+                string body = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                using var doc = System.Text.Json.JsonDocument.Parse(body);
+                lastRequestId = doc.RootElement.GetProperty("requestId").GetString()!;
+                return JsonResp(HttpStatusCode.Created, $"{{\"ok\":true,\"requestId\":\"{lastRequestId}\",\"expiresAtMs\":60000}}");
+            }
+            if (path.EndsWith("/status", StringComparison.Ordinal))
+            {
+                return JsonResp(
+                    HttpStatusCode.OK,
+                    $"{{\"ok\":true,\"status\":\"accepted\",\"request\":{{\"requestId\":\"{lastRequestId}\",\"callerDeviceId\":\"{LocalId}\",\"targetDeviceId\":\"{UnpairedId}\",\"alg\":\"X25519\",\"status\":\"accepted\",\"callerEphemeralPubKeyB64\":\"{CallerPub}\",\"responderEphemeralPubKeyB64\":\"{ResponderPub}\",\"createdAtMs\":1000,\"expiresAtMs\":60000}}}}");
+            }
+            throw new InvalidOperationException($"Unexpected path: {path}");
+        }));
+        using var qpClient = new EdgeQuickPairClient(qpHttp);
+        var orchestrator = new QuickPairOrchestrator(qpClient, new FakeKeyExchange());
+
+        var trustStore = new TrustStore();
+        trustStore.Revoke(RevokedId);
+        var persistence = new RecordingPersistence();
+        var bridge = new QuickPairTrustStoreBridge(
+            new SameAccountQuickPairService(enrollment, orchestrator),
+            trustStore,
+            persistence,
+            () => 3000L);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            bridge.StartQuickPairAndPersistTrustAsync(
+                BaseUrl,
+                LocalId,
+                ecdsa,
+                RevokedId.ToUpperInvariant(),
+                targetDisplayName: "Revoked Tablet",
+                pollInterval: TimeSpan.Zero,
+                maxPollAttempts: 2,
+                allowRePairPreviouslyRevoked: false));
+        Assert.Equal(0, qpCalls);
+        Assert.True(trustStore.IsRevoked(RevokedId));
+
+        QuickPairOrchestrationResult result = await bridge.StartQuickPairAndPersistTrustAsync(
+            BaseUrl,
+            LocalId,
+            ecdsa,
+            UnpairedId,
+            targetDisplayName: "New|Tablet",
+            pollInterval: TimeSpan.Zero,
+            maxPollAttempts: 2);
+
+        Assert.Equal(QuickPairOrchestrationState.Accepted, result.State);
+        Assert.Equal(2, qpCalls);
+        Assert.True(trustStore.IsTrusted(UnpairedId));
+        Assert.True(trustStore.TryGetPairSecret(UnpairedId, out byte[] secret));
+        Assert.Equal(DerivedSecret, Convert.ToHexStringLower(secret));
+        Assert.Single(persistence.TrustedSaves);
+        Assert.Contains($"{UnpairedId}|New Tablet|{DerivedSecret}", persistence.TrustedSaves[0]);
+    }
+
+    [Fact]
+    public async Task ApproveIncomingRequestAndPersistTrustAsync_PersistenceFailureLeavesTrustStoreUnchanged()
+    {
+        using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var dirHttp = new HttpClient(new StubHttpHandler(_ => throw new InvalidOperationException("Unexpected")));
+        using var dirClient = new EdgeAccountDirectoryClient(dirHttp);
+        var enrollment = new EdgeEnrollmentCoordinator(dirClient, () => 1_798_000_000_000L);
+
+        using var qpHttp = new HttpClient(new StubHttpHandler(_ =>
+            JsonResp(HttpStatusCode.OK, $"{{\"ok\":true,\"requestId\":\"{ReqId}\",\"state\":\"accepted\"}}")));
+        using var qpClient = new EdgeQuickPairClient(qpHttp);
+        var orchestrator = new QuickPairOrchestrator(qpClient, new FakeKeyExchange());
+
+        var trustStore = new TrustStore();
+        trustStore.Revoke(RevokedId);
+        var persistence = new RecordingPersistence
+        {
+            ThrowOnSaveRevoked = new IOException("disk full"),
+        };
+        var bridge = new QuickPairTrustStoreBridge(
+            new SameAccountQuickPairService(enrollment, orchestrator),
+            trustStore,
+            persistence,
+            () => 4000L);
+
+        var pending = new EdgeQuickPairItem(
+            RequestId: ReqId,
+            CallerDeviceId: RevokedId,
+            TargetDeviceId: LocalId,
+            Alg: EdgeQuickPairClient.AlgX25519,
+            CallerEphemeralPubKeyB64: CallerPub,
+            CreatedAtMs: 1000L,
+            ExpiresAtMs: 60_000L,
+            Status: "pending",
+            CallerLabel: "Recovered Phone");
+
+        await Assert.ThrowsAsync<IOException>(() =>
+            bridge.ApproveIncomingRequestAndPersistTrustAsync(
+                BaseUrl,
+                LocalId,
+                ecdsa,
+                pending,
+                allowRePairPreviouslyRevoked: true));
+
+        Assert.False(trustStore.IsTrusted(RevokedId));
+        Assert.True(trustStore.IsRevoked(RevokedId));
+    }
+
+    [Fact]
+    public async Task RevokeDeviceAndPersistPurgeAsync_OnlyPurgesAfterServerConfirmationAndWritesRevokedFirst()
     {
         using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         int callCount = 0;
@@ -242,6 +384,7 @@ public sealed class QuickPairTrustStoreBridgeTests
         Assert.True(succeeded.Ok);
         Assert.False(trustStore.IsTrusted(PairedId));
         Assert.True(trustStore.IsRevoked(PairedId));
+        Assert.Equal(["revoked", "trusted"], persistence.CallOrder);
         Assert.Single(persistence.TrustedSaves);
         Assert.Single(persistence.RevokedSaves);
     }
