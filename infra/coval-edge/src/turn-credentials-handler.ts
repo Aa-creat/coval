@@ -5,14 +5,35 @@ export interface TurnCredentialsEnv {
   CF_TURN_API_TOKEN?: string;
 }
 
+export interface TurnCredentialsRequestOptions {
+  cacheScope?: string;
+  nowMs?: number;
+}
+
+interface CachedTurnCredentials {
+  iceUrls: string[];
+  cacheExpiresAtMs: number;
+  credentialExpiresAtMs: number;
+}
+
+const TURN_TTL_SEC = 3600;
+const TURN_CACHE_TTL_MS = 50 * 60 * 1000;
+const TURN_CACHE_MAX_KEYS = 256;
+
 const TURN_RATE_WINDOW_MS = 60_000;
 const TURN_RATE_MAX_REQUESTS = 20;
 const TURN_RATE_MAX_KEYS = 256;
 
 const turnRateBuckets = new Map<string, number[]>();
+const turnCredentialsCache = new Map<string, CachedTurnCredentials>();
+
+export function resetTurnCredentialsCacheForTests(): void {
+  turnCredentialsCache.clear();
+}
 
 export function resetTurnRateLimiterForTests(): void {
   turnRateBuckets.clear();
+  turnCredentialsCache.clear();
 }
 
 function checkTurnRateLimit(request: Request, nowMs: number): number | null {
@@ -44,11 +65,67 @@ function checkTurnRateLimit(request: Request, nowMs: number): number | null {
   return null;
 }
 
+function resolveCacheKey(
+  request: Request,
+  turnKeyId: string,
+  cacheScope?: string,
+): string {
+  const normalizedScope = cacheScope?.trim();
+  if (normalizedScope) {
+    return `${turnKeyId}|${normalizedScope}`;
+  }
+  const ip = request.headers.get("cf-connecting-ip")?.trim() || "default";
+  return `${turnKeyId}|ip:${ip}`;
+}
+
+function readCachedTurnCredentials(
+  cacheKey: string,
+  nowMs: number,
+): { iceUrls: string[]; ttlSec: number } | null {
+  const cached = turnCredentialsCache.get(cacheKey);
+  if (!cached) {
+    return null;
+  }
+  if (nowMs >= cached.cacheExpiresAtMs || nowMs >= cached.credentialExpiresAtMs) {
+    turnCredentialsCache.delete(cacheKey);
+    return null;
+  }
+  // Touch LRU order.
+  turnCredentialsCache.delete(cacheKey);
+  turnCredentialsCache.set(cacheKey, cached);
+  const ttlSec = Math.max(1, Math.floor((cached.credentialExpiresAtMs - nowMs) / 1000));
+  return { iceUrls: [...cached.iceUrls], ttlSec };
+}
+
+function storeCachedTurnCredentials(
+  cacheKey: string,
+  iceUrls: string[],
+  nowMs: number,
+): void {
+  if (iceUrls.length === 0) {
+    return;
+  }
+  if (!turnCredentialsCache.has(cacheKey) && turnCredentialsCache.size >= TURN_CACHE_MAX_KEYS) {
+    const oldestKey = turnCredentialsCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      turnCredentialsCache.delete(oldestKey);
+    }
+  }
+  turnCredentialsCache.delete(cacheKey);
+  turnCredentialsCache.set(cacheKey, {
+    iceUrls: [...iceUrls],
+    cacheExpiresAtMs: nowMs + TURN_CACHE_TTL_MS,
+    credentialExpiresAtMs: nowMs + TURN_TTL_SEC * 1000,
+  });
+}
+
 export async function handleTurnCredentialsRequest(
   request: Request,
   env: TurnCredentialsEnv,
+  options?: TurnCredentialsRequestOptions,
 ): Promise<Response> {
-  const retryAfterSec = checkTurnRateLimit(request, Date.now());
+  const nowMs = options?.nowMs ?? Date.now();
+  const retryAfterSec = checkTurnRateLimit(request, nowMs);
   if (retryAfterSec !== null) {
     return secureJson(
       { error: "rate_limited", retryAfterSec },
@@ -59,6 +136,17 @@ export async function handleTurnCredentialsRequest(
   if (!env.CF_TURN_KEY_ID || !env.CF_TURN_API_TOKEN) {
     return secureJson({ error: "turn_not_configured" }, 503);
   }
+
+  const cacheKey = resolveCacheKey(request, env.CF_TURN_KEY_ID, options?.cacheScope);
+  const cached = readCachedTurnCredentials(cacheKey, nowMs);
+  if (cached !== null) {
+    return secureJson(
+      { iceUrls: cached.iceUrls, ttlSec: cached.ttlSec },
+      200,
+      { "X-Coval-Turn-Cache": "HIT" },
+    );
+  }
+
   let cfResp: Response;
   try {
     cfResp = await fetch(
@@ -69,7 +157,7 @@ export async function handleTurnCredentialsRequest(
           Authorization: `Bearer ${env.CF_TURN_API_TOKEN}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ ttl: 3600 }),
+        body: JSON.stringify({ ttl: TURN_TTL_SEC }),
       },
     );
   } catch (err) {
@@ -118,5 +206,10 @@ export async function handleTurnCredentialsRequest(
       }
     }
   }
-  return secureJson({ iceUrls, ttlSec: 3600 }, 200);
+  storeCachedTurnCredentials(cacheKey, iceUrls, nowMs);
+  return secureJson(
+    { iceUrls, ttlSec: TURN_TTL_SEC },
+    200,
+    { "X-Coval-Turn-Cache": "MISS" },
+  );
 }
