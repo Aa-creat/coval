@@ -148,4 +148,81 @@ public sealed class EdgeDoorbellClientTests
         Assert.Equal(2, turnCalls);
         EdgeDoorbellClient.ClearTurnCache();
     }
+
+    [Fact]
+    public async Task EdgeDoorbellClient_SignsRequestsWithDevicePop_WhenPopSignerConfigured()
+    {
+        EdgeDoorbellClient.ClearTurnCache();
+        using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        byte[] spki = key.ExportSubjectPublicKeyInfo();
+        string expectedDeviceId = EdgeEnrollmentCodec.ComputeDeviceIdFromSpki(spki);
+        long fixedNowMs = 1_735_600_000_000L;
+
+        var verifiedPaths = new List<string>();
+        using var http = new HttpClient(new StubHandler(req =>
+        {
+            Assert.Null(req.Headers.Authorization);
+            string method = req.Method.Method;
+            string path = req.RequestUri!.AbsolutePath;
+            byte[] body = req.Content is null ? [] : req.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+
+            string deviceId = Assert.Single(req.Headers.GetValues(EdgeDeviceRequestHeaders.HeaderDeviceId));
+            string alg = Assert.Single(req.Headers.GetValues(EdgeDeviceRequestHeaders.HeaderKeyAlg));
+            long ts = long.Parse(
+                Assert.Single(req.Headers.GetValues(EdgeDeviceRequestHeaders.HeaderTimestamp)),
+                System.Globalization.CultureInfo.InvariantCulture);
+            string nonce = Assert.Single(req.Headers.GetValues(EdgeDeviceRequestHeaders.HeaderNonce));
+            string sig = Assert.Single(req.Headers.GetValues(EdgeDeviceRequestHeaders.HeaderSignature));
+
+            Assert.Equal(expectedDeviceId, deviceId);
+            var headers = new EdgeDeviceRequestHeaders(deviceId, alg, ts, nonce, sig);
+            EdgeDeviceAuthVerifyResult verify = EdgeDeviceAuthSigner.Verify(
+                headers, method, path, body, spki, fixedNowMs);
+            Assert.True(verify.IsValid, verify.ErrorCode);
+            verifiedPaths.Add(path);
+
+            return path switch
+            {
+                "/v1/turn-credentials" => new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"iceUrls":["turns:edge.example.com:5349"],"ttlSec":3600}""")
+                },
+                "/v1/ticket/issue" => new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"wakeTicket":"pop_tok","expMs":9999999999999}""")
+                },
+                "/v1/wake" => new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"status":"dispatched","fcmDispatched":true}""")
+                },
+                _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"ok":true}""") }
+            };
+        }));
+
+        var client = new EdgeDoorbellClient(
+            http,
+            popSigner: (method, path, body) => EdgeDeviceAuthSigner.SignEs256(key, method, path, body, fixedNowMs));
+
+        var baseUri = new Uri("https://edge-pop.example.com");
+        Assert.True(await client.CheckHealthAsync(baseUri, bearerToken: "ignored_bearer"));
+
+        string[] urls = await client.FetchTurnIceUrlsAsync(baseUri);
+        Assert.Single(urls);
+
+        string targetId = new('a', 64);
+        string callerHash = new('b', 64);
+        EdgeTicketIssueResponse? issued = await client.IssueWakeTicketAsync(
+            baseUri,
+            issueBearerToken: null,
+            new EdgeTicketIssueRequest("fcm_tok", targetId, callerHash));
+        Assert.NotNull(issued);
+        Assert.Equal("pop_tok", issued!.WakeTicket);
+
+        byte[] pairKey = RandomNumberGenerator.GetBytes(32);
+        EdgeWakeResult wakeRes = await client.SendWakeAsync(baseUri, targetId, callerHash, "pop_tok", pairKey, "wake");
+        Assert.True(wakeRes.Accepted);
+
+        Assert.Equal(["/health", "/v1/turn-credentials", "/v1/ticket/issue", "/v1/wake"], verifiedPaths);
+        EdgeDoorbellClient.ClearTurnCache();
+    }
 }

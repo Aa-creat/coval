@@ -73,5 +73,49 @@ class EdgeDoorbellClientTest {
         val kNone = EdgeDoorbellClient.buildTurnCacheKey("https://edge.example.com/", "tok", null)
         assertNotEquals(k1, k2)
         assertNotEquals(k1, kNone)
+
+        val kPop = EdgeDoorbellClient.buildTurnCacheKey("https://edge.example.com/", null, null, usePopAuth = true)
+        val kAnon = EdgeDoorbellClient.buildTurnCacheKey("https://edge.example.com/", null, null, usePopAuth = false)
+        assertNotEquals(kPop, kAnon)
+    }
+
+    @Test
+    fun buildAuthHeadersUsesDevicePopWhenSignerProvidedAndFallsBackToBearer() {
+        val kpg = java.security.KeyPairGenerator.getInstance("EC").apply {
+            initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
+        }
+        val kp = kpg.generateKeyPair()
+        val spki = kp.public.encoded
+        val nowMs = 1_735_600_000_000L
+        val body = """{"targetDeviceId":"${"a".repeat(64)}"}""".toByteArray(Charsets.UTF_8)
+
+        val popHeaders = EdgeDoorbellClient.buildAuthHeaders(
+            method = "POST",
+            path = "/v1/wake",
+            body = body,
+            bearerToken = "ignored_bearer",
+            popSigner = { m, p, b -> EdgeDeviceAuthSigner.signEs256(kp.private, spki, m, p, b, nowMs) }
+        )
+        assertFalse(popHeaders.containsKey("Authorization"))
+        assertEquals(5, popHeaders.size)
+
+        val parsed = EdgeDeviceRequestHeaders(
+            deviceId = popHeaders.getValue(EdgeDeviceRequestHeaders.HEADER_DEVICE_ID),
+            alg = popHeaders.getValue(EdgeDeviceRequestHeaders.HEADER_KEY_ALG),
+            timestampMs = popHeaders.getValue(EdgeDeviceRequestHeaders.HEADER_TIMESTAMP).toLong(),
+            nonceHex = popHeaders.getValue(EdgeDeviceRequestHeaders.HEADER_NONCE),
+            signatureB64Url = popHeaders.getValue(EdgeDeviceRequestHeaders.HEADER_SIGNATURE),
+        )
+        val verify = EdgeDeviceAuthSigner.verify(parsed, "POST", "/v1/wake", body, spki, nowMs)
+        assertTrue(verify.errorCode ?: "ok", verify.isValid)
+
+        val bearerHeaders = EdgeDoorbellClient.buildAuthHeaders(
+            method = "GET",
+            path = "/health",
+            body = ByteArray(0),
+            bearerToken = " secret_tok ",
+            popSigner = null
+        )
+        assertEquals(mapOf("Authorization" to "Bearer secret_tok"), bearerHeaders)
     }
 }

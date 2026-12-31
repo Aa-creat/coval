@@ -80,6 +80,11 @@
 
 ## 5. 最近会话摘要（详细归档见 [docs/PROJECT_HISTORY.md](docs/PROJECT_HISTORY.md)）
 
+- **2026-12-31（`#116` / `#126` / `#133` 双端 `EdgeDoorbellClient` 接入单设备 PoP 请求签名 — `feat/edge-doorbell-client-pop-auth`）**：
+  - **Windows 零反射 PoP 鉴权接线**：[EdgeDoorbellClient.cs](apps/windows/Coval.Core/Doorbell/EdgeDoorbellClient.cs) 新增 `EdgeRequestPopSigner` 回调并接入 `CheckHealthDetailedAsync`、`FetchTurnIceUrlsAsync`、`IssueWakeTicketAsync` 与 `SendWakeAsync`（支持无 `EDGE_ISSUE_TOKEN` 仅凭设备 PoP 签发唤醒票据，并对 `POST` 请求按实际传输 UTF-8 字节签名、隔离 TURN 缓存键）。
+  - **Android 对称 PoP 鉴权接线**：[EdgeDoorbellClient.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/EdgeDoorbellClient.kt) 新增 `EdgeRequestPopSigner` 可选参数与 `buildAuthHeaders` 辅助函数，与 `EdgeDeviceAuthSigner` 对齐并保持 `bearerToken` 向下兼容。
+  - **测试覆盖**：扩展 [EdgeDoorbellClientTests.cs](apps/windows/Coval.Core.Tests/EdgeDoorbellClientTests.cs) 与 [EdgeDoorbellClientTest.kt](apps/android/core-transport/src/test/kotlin/dev/coval/core/transport/EdgeDoorbellClientTest.kt) 覆盖 ES256 PoP 端到端验签与 Bearer 回退。
+
 - **2026-12-30（`#115` §4.2-1 双端强制 TLS 1.3 + `ConnectAsync` 10s 超时门禁 & §4.6-5 权限页过时文案清理 — `fix/audit-p2-tls13-only-and-permissions-copy`）**：
   - **严格强制 TLS 1.3（移除 TLS 1.2 降级）**：Windows [LanTlsSessionTransport.cs](apps/windows/Coval.Core/Transport/LanTlsSessionTransport.cs)（客户端与服务端均收敛为 `SslProtocols.Tls13`，并为 `ConnectAsync` 补充 10s 关联超时门禁防止 `CancellationToken.None` 永久阻塞）与 Android [LanTlsClient.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/LanTlsClient.kt)、[LanTlsServer.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/LanTlsServer.kt)（显式要求并仅启用 `TLSv1.3`）全面对齐 `spec/protocol.md §1`。
   - **Android 权限页文案对齐**：[PermissionsSubPage.kt](apps/android/app/src/main/kotlin/dev/coval/app/ui/PermissionsSubPage.kt) 移除已下线的“虚拟麦克风”过时文案，准确标注为“麦克风权限（投屏伴音）”。

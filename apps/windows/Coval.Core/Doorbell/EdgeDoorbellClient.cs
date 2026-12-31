@@ -45,6 +45,11 @@ public sealed record EdgeTurnCredentialsResponse(
 internal sealed partial class EdgeJsonContext : JsonSerializerContext;
 
 /// <summary>
+/// Per-request Proof-of-Possession (PoP) signer callback producing the 5 Coval Edge auth headers.
+/// </summary>
+public delegate EdgeDeviceRequestHeaders EdgeRequestPopSigner(string method, string path, ReadOnlySpan<byte> body);
+
+/// <summary>
 /// Optional self-hosted Cloudflare Edge doorbell client (zero-reflection, PublishTrimmed safe).
 /// </summary>
 public sealed class EdgeDoorbellClient : IDisposable
@@ -56,12 +61,18 @@ public sealed class EdgeDoorbellClient : IDisposable
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
     private readonly X509Certificate2? _ownedCert;
+    private readonly EdgeRequestPopSigner? _popSigner;
 
-    public EdgeDoorbellClient(HttpClient? httpClient = null, bool ownsHttp = false, X509Certificate2? ownedCert = null)
+    public EdgeDoorbellClient(
+        HttpClient? httpClient = null,
+        bool ownsHttp = false,
+        X509Certificate2? ownedCert = null,
+        EdgeRequestPopSigner? popSigner = null)
     {
         _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
         _ownsHttp = httpClient is null || ownsHttp;
         _ownedCert = ownedCert;
+        _popSigner = popSigner;
     }
 
     public static void ClearTurnCache() => TurnCache.Clear();
@@ -95,10 +106,13 @@ public sealed class EdgeDoorbellClient : IDisposable
     /// </summary>
     public static Func<string, byte[]>? ClientCertBytesLoader { get; set; }
 
-    public static EdgeDoorbellClient CreateWithOptionalPfx(string? pfxPath, string password = "")
+    public static EdgeDoorbellClient CreateWithOptionalPfx(
+        string? pfxPath,
+        string password = "",
+        EdgeRequestPopSigner? popSigner = null)
     {
         (HttpClient http, X509Certificate2? cert) = CreateHttpClientAndCert(pfxPath, password);
-        return new EdgeDoorbellClient(http, ownsHttp: true, ownedCert: cert);
+        return new EdgeDoorbellClient(http, ownsHttp: true, ownedCert: cert, popSigner: popSigner);
     }
 
     public static HttpClient CreateHttpClientWithOptionalPfx(string? pfxPath, string password = "")
@@ -173,10 +187,7 @@ public sealed class EdgeDoorbellClient : IDisposable
         EnsureHttps(baseUri);
         Uri target = new(EnsureTrailingSlash(baseUri), "health");
         using var req = new HttpRequestMessage(HttpMethod.Get, target);
-        if (!string.IsNullOrWhiteSpace(bearerToken))
-        {
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken.Trim());
-        }
+        ApplyAuthHeaders(req, "GET", target.AbsolutePath, ReadOnlySpan<byte>.Empty, bearerToken);
         using HttpResponseMessage res = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
         return (res.IsSuccessStatusCode, (int)res.StatusCode);
     }
@@ -185,7 +196,7 @@ public sealed class EdgeDoorbellClient : IDisposable
     {
         EnsureHttps(baseUri);
         Uri normalizedBase = EnsureTrailingSlash(baseUri);
-        string cacheKey = BuildTurnCacheKey(normalizedBase, bearerToken, _ownedCert);
+        string cacheKey = BuildTurnCacheKey(normalizedBase, bearerToken, _ownedCert, _popSigner is not null);
         long nowMonoMs = Environment.TickCount64;
         if (TurnCache.TryGetValue(cacheKey, out CachedTurnEntry? cached))
         {
@@ -198,10 +209,7 @@ public sealed class EdgeDoorbellClient : IDisposable
 
         Uri target = new(normalizedBase, "v1/turn-credentials");
         using var req = new HttpRequestMessage(HttpMethod.Get, target);
-        if (!string.IsNullOrWhiteSpace(bearerToken))
-        {
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken.Trim());
-        }
+        ApplyAuthHeaders(req, "GET", target.AbsolutePath, ReadOnlySpan<byte>.Empty, bearerToken);
         using HttpResponseMessage res = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
         if (!res.IsSuccessStatusCode) return [];
         string body = await res.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
@@ -234,37 +242,67 @@ public sealed class EdgeDoorbellClient : IDisposable
         }
     }
 
-    private static string BuildTurnCacheKey(Uri normalizedBase, string? bearerToken, X509Certificate2? clientCert)
+    private static string BuildTurnCacheKey(
+        Uri normalizedBase,
+        string? bearerToken,
+        X509Certificate2? clientCert,
+        bool usePopAuth)
     {
         string trimmed = bearerToken?.Trim() ?? string.Empty;
-        string tokenId = trimmed.Length == 0
-            ? "anon"
-            : Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(trimmed)));
+        string tokenId = usePopAuth
+            ? "pop"
+            : trimmed.Length == 0
+                ? "anon"
+                : Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(trimmed)));
         string certId = clientCert is null
             ? "nocert"
             : clientCert.GetCertHashString(HashAlgorithmName.SHA256);
         return $"{normalizedBase.AbsoluteUri}|{tokenId}|{certId}";
     }
 
+    private void ApplyAuthHeaders(
+        HttpRequestMessage req,
+        string method,
+        string path,
+        ReadOnlySpan<byte> body,
+        string? bearerToken)
+    {
+        if (_popSigner is not null)
+        {
+            EdgeDeviceRequestHeaders pop = _popSigner(method, path, body);
+            req.Headers.TryAddWithoutValidation(EdgeDeviceRequestHeaders.HeaderDeviceId, pop.DeviceId);
+            req.Headers.TryAddWithoutValidation(EdgeDeviceRequestHeaders.HeaderKeyAlg, pop.Alg);
+            req.Headers.TryAddWithoutValidation(
+                EdgeDeviceRequestHeaders.HeaderTimestamp,
+                pop.TimestampMs.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            req.Headers.TryAddWithoutValidation(EdgeDeviceRequestHeaders.HeaderNonce, pop.NonceHex);
+            req.Headers.TryAddWithoutValidation(EdgeDeviceRequestHeaders.HeaderSignature, pop.SignatureB64Url);
+            return;
+        }
+        if (!string.IsNullOrWhiteSpace(bearerToken))
+        {
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken.Trim());
+        }
+    }
+
     public async Task<EdgeTicketIssueResponse?> IssueWakeTicketAsync(
         Uri baseUri,
-        string issueBearerToken,
+        string? issueBearerToken,
         EdgeTicketIssueRequest request,
         CancellationToken cancellationToken = default)
     {
         EnsureHttps(baseUri);
-        if (string.IsNullOrWhiteSpace(issueBearerToken))
+        if (_popSigner is null && string.IsNullOrWhiteSpace(issueBearerToken))
         {
-            throw new ArgumentException("Issue bearer token is required.", nameof(issueBearerToken));
+            throw new ArgumentException("Issue bearer token is required when no PoP signer is configured.", nameof(issueBearerToken));
         }
 
         Uri target = new(EnsureTrailingSlash(baseUri), "v1/ticket/issue");
-        string json = JsonSerializer.Serialize(request, EdgeJsonContext.Default.EdgeTicketIssueRequest);
-        using var msg = new HttpRequestMessage(HttpMethod.Post, target)
-        {
-            Content = new StringContent(json, Encoding.UTF8, "application/json")
-        };
-        msg.Headers.Authorization = new AuthenticationHeaderValue("Bearer", issueBearerToken.Trim());
+        byte[] bodyBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(request, EdgeJsonContext.Default.EdgeTicketIssueRequest));
+        using var content = new ByteArrayContent(bodyBytes);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
+        using var msg = new HttpRequestMessage(HttpMethod.Post, target) { Content = content };
+        ApplyAuthHeaders(msg, "POST", target.AbsolutePath, bodyBytes, issueBearerToken);
 
         using HttpResponseMessage res = await _http.SendAsync(msg, cancellationToken).ConfigureAwait(false);
         if (!res.IsSuccessStatusCode)
@@ -302,15 +340,11 @@ public sealed class EdgeDoorbellClient : IDisposable
             Convert.ToBase64String(cipher));
 
         Uri target = new(EnsureTrailingSlash(baseUri), "v1/wake");
-        string json = JsonSerializer.Serialize(payload, EdgeJsonContext.Default.EdgeWakeRequest);
-        using var req = new HttpRequestMessage(HttpMethod.Post, target)
-        {
-            Content = new StringContent(json, Encoding.UTF8, "application/json")
-        };
-        if (!string.IsNullOrWhiteSpace(bearerToken))
-        {
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken.Trim());
-        }
+        byte[] bodyBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload, EdgeJsonContext.Default.EdgeWakeRequest));
+        using var content = new ByteArrayContent(bodyBytes);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
+        using var req = new HttpRequestMessage(HttpMethod.Post, target) { Content = content };
+        ApplyAuthHeaders(req, "POST", target.AbsolutePath, bodyBytes, bearerToken);
         using HttpResponseMessage res = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
         int statusCode = (int)res.StatusCode;
         string? body = res.IsSuccessStatusCode

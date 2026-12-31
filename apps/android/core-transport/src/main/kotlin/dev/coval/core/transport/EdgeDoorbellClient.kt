@@ -38,6 +38,8 @@ private data class EdgeTurnCredentialsDto(
     val ttlSec: Int? = null
 )
 
+typealias EdgeRequestPopSigner = (method: String, path: String, body: ByteArray) -> EdgeDeviceRequestHeaders
+
 /**
  * Optional self-hosted Cloudflare Edge doorbell client (HTTPS-only, zero hardcoded endpoints).
  */
@@ -107,18 +109,26 @@ object EdgeDoorbellClient {
         return bytesToHex(mac.doFinal(payload.toByteArray(Charsets.UTF_8)))
     }
 
-    fun checkHealth(baseUrl: String, bearerToken: String? = null, clientPfxFile: File? = null): Boolean =
-        checkHealthDetailed(baseUrl, bearerToken, clientPfxFile).ok
+    fun checkHealth(
+        baseUrl: String,
+        bearerToken: String? = null,
+        clientPfxFile: File? = null,
+        popSigner: EdgeRequestPopSigner? = null
+    ): Boolean = checkHealthDetailed(baseUrl, bearerToken, clientPfxFile, popSigner).ok
 
-    fun checkHealthDetailed(baseUrl: String, bearerToken: String? = null, clientPfxFile: File? = null): EdgeHealthOutcome {
+    fun checkHealthDetailed(
+        baseUrl: String,
+        bearerToken: String? = null,
+        clientPfxFile: File? = null,
+        popSigner: EdgeRequestPopSigner? = null
+    ): EdgeHealthOutcome {
         val normalized = requireHttpsBaseUrl(baseUrl)
-        val conn = (URL("${normalized}health").openConnection() as HttpsURLConnection).apply {
+        val url = URL("${normalized}health")
+        val conn = (url.openConnection() as HttpsURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 12_000
             readTimeout = 12_000
-            if (!bearerToken.isNullOrBlank()) {
-                setRequestProperty("Authorization", "Bearer ${bearerToken.trim()}")
-            }
+            applyAuthHeaders(this, "GET", url.path, ByteArray(0), bearerToken, popSigner)
             applyOptionalClientCert(this, clientPfxFile)
         }
         return try {
@@ -131,9 +141,14 @@ object EdgeDoorbellClient {
         }
     }
 
-    fun fetchTurnIceUrls(baseUrl: String, bearerToken: String? = null, clientPfxFile: File? = null): Array<String> {
+    fun fetchTurnIceUrls(
+        baseUrl: String,
+        bearerToken: String? = null,
+        clientPfxFile: File? = null,
+        popSigner: EdgeRequestPopSigner? = null
+    ): Array<String> {
         val normalized = requireHttpsBaseUrl(baseUrl)
-        val cacheKey = buildTurnCacheKey(normalized, bearerToken, clientPfxFile)
+        val cacheKey = buildTurnCacheKey(normalized, bearerToken, clientPfxFile, popSigner != null)
         val nowNanos = System.nanoTime()
         turnCache[cacheKey]?.let { cached ->
             if (cached.expiresAtNanos - nowNanos > 0L) {
@@ -142,13 +157,12 @@ object EdgeDoorbellClient {
             turnCache.remove(cacheKey, cached)
         }
 
-        val conn = (URL("${normalized}v1/turn-credentials").openConnection() as HttpsURLConnection).apply {
+        val url = URL("${normalized}v1/turn-credentials")
+        val conn = (url.openConnection() as HttpsURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 10_000
             readTimeout = 10_000
-            if (!bearerToken.isNullOrBlank()) {
-                setRequestProperty("Authorization", "Bearer ${bearerToken.trim()}")
-            }
+            applyAuthHeaders(this, "GET", url.path, ByteArray(0), bearerToken, popSigner)
             applyOptionalClientCert(this, clientPfxFile)
         }
         return try {
@@ -183,12 +197,17 @@ object EdgeDoorbellClient {
         }
     }
 
-    internal fun buildTurnCacheKey(normalizedBaseUrl: String, bearerToken: String?, clientPfxFile: File?): String {
+    internal fun buildTurnCacheKey(
+        normalizedBaseUrl: String,
+        bearerToken: String?,
+        clientPfxFile: File?,
+        usePopAuth: Boolean = false
+    ): String {
         val trimmed = bearerToken?.trim().orEmpty()
-        val tokenId = if (trimmed.isEmpty()) {
-            "anon"
-        } else {
-            bytesToHex(MessageDigest.getInstance("SHA-256").digest(trimmed.toByteArray(Charsets.UTF_8)))
+        val tokenId = when {
+            usePopAuth -> "pop"
+            trimmed.isEmpty() -> "anon"
+            else -> bytesToHex(MessageDigest.getInstance("SHA-256").digest(trimmed.toByteArray(Charsets.UTF_8)))
         }
         val certId = if (clientPfxFile != null && clientPfxFile.exists()) {
             runCatching {
@@ -200,6 +219,33 @@ object EdgeDoorbellClient {
         return "$normalizedBaseUrl|$tokenId|$certId"
     }
 
+    internal fun buildAuthHeaders(
+        method: String,
+        path: String,
+        body: ByteArray,
+        bearerToken: String?,
+        popSigner: EdgeRequestPopSigner?
+    ): Map<String, String> {
+        if (popSigner != null) {
+            return popSigner(method, path, body).toHeaderMap()
+        }
+        val trimmed = bearerToken?.trim().orEmpty()
+        return if (trimmed.isNotEmpty()) mapOf("Authorization" to "Bearer $trimmed") else emptyMap()
+    }
+
+    private fun applyAuthHeaders(
+        conn: HttpsURLConnection,
+        method: String,
+        path: String,
+        body: ByteArray,
+        bearerToken: String?,
+        popSigner: EdgeRequestPopSigner?
+    ) {
+        buildAuthHeaders(method, path, body, bearerToken, popSigner).forEach { (k, v) ->
+            conn.setRequestProperty(k, v)
+        }
+    }
+
     fun sendWake(
         baseUrl: String,
         targetDeviceIdHex: String,
@@ -208,7 +254,8 @@ object EdgeDoorbellClient {
         e2eeDoorbellB64: String,
         timestampMs: Long = System.currentTimeMillis(),
         bearerToken: String? = null,
-        clientPfxFile: File? = null
+        clientPfxFile: File? = null,
+        popSigner: EdgeRequestPopSigner? = null
     ): EdgeWakeOutcome {
         val normalized = requireHttpsBaseUrl(baseUrl)
         val nonceBytes = ByteArray(16).also { secureRandom.nextBytes(it) }
@@ -224,20 +271,20 @@ object EdgeDoorbellClient {
             append("\"e2eeDoorbellB64\":\"").append(escapeJson(e2eeDoorbellB64)).append("\"")
             append('}')
         }
+        val bodyBytes = bodyJson.toByteArray(Charsets.UTF_8)
 
-        val conn = (URL("${normalized}v1/wake").openConnection() as HttpsURLConnection).apply {
+        val url = URL("${normalized}v1/wake")
+        val conn = (url.openConnection() as HttpsURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
             connectTimeout = 8_000
             readTimeout = 8_000
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            if (!bearerToken.isNullOrBlank()) {
-                setRequestProperty("Authorization", "Bearer ${bearerToken.trim()}")
-            }
+            applyAuthHeaders(this, "POST", url.path, bodyBytes, bearerToken, popSigner)
             applyOptionalClientCert(this, clientPfxFile)
         }
         return try {
-            conn.outputStream.use { it.write(bodyJson.toByteArray(Charsets.UTF_8)) }
+            conn.outputStream.use { it.write(bodyBytes) }
             val code = conn.responseCode
             val responseBody = if (code in 200..299) {
                 runCatching { conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() } }.getOrNull()
