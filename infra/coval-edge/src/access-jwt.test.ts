@@ -3,12 +3,12 @@ import test from "node:test";
 import {
   ENROLL_TRANSCRIPT_PREFIX,
   JwksCache,
+  sha256Hex,
   verifyCloudflareAccessJwt,
   verifyEnrollmentPop,
   type EdgeEnrollmentRequest,
   type FetchLike,
 } from "./access-jwt.ts";
-import { sha256Hex } from "./crypto.ts";
 
 function toBase64Url(bytes: Uint8Array): string {
   let bin = "";
@@ -38,12 +38,12 @@ async function signJwt(
 }
 
 test("verifyCloudflareAccessJwt accepts valid RS256 token and caches JWKS", async () => {
-  const kp = await crypto.subtle.generateKey(
+  const kp = (await crypto.subtle.generateKey(
     { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
     true,
     ["sign", "verify"],
-  );
-  const pubJwk = { ...(await crypto.subtle.exportKey("jwk", kp.publicKey)), kid: "kid-rsa-1" };
+  )) as CryptoKeyPair;
+  const pubJwk = { ...((await crypto.subtle.exportKey("jwk", kp.publicKey)) as JsonWebKey), kid: "kid-rsa-1" };
   let fetchCount = 0;
   const fetcher: FetchLike = async () => {
     fetchCount++;
@@ -71,8 +71,12 @@ test("verifyCloudflareAccessJwt accepts valid RS256 token and caches JWKS", asyn
 });
 
 test("verifyCloudflareAccessJwt rejects expired, wrong audience, wrong issuer, and tampered ES256 tokens", async () => {
-  const kp = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
-  const pubJwk = { ...(await crypto.subtle.exportKey("jwk", kp.publicKey)), kid: "kid-ec-1" };
+  const kp = (await crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    true,
+    ["sign", "verify"],
+  )) as CryptoKeyPair;
+  const pubJwk = { ...((await crypto.subtle.exportKey("jwk", kp.publicKey)) as JsonWebKey), kid: "kid-ec-1" };
   const fetcher: FetchLike = async () => ({ ok: true, status: 200, json: async () => ({ keys: [pubJwk] }) });
 
   const nowMs = 1_750_000_000_000;
@@ -116,8 +120,12 @@ test("verifyCloudflareAccessJwt rejects expired, wrong audience, wrong issuer, a
 });
 
 test("verifyEnrollmentPop validates ES256 coval-enroll-v5 transcript and rejects tampering/skew", async () => {
-  const kp = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
-  const spkiBytes = new Uint8Array(await crypto.subtle.exportKey("spki", kp.publicKey));
+  const kp = (await crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    true,
+    ["sign", "verify"],
+  )) as CryptoKeyPair;
+  const spkiBytes = new Uint8Array((await crypto.subtle.exportKey("spki", kp.publicKey)) as ArrayBuffer);
   const deviceId = await sha256Hex(spkiBytes);
   const nowMs = 1_750_000_000_000;
   const nonceHex = "0123456789abcdef0123456789abcdef";

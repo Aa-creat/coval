@@ -1,4 +1,4 @@
-import { constantTimeEqualBytes, sha256Hex } from "./crypto.ts";
+import { constantTimeEqualBytes } from "./crypto.ts";
 
 export const ENROLL_TRANSCRIPT_PREFIX = "coval-enroll-v5";
 export const DEFAULT_JWT_SKEW_SEC = 60;
@@ -75,6 +75,13 @@ interface JwksCacheEntry {
 const TEXT_ENCODER = new TextEncoder();
 const LOWER_HEX_64 = /^[0-9a-f]{64}$/;
 const LOWER_HEX_32 = /^[0-9a-f]{32}$/;
+
+export async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  let hex = "";
+  for (const b of digest) hex += b.toString(16).padStart(2, "0");
+  return hex;
+}
 
 export class JwksCache {
   private readonly entries = new Map<string, JwksCacheEntry>();
