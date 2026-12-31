@@ -80,6 +80,10 @@
 
 ## 5. 最近会话摘要（详细归档见 [docs/PROJECT_HISTORY.md](docs/PROJECT_HISTORY.md)）
 
+- **2026-12-31（`#116` / `#173` / `#133` Windows 零反射账户设备目录与注册客户端 — `feat/windows-edge-account-directory-client`）**：
+  - 新增 [EdgeAccountDirectoryClient.cs](apps/windows/Coval.Core/Doorbell/EdgeAccountDirectoryClient.cs)（`JsonSerializerContext` 零反射，严格 HTTPS 与控制字符校验），完整对接 `POST /v1/enroll`（`Cf-Access-Jwt-Assertion` + `coval-enroll-v5` 载荷，支持 `ES256`/`ML-DSA-65`）、`GET /v1/devices` 与 `POST /v1/devices/revoke`（支持 Cloudflare Access JWT 与单设备 `coval-edge-req-v1` PoP 鉴权）。
+  - 新增 [EdgeAccountDirectoryClientTests.cs](apps/windows/Coval.Core.Tests/EdgeAccountDirectoryClientTests.cs) 覆盖注册、ES256 PoP 端到端验签查询与吊销、非法 URL 与控制字符拦截。
+
 - **2026-12-31（`#116` / `#126` / `#133` 双端 `EdgeSignalBoxClient` 与 Android `EdgeRelayWebSocketClient` 接入单设备 PoP 鉴权 — `feat/edge-signalbox-and-relay-pop-auth`）**：
   - **Windows & Android `EdgeSignalBoxClient` PoP 接线**：[EdgeSignalBoxClient.cs](apps/windows/Coval.Core/Doorbell/EdgeSignalBoxClient.cs) 与 [EdgeSignalBoxClient.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/EdgeSignalBoxClient.kt) 新增可选 `popSigner` 回调，支持 `POST/GET /v1/signal/{rendezvousId}` 按无查询串路径与实际传输 UTF-8 字节生成 5 个 `X-Coval-*` PoP 头（保持 `bearerToken` 向下兼容）。
   - **Android `EdgeRelayWebSocketClient` WSS 握手 PoP 接线**：[EdgeRelayWebSocketClient.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/EdgeRelayWebSocketClient.kt) 新增可选 `popSigner` 与 `buildUpgradeRequest`/`sanitizeHeaderName`/`sanitizeHeaderValue`，支持 `GET /v1/relay/{roomId}` WebSocket 握手携带 PoP 头并按 RFC 9110 拦截非法头名与非 ASCII/控制字符注入。
