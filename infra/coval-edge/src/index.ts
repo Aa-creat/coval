@@ -213,23 +213,51 @@ export default {
       if (!env.CF_TURN_KEY_ID || !env.CF_TURN_API_TOKEN) {
         return secureJson({ error: "turn_not_configured" }, 503);
       }
-      const cfResp = await fetch(
-        `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(env.CF_TURN_KEY_ID)}/credentials/generate-ice-servers`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${env.CF_TURN_API_TOKEN}`,
-            "Content-Type": "application/json",
+      let cfResp: Response;
+      try {
+        cfResp = await fetch(
+          `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(env.CF_TURN_KEY_ID)}/credentials/generate-ice-servers`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${env.CF_TURN_API_TOKEN}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ ttl: 3600 }),
           },
-          body: JSON.stringify({ ttl: 3600 }),
-        },
-      );
+        );
+      } catch (err) {
+        console.error(JSON.stringify({
+          event: "turn_upstream_error",
+          errorName: err instanceof Error ? err.name : "Error",
+        }));
+        return secureJson({ error: "turn_upstream_failed" }, 502);
+      }
       if (!cfResp.ok) {
+        console.error(JSON.stringify({
+          event: "turn_upstream_failed",
+          status: cfResp.status,
+        }));
         return secureJson({ error: "turn_upstream_failed", status: cfResp.status }, 502);
       }
-      const data = (await cfResp.json()) as {
+      let data: {
         iceServers?: Array<{ urls?: string | string[]; username?: string; credential?: string }>;
       };
+      try {
+        const parsed: unknown = await cfResp.json();
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new TypeError("turn_upstream_non_object_json");
+        }
+        data = parsed as {
+          iceServers?: Array<{ urls?: string | string[]; username?: string; credential?: string }>;
+        };
+      } catch {
+        console.error(JSON.stringify({
+          event: "turn_upstream_invalid_json",
+          status: cfResp.status,
+        }));
+        return secureJson({ error: "turn_upstream_failed" }, 502);
+      }
       const iceUrls: string[] = [];
       for (const entry of data.iceServers ?? []) {
         const rawUrls = Array.isArray(entry.urls) ? entry.urls : entry.urls ? [entry.urls] : [];
