@@ -168,3 +168,69 @@ test("handleTurnCredentialsRequest does not cache upstream errors or empty iceUr
     resetTurnCredentialsCacheForTests();
   }
 });
+
+test("handleTurnCredentialsRequest evicts LRU key at 256-entry cap and refreshes hot keys", async () => {
+  resetTurnRateLimiterForTests();
+  const origFetch = globalThis.fetch;
+  let fetchCount = 0;
+  globalThis.fetch = async () => {
+    fetchCount++;
+    return new Response(
+      JSON.stringify({
+        iceServers: [{ urls: "turns:turn.cloudflare.com:5349", username: `u-${fetchCount}`, credential: "pw" }],
+      }),
+      { status: 200 },
+    );
+  };
+
+  try {
+    const t0 = 1_700_000_000_000;
+    for (let i = 0; i < 256; i++) {
+      const ip = `198.51.${Math.floor(i / 256)}.${i % 256}`;
+      const resp = await handleTurnCredentialsRequest(makeTurnRequest(ip), ENV, {
+        cacheScope: `device:k-${i}`,
+        nowMs: t0 + i,
+      });
+      assert.equal(resp.status, 200);
+      assert.equal(resp.headers.get("x-coval-turn-cache"), "MISS");
+    }
+    assert.equal(fetchCount, 256);
+
+    // Touch k-0 so it moves to MRU and k-1 becomes the least-recently-used entry.
+    const hotHit = await handleTurnCredentialsRequest(makeTurnRequest("198.51.1.0"), ENV, {
+      cacheScope: "device:k-0",
+      nowMs: t0 + 500,
+    });
+    assert.equal(hotHit.status, 200);
+    assert.equal(hotHit.headers.get("x-coval-turn-cache"), "HIT");
+    assert.equal(fetchCount, 256);
+
+    // Inserting the 257th unique key should evict k-1 while preserving refreshed k-0.
+    const overflow = await handleTurnCredentialsRequest(makeTurnRequest("198.51.1.1"), ENV, {
+      cacheScope: "device:k-256",
+      nowMs: t0 + 600,
+    });
+    assert.equal(overflow.status, 200);
+    assert.equal(overflow.headers.get("x-coval-turn-cache"), "MISS");
+    assert.equal(fetchCount, 257);
+
+    const k0AfterEviction = await handleTurnCredentialsRequest(makeTurnRequest("198.51.1.2"), ENV, {
+      cacheScope: "device:k-0",
+      nowMs: t0 + 700,
+    });
+    assert.equal(k0AfterEviction.status, 200);
+    assert.equal(k0AfterEviction.headers.get("x-coval-turn-cache"), "HIT");
+    assert.equal(fetchCount, 257);
+
+    const k1AfterEviction = await handleTurnCredentialsRequest(makeTurnRequest("198.51.1.3"), ENV, {
+      cacheScope: "device:k-1",
+      nowMs: t0 + 800,
+    });
+    assert.equal(k1AfterEviction.status, 200);
+    assert.equal(k1AfterEviction.headers.get("x-coval-turn-cache"), "MISS");
+    assert.equal(fetchCount, 258);
+  } finally {
+    globalThis.fetch = origFetch;
+    resetTurnCredentialsCacheForTests();
+  }
+});
