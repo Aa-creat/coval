@@ -13,7 +13,11 @@ export interface NonceReplayGuardOptions {
 
 export interface NonceCheckResult {
   ok: boolean;
-  error?: "invalid_nonce_key" | "invalid_timestamp" | "nonce_replayed";
+  error?:
+    | "invalid_nonce_key"
+    | "invalid_timestamp"
+    | "nonce_replayed"
+    | "replay_cache_full";
 }
 
 export class NonceReplayGuard {
@@ -43,7 +47,7 @@ export class NonceReplayGuard {
   }
 
   prune(nowMs: number): number {
-    if (!Number.isFinite(nowMs) || nowMs <= 0) return 0;
+    if (!Number.isSafeInteger(nowMs) || nowMs <= 0) return 0;
     let removed = 0;
     for (const [key, expiresAtMs] of this.entries) {
       if (expiresAtMs <= nowMs) {
@@ -55,7 +59,11 @@ export class NonceReplayGuard {
   }
 
   consume(scope: string, nonce: string, nowMs = Date.now()): NonceCheckResult {
-    if (!Number.isFinite(nowMs) || nowMs <= 0) {
+    if (
+      !Number.isSafeInteger(nowMs) ||
+      nowMs <= 0 ||
+      nowMs > Number.MAX_SAFE_INTEGER - this.ttlMs
+    ) {
       return { ok: false, error: "invalid_timestamp" };
     }
     const cleanScope = scope.trim();
@@ -64,7 +72,7 @@ export class NonceReplayGuard {
       return { ok: false, error: "invalid_nonce_key" };
     }
 
-    const compositeKey = `${cleanScope}:${cleanNonce}`;
+    const compositeKey = `${cleanScope.length}:${cleanScope}:${cleanNonce}`;
     const existingExpiry = this.entries.get(compositeKey);
     if (existingExpiry !== undefined) {
       if (existingExpiry > nowMs) {
@@ -75,10 +83,8 @@ export class NonceReplayGuard {
 
     if (this.entries.size >= this.maxEntries) {
       this.prune(nowMs);
-      while (this.entries.size >= this.maxEntries) {
-        const oldestKey = this.entries.keys().next().value;
-        if (oldestKey === undefined) break;
-        this.entries.delete(oldestKey);
+      if (this.entries.size >= this.maxEntries) {
+        return { ok: false, error: "replay_cache_full" };
       }
     }
 
@@ -98,7 +104,11 @@ export interface RateLimitDecision {
   limit: number;
   remaining: number;
   retryAfterSec: number;
-  error?: "invalid_key" | "invalid_timestamp" | "rate_limited";
+  error?:
+    | "invalid_key"
+    | "invalid_timestamp"
+    | "rate_limited"
+    | "capacity_exceeded";
 }
 
 interface BucketState {
@@ -141,7 +151,7 @@ export class FixedWindowRateLimiter {
   }
 
   prune(nowMs: number): number {
-    if (!Number.isFinite(nowMs) || nowMs <= 0) return 0;
+    if (!Number.isSafeInteger(nowMs) || nowMs <= 0) return 0;
     let removed = 0;
     for (const [key, state] of this.buckets) {
       if (nowMs - state.windowStartMs >= this.windowMs) {
@@ -153,7 +163,11 @@ export class FixedWindowRateLimiter {
   }
 
   check(key: string, nowMs = Date.now()): RateLimitDecision {
-    if (!Number.isFinite(nowMs) || nowMs <= 0) {
+    if (
+      !Number.isSafeInteger(nowMs) ||
+      nowMs <= 0 ||
+      nowMs > Number.MAX_SAFE_INTEGER - this.windowMs
+    ) {
       return {
         allowed: false,
         limit: this.maxRequests,
@@ -180,10 +194,14 @@ export class FixedWindowRateLimiter {
         this.buckets.delete(cleanKey);
       } else if (this.buckets.size >= this.maxKeys) {
         this.prune(nowMs);
-        while (this.buckets.size >= this.maxKeys) {
-          const oldest = this.buckets.keys().next().value;
-          if (oldest === undefined) break;
-          this.buckets.delete(oldest);
+        if (this.buckets.size >= this.maxKeys) {
+          return {
+            allowed: false,
+            limit: this.maxRequests,
+            remaining: 0,
+            retryAfterSec: Math.ceil(this.windowMs / 1000),
+            error: "capacity_exceeded",
+          };
         }
       }
 
@@ -197,7 +215,10 @@ export class FixedWindowRateLimiter {
     }
 
     if (existing.count >= this.maxRequests) {
-      const remainingMs = Math.max(1, existing.windowStartMs + this.windowMs - nowMs);
+      const remainingMs = Math.min(
+        this.windowMs,
+        Math.max(1, existing.windowStartMs + this.windowMs - nowMs),
+      );
       return {
         allowed: false,
         limit: this.maxRequests,
