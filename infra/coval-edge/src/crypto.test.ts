@@ -34,8 +34,11 @@ async function encryptCustomWakeTicket(
     ["encrypt"],
   );
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const alg: AesGcmParams = aad ? { name: "AES-GCM", iv, additionalData: aad } : { name: "AES-GCM", iv };
-  const cipherBuf = await crypto.subtle.encrypt(alg, key, new TextEncoder().encode(JSON.stringify(plaintextObj)));
+  const cipherBuf = await crypto.subtle.encrypt(
+    aad ? { name: "AES-GCM", iv, additionalData: aad } : { name: "AES-GCM", iv },
+    key,
+    new TextEncoder().encode(JSON.stringify(plaintextObj)),
+  );
   const cipherBytes = new Uint8Array(cipherBuf);
   const combined = new Uint8Array(iv.length + cipherBytes.length);
   combined.set(iv, 0);
