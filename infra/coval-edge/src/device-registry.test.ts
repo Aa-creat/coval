@@ -4,6 +4,7 @@ import { sha256Hex } from "./access-jwt.ts";
 import {
   buildEdgeRequestCanonicalString,
   DeviceRegistryStore,
+  type EnrolledDeviceRecord,
   isValidEdgePath,
 } from "./device-registry.ts";
 
@@ -100,7 +101,6 @@ describe("DeviceRegistryStore & coval-edge-req-v1 PoP verifier", () => {
       "0123456789abcdef0123456789abcdef",
     );
 
-    // Invalid signature must NOT poison the nonce cache.
     const badSig = await store.verifyRequest(
       { ...req, signatureB64Url: toBase64Url(new Uint8Array(64)) },
       { nowMs },
@@ -109,13 +109,23 @@ describe("DeviceRegistryStore & coval-edge-req-v1 PoP verifier", () => {
     assert.equal(badSig.status, 401);
     assert.equal(badSig.error, "invalid_signature");
 
-    // Valid request succeeds.
-    const ok = await store.verifyRequest(req, { nowMs: nowMs + 2_000 });
-    assert.equal(ok.ok, true);
-    assert.equal(ok.status, 200);
-    assert.equal(ok.subject, "user@example.com");
+    // Fractional timestamps must be rejected as non-safe-integer.
+    const fracTs = await store.verifyRequest(
+      { ...req, timestampMs: nowMs + 0.5 },
+      { nowMs },
+    );
+    assert.equal(fracTs.ok, false);
+    assert.equal(fracTs.status, 409);
+    assert.equal(fracTs.error, "timestamp_out_of_window");
 
-    // Replaying the same nonce is rejected with 409.
+    // Concurrent identical valid requests must not both succeed (TOCTOU guard).
+    const [c1, c2] = await Promise.all([
+      store.verifyRequest(req, { nowMs: nowMs + 2_000 }),
+      store.verifyRequest(req, { nowMs: nowMs + 2_000 }),
+    ]);
+    const statuses = [c1.status, c2.status].sort((a, b) => a - b);
+    assert.deepEqual(statuses, [200, 409]);
+
     const replay = await store.verifyRequest(req, { nowMs: nowMs + 3_000 });
     assert.equal(replay.ok, false);
     assert.equal(replay.status, 409);
@@ -139,7 +149,6 @@ describe("DeviceRegistryStore & coval-edge-req-v1 PoP verifier", () => {
       201,
     );
 
-    // Different subject cannot hijack dev1.
     assert.equal(
       (await store.enrollDevice({
         deviceId: dev1.deviceId,
@@ -151,7 +160,6 @@ describe("DeviceRegistryStore & coval-edge-req-v1 PoP verifier", () => {
       409,
     );
 
-    // Quota cap enforced for alice.
     assert.equal(
       (await store.enrollDevice({
         deviceId: dev2.deviceId,
@@ -163,11 +171,9 @@ describe("DeviceRegistryStore & coval-edge-req-v1 PoP verifier", () => {
       429,
     );
 
-    // Mallory cannot revoke Alice's device.
     assert.equal(store.revokeDevice(dev1.deviceId, "mallory@example.com", nowMs + 1000).status, 403);
-
-    // Alice revokes dev1; subsequent requests and re-enrollment return 403 device_revoked.
     assert.equal(store.revokeDevice(dev1.deviceId, "alice@example.com", nowMs + 1000, "lost").status, 200);
+
     const req = await signEs256Request(
       dev1.privateKey,
       dev1.deviceId,
@@ -221,6 +227,79 @@ describe("DeviceRegistryStore & coval-edge-req-v1 PoP verifier", () => {
     );
     assert.equal((await store.verifyRequest(req, { nowMs: nowMs + 400_000 })).status, 409);
     assert.equal((await store.verifyRequest({ ...req, signatureB64Url: "AB" }, { nowMs })).error, "invalid_signature_encoding");
+  });
+
+  it("validates importSnapshot atomically, enforces quota, strips extra fields, and prevents revocation resurrection", async () => {
+    const store = new DeviceRegistryStore({ maxDevicesPerSubject: 1 });
+    const dev1 = await generateEs256Device();
+    const dev2 = await generateEs256Device();
+    const dev3 = await generateEs256Device();
+    const nowMs = 1_767_000_000_000;
+
+    await store.enrollDevice({
+      deviceId: dev1.deviceId,
+      alg: "ES256",
+      spkiBase64: dev1.spkiBase64,
+      subject: "alice@example.com",
+      enrolledAtMs: nowMs,
+    });
+
+    // Non-array throws without wiping existing devices.
+    assert.throws(
+      () => store.importSnapshot(null as unknown as EnrolledDeviceRecord[]),
+      TypeError,
+    );
+    assert.ok(store.getDevice(dev1.deviceId));
+
+    const polluted = {
+      deviceId: dev1.deviceId,
+      alg: "ES256",
+      spkiBase64: dev1.spkiBase64,
+      subject: "alice@example.com",
+      enrolledAtMs: nowMs,
+      revokedAtMs: nowMs + 100,
+      revokeReason: "stolen",
+      extraProp: "should-be-stripped",
+    } as unknown as EnrolledDeviceRecord;
+
+    const resurrectAttempt: EnrolledDeviceRecord = {
+      deviceId: dev1.deviceId,
+      alg: "ES256",
+      spkiBase64: dev1.spkiBase64,
+      subject: "alice@example.com",
+      enrolledAtMs: nowMs,
+    };
+
+    const validActive: EnrolledDeviceRecord = {
+      deviceId: dev2.deviceId,
+      alg: "ES256",
+      spkiBase64: dev2.spkiBase64,
+      subject: "alice@example.com",
+      enrolledAtMs: nowMs,
+    };
+
+    const overQuotaActive: EnrolledDeviceRecord = {
+      deviceId: dev3.deviceId,
+      alg: "ES256",
+      spkiBase64: dev3.spkiBase64,
+      subject: "alice@example.com",
+      enrolledAtMs: nowMs,
+    };
+
+    store.importSnapshot([
+      null as unknown as EnrolledDeviceRecord,
+      polluted,
+      resurrectAttempt,
+      validActive,
+      overQuotaActive,
+    ]);
+
+    const imported1 = store.getDevice(dev1.deviceId);
+    assert.ok(imported1);
+    assert.equal(imported1.revokedAtMs, nowMs + 100);
+    assert.equal("extraProp" in imported1, false);
+    assert.ok(store.getDevice(dev2.deviceId));
+    assert.equal(store.getDevice(dev3.deviceId), undefined);
   });
 
   it("dispatches variable-length ML-DSA-65 signatures to pqcVerifier and supports snapshot restore", async () => {
