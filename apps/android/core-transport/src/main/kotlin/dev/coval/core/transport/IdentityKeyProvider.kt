@@ -98,7 +98,8 @@ class EcdsaP256IdentityKeyProvider(
                 require(count in 1..2 && 2 + count <= der.size) { "Invalid DER SEQUENCE length" }
                 var acc = 0
                 for (i in 0 until count) acc = (acc shl 8) or (der[2 + i].toInt() and 0xFF)
-                require(acc >= 0x80) { "Non-minimal DER SEQUENCE length" }
+                val minSeqLen = if (count == 1) 0x80 else 0x100
+                require(acc >= minSeqLen) { "Non-minimal DER SEQUENCE length" }
                 seqLen = acc
                 offset = 2 + count
             }
