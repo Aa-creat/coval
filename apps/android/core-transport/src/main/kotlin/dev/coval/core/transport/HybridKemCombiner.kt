@@ -117,18 +117,23 @@ object HybridKemCombiner {
         var prev = ByteArray(0)
         var offset = 0
         var counter = 1
-        while (offset < outputLength) {
-            mac.reset()
-            mac.update(prev)
-            mac.update(info)
-            mac.update(counter.toByte())
-            prev = mac.doFinal()
-            val toCopy = minOf(prev.size, outputLength - offset)
-            System.arraycopy(prev, 0, out, offset, toCopy)
-            offset += toCopy
-            counter++
+        try {
+            while (offset < outputLength) {
+                mac.reset()
+                mac.update(prev)
+                mac.update(info)
+                mac.update(counter.toByte())
+                val next = mac.doFinal()
+                prev.fill(0)
+                prev = next
+                val toCopy = minOf(prev.size, outputLength - offset)
+                System.arraycopy(prev, 0, out, offset, toCopy)
+                offset += toCopy
+                counter++
+            }
+        } finally {
+            prev.fill(0)
         }
-        prev.fill(0)
         return out
     }
 
