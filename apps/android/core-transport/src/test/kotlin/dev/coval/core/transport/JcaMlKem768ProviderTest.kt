@@ -73,7 +73,7 @@ class JcaMlKem768ProviderTest {
                     alg = QuickPairKeyDerivation.ALG_X25519_ML_KEM_768,
                     callerDeviceId = callerId,
                     localDeviceId = targetId,
-                    callerEphemeralPubKeyB64 = offer.ephemeralPubKeyB64,
+                    callerEphemeralPubKeyB64 = offer.callerEphemeralPubKeyB64,
                 )
                 assertNotNull(answer.kemCiphertextB64)
                 val initSecret = init.completeInitiator(
