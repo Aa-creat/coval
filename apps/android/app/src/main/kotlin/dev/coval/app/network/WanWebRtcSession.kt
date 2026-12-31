@@ -119,8 +119,7 @@ class WanWebRtcSession private constructor(
                 waited++
             }
             return runCatching {
-                val allowed = backoff.computeNextChunkSize(bytes.size, safeBufferedBytes(dc))
-                if (allowed <= 0 || allowed < bytes.size) return false
+                // Control envelopes are atomic; pace above during congestion, then send without 32 KiB bulk chunk drop.
                 CovalRtcNative.nativeSendBinary(dc, bytes, bytes.size) >= 0
             }.getOrDefault(false)
         }

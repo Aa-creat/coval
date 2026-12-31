@@ -161,12 +161,14 @@ class AndroidRtcPeerSession(
     }
 
     override fun onMessage(dcId: Int, payload: ByteArray, isBinary: Boolean) {
-        if (closed.get() || !isBinary) return
+        if (closed.get() || payload.isEmpty()) return
         val channelName = when (dcId) {
             videoDcId -> "video-main"
             audioDcId -> "audio-main"
             else -> "media-ctrl"
         }
+        // Accept both binary and UTF-8 text frames on media-ctrl; keep media channels strictly binary.
+        if (!isBinary && channelName != "media-ctrl") return
         onMediaPacket(channelName, payload)
     }
 
