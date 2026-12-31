@@ -36,6 +36,14 @@ class QuickPairAlgorithmPolicyTest {
         assertFalse(strict.ok)
         assertEquals("pqc_required_but_unsupported", strict.error)
 
+        val localNoPqcStrict = QuickPairAlgorithmPolicy.selectAlgorithm(
+            localSupportsPqc = false,
+            peerSupportedAlgs = listOf("X25519", "X25519MLKEM768"),
+            requirePqc = true,
+        )
+        assertFalse(localNoPqcStrict.ok)
+        assertEquals("pqc_required_but_unsupported", localNoPqcStrict.error)
+
         val none = QuickPairAlgorithmPolicy.selectAlgorithm(
             localSupportsPqc = false,
             peerSupportedAlgs = listOf("X25519MLKEM768"),
@@ -94,5 +102,65 @@ class QuickPairAlgorithmPolicyTest {
         )
         assertFalse(extraCt.ok)
         assertEquals("unexpected_kem_ciphertext", extraCt.error)
+
+        val emptyCtOnClassical = QuickPairAlgorithmPolicy.validateResponderAnswer(
+            expectedAlg = QuickPairKeyDerivation.ALG_X25519,
+            responderAlg = QuickPairKeyDerivation.ALG_X25519,
+            kemCiphertextB64 = "",
+            peerAdvertisedPqc = false,
+            localSupportsPqc = true,
+        )
+        assertFalse(emptyCtOnClassical.ok)
+        assertEquals("unexpected_kem_ciphertext", emptyCtOnClassical.error)
+
+        val invalidExpected = QuickPairAlgorithmPolicy.validateResponderAnswer(
+            expectedAlg = "   ",
+            responderAlg = QuickPairKeyDerivation.ALG_X25519,
+            kemCiphertextB64 = null,
+            peerAdvertisedPqc = false,
+            localSupportsPqc = false,
+        )
+        assertFalse(invalidExpected.ok)
+        assertEquals("invalid_expected_alg", invalidExpected.error)
+
+        val unsupportedAlg = QuickPairAlgorithmPolicy.validateResponderAnswer(
+            expectedAlg = "RSA-OAEP",
+            responderAlg = "RSA-OAEP",
+            kemCiphertextB64 = null,
+            peerAdvertisedPqc = false,
+            localSupportsPqc = false,
+        )
+        assertFalse(unsupportedAlg.ok)
+        assertEquals("unsupported_alg", unsupportedAlg.error)
+
+        val nullResponder = QuickPairAlgorithmPolicy.validateResponderAnswer(
+            expectedAlg = QuickPairKeyDerivation.ALG_X25519,
+            responderAlg = null,
+            kemCiphertextB64 = null,
+            peerAdvertisedPqc = false,
+            localSupportsPqc = false,
+        )
+        assertFalse(nullResponder.ok)
+        assertEquals("alg_downgrade_or_mismatch", nullResponder.error)
+
+        val blankResponder = QuickPairAlgorithmPolicy.validateResponderAnswer(
+            expectedAlg = QuickPairKeyDerivation.ALG_X25519,
+            responderAlg = "  ",
+            kemCiphertextB64 = null,
+            peerAdvertisedPqc = false,
+            localSupportsPqc = false,
+        )
+        assertFalse(blankResponder.ok)
+        assertEquals("alg_downgrade_or_mismatch", blankResponder.error)
+
+        val caseMismatch = QuickPairAlgorithmPolicy.validateResponderAnswer(
+            expectedAlg = QuickPairKeyDerivation.ALG_X25519,
+            responderAlg = "x25519",
+            kemCiphertextB64 = null,
+            peerAdvertisedPqc = false,
+            localSupportsPqc = false,
+        )
+        assertFalse(caseMismatch.ok)
+        assertEquals("alg_downgrade_or_mismatch", caseMismatch.error)
     }
 }
