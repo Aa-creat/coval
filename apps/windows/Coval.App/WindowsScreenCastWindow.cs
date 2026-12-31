@@ -5,6 +5,7 @@ using Coval.Core.Media;
 using Coval.Core.Protocol;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Windows.Graphics;
@@ -55,7 +56,8 @@ internal sealed partial class WindowsScreenCastWindow
     private bool _suppressSliderSend;
     private bool _drawerOpen;
     private WinCastImeSink? _imeSink;
-    private long _lastSliderSendMonoMs;
+    private long _lastSliderSendMonoMs, _lastSampleErrLogMonoMs;
+    private int _suppressedSampleErrs;
     private volatile bool _closed;
 
     public bool IsClosed => _closed;
@@ -100,7 +102,7 @@ internal sealed partial class WindowsScreenCastWindow
         });
     }
 
-    public void Close() => _dispatcher.TryEnqueue(() => { Window? win = _window; CloseInternal(); try { win?.Close(); } catch { } });
+    public void Close() => _dispatcher.TryEnqueue(() => { Window? win = _window; CloseInternal(); try { win?.Close(); } catch (Exception ex) { Phase3MediaUiHelper.LogDiag($"CastWindow.Close EX: {ex.Message}"); } });
 
     public void OpenPlaceholderWindow()
     {
@@ -132,7 +134,7 @@ internal sealed partial class WindowsScreenCastWindow
         _errorBanner = new TextBlock { Text = $"正在接收「{_peerName}」画面…", FontSize = 13, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(220, 226, 232, 240)), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(28) };
         root.Children.Add(_errorBanner);
         _edgeHandleBtn = new Button { Content = new FontIcon { Glyph = "\uE76C", FontSize = 14 }, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0), Padding = new Thickness(6, 16, 6, 16), CornerRadius = new CornerRadius(6, 14, 14, 6), Background = new SolidColorBrush(Windows.UI.Color.FromArgb(200, 30, 36, 46)), Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(245, 248, 250, 252)) };
-        _edgeHandleBtn.Click += (_, _) => SetDrawerOpen(true);
+        AutomationProperties.SetName(_edgeHandleBtn, "展开投屏设置抽屉"); _edgeHandleBtn.Click += (_, _) => SetDrawerOpen(true);
         root.Children.Add(_edgeHandleBtn);
         _scrimOverlay = new Grid { Background = new SolidColorBrush(Windows.UI.Color.FromArgb(95, 0, 0, 0)), Visibility = Visibility.Collapsed };
         _scrimOverlay.Tapped += (_, _) => SetDrawerOpen(false);
@@ -161,7 +163,7 @@ internal sealed partial class WindowsScreenCastWindow
         topRow.Children.Add(title);
 
         var collapseBtn = new Button { Content = new FontIcon { Glyph = "\uE76B", FontSize = 14 }, Padding = new Thickness(8, 6, 8, 6), CornerRadius = new CornerRadius(8) };
-        collapseBtn.Click += (_, _) => SetDrawerOpen(false);
+        AutomationProperties.SetName(collapseBtn, "收起投屏设置抽屉"); collapseBtn.Click += (_, _) => SetDrawerOpen(false);
         Grid.SetColumn(collapseBtn, 1);
         topRow.Children.Add(collapseBtn);
         panel.Children.Add(topRow);
@@ -175,7 +177,7 @@ internal sealed partial class WindowsScreenCastWindow
         {
             int capEdge = edge;
             var rb = new Button { Content = label, FontSize = 12, Padding = new Thickness(10, 5, 10, 5), CornerRadius = new CornerRadius(8) };
-            rb.Click += async (_, _) => { try { await _hub.SendMediaSignalAsync(_peerId, new RtcSignalPayload("win-res", "telemetry", WindowId: $"res:{capEdge}")); } catch { } };
+            rb.Click += async (_, _) => { try { await _hub.SendMediaSignalAsync(_peerId, new RtcSignalPayload("win-res", "telemetry", WindowId: $"res:{capEdge}")); } catch (Exception ex) { Phase3MediaUiHelper.LogDiag($"CastWindow res EX: {ex.Message}"); } };
             resRow.Children.Add(rb);
         }
         panel.Children.Add(resRow);
@@ -193,7 +195,7 @@ internal sealed partial class WindowsScreenCastWindow
                 _lastSliderSendMonoMs = now;
                 await SendRequestedBitrateAsync(e.NewValue);
             }
-            catch { }
+            catch (Exception ex) { Phase3MediaUiHelper.LogDiag($"CastWindow bitrate slider EX: {ex.Message}"); }
         };
         panel.Children.Add(_bitrateLabel);
         panel.Children.Add(_bitrateSlider);
@@ -210,12 +212,12 @@ internal sealed partial class WindowsScreenCastWindow
                 _suppressSliderSend = false;
                 await SendRequestedBitrateAsync(rec);
             }
-            catch { }
+            catch (Exception ex) { Phase3MediaUiHelper.LogDiag($"CastWindow rec bitrate EX: {ex.Message}"); }
         };
         panel.Children.Add(_recBitrateBtn);
 
         var closeBtn = new Button { Content = "关闭投屏窗口", HorizontalAlignment = HorizontalAlignment.Stretch, CornerRadius = new CornerRadius(8) };
-        closeBtn.Click += async (_, _) => { try { await _hub.SendMediaSignalAsync(_peerId, new RtcSignalPayload("win-close", "stop")); } catch { } Close(); };
+        closeBtn.Click += async (_, _) => { try { await _hub.SendMediaSignalAsync(_peerId, new RtcSignalPayload("win-close", "stop")); } catch (Exception ex) { Phase3MediaUiHelper.LogDiag($"CastWindow stop EX: {ex.Message}"); } Close(); };
         panel.Children.Add(closeBtn);
 
         return new Border
@@ -261,7 +263,7 @@ internal sealed partial class WindowsScreenCastWindow
             int finalH = Math.Max(360, (int)Math.Round(targetH * scale));
             win.AppWindow.Resize(new SizeInt32(finalW, finalH + 34));
         }
-        catch { }
+        catch (Exception ex) { Phase3MediaUiHelper.LogDiag($"CastWindow ResizeToMonitorSpace EX: {ex.Message}"); }
     }
 
     public void StartDecodePipeline(int width, int height, byte codecFlag)
@@ -297,8 +299,8 @@ internal sealed partial class WindowsScreenCastWindow
         bool isLandscape = w > h;
         if (_pipelineStarted)
         {
-            try { if (_streamSource is not null) _streamSource.SampleRequested -= OnSampleRequested; } catch { }
-            try { _playerElement.SetMediaPlayer(null); _player?.Pause(); if (_player is not null) _player.Source = null; _player?.Dispose(); } catch { }
+            try { if (_streamSource is not null) _streamSource.SampleRequested -= OnSampleRequested; } catch (Exception ex) { Phase3MediaUiHelper.LogDiag($"CastWindow detach mss EX: {ex.Message}"); }
+            try { _playerElement.SetMediaPlayer(null); _player?.Pause(); if (_player is not null) _player.Source = null; _player?.Dispose(); } catch (Exception ex) { Phase3MediaUiHelper.LogDiag($"CastWindow reset player EX: {ex.Message}"); }
             _player = null; _streamSource = null; while (_queue.TryDequeue(out _)) { } _gotFirstKeyframe = false; _startSwTicks = -1; _lastPtsUs = -1;
             if (_rootGrid is not null)
             {
@@ -417,7 +419,7 @@ internal sealed partial class WindowsScreenCastWindow
             }
             request.Sample = null;
         }
-        catch { request.Sample = null; }
+        catch (Exception ex) { long now = Environment.TickCount64, last = Interlocked.Read(ref _lastSampleErrLogMonoMs); if (now - last >= 1_000 && Interlocked.CompareExchange(ref _lastSampleErrLogMonoMs, now, last) == last) { int sup = Interlocked.Exchange(ref _suppressedSampleErrs, 0); Phase3MediaUiHelper.LogDiag($"CastWindow OnSampleRequested EX: {ex.Message} (suppressed={sup})"); } else { Interlocked.Increment(ref _suppressedSampleErrs); } request.Sample = null; }
         finally { deferral.Complete(); }
     }
 
@@ -438,9 +440,9 @@ internal sealed partial class WindowsScreenCastWindow
         if (_closed) return;
         _closed = true;
         _imeSink?.Dispose(); _imeSink = null; _ = _hub.SendImeControlAsync(_peerId, WinCastImeBridgeHelper.BuildImeResetEnvelope("window_closed"));
-        try { _sampleCts?.Cancel(); } catch { }
-        try { if (_streamSource is not null) _streamSource.SampleRequested -= OnSampleRequested; } catch { }
-        try { _playerElement?.SetMediaPlayer(null); _player?.Pause(); if (_player is not null) _player.Source = null; _player?.Dispose(); } catch { }
+        try { _sampleCts?.Cancel(); } catch (Exception ex) { Phase3MediaUiHelper.LogDiag($"CastWindow cancel EX: {ex.Message}"); }
+        try { if (_streamSource is not null) _streamSource.SampleRequested -= OnSampleRequested; } catch (Exception ex) { Phase3MediaUiHelper.LogDiag($"CastWindow close mss EX: {ex.Message}"); }
+        try { _playerElement?.SetMediaPlayer(null); _player?.Pause(); if (_player is not null) _player.Source = null; _player?.Dispose(); } catch (Exception ex) { Phase3MediaUiHelper.LogDiag($"CastWindow close player EX: {ex.Message}"); }
         _player = null; _playerElement = null; _rootGrid = null; _metaText = null; _errorBanner = null; _streamSource = null; _window = null;
     }
 }
