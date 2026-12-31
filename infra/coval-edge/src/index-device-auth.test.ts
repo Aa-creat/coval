@@ -274,4 +274,107 @@ describe("Worker DeviceRegistryDO wiring & dual-mode PoP auth", () => {
     );
     assert.equal(bearerOk.status, 200);
   });
+
+  it("rejects POST /v1/ticket/issue with Upgrade: websocket and empty-body PoP signature", async () => {
+    const nowMs = Date.now();
+    const store = new Map<string, unknown>();
+    const state: DeviceRegistryStateLike = {
+      storage: {
+        async get<T>(k: string) {
+          const v = store.get(k);
+          return v === undefined ? undefined : (structuredClone(v) as T);
+        },
+        async put(k: string, v: unknown) {
+          store.set(k, structuredClone(v));
+        },
+      },
+    };
+    const issuer = await createAccessIssuer(nowMs);
+    const doInst = new DeviceRegistryDO(
+      state,
+      { CF_ACCESS_TEAM_DOMAIN: TEAM_DOMAIN, CF_ACCESS_AUD: AUDIENCE },
+      { nowMs: () => nowMs, jwksCache: new JwksCache(), fetcher: issuer.fetcher },
+    );
+    const env: Env = {
+      K_GW_HEX: "ab".repeat(32),
+      EDGE_ISSUE_TOKEN: "legacy-token",
+      WAKE_GATE_DO: createStubDoNamespace(),
+      SIGNAL_BOX_DO: createStubDoNamespace(),
+      DEVICE_REGISTRY_DO: createMemoryDoNamespace(doInst),
+    };
+
+    const jwt = await issuer.issueJwt("user-bob", "bob@example.com");
+    const device = await createDeviceKey();
+    const enrollRes = await worker.fetch(
+      new Request(`${ORIGIN}/v1/enroll`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Cf-Access-Jwt-Assertion": jwt },
+        body: JSON.stringify(await device.buildEnrollBody(nowMs, "e".repeat(32))),
+      }),
+      env,
+    );
+    assert.equal(enrollRes.status, 201);
+
+    // Sign an empty body, then send a tampered JSON body alongside Upgrade: websocket.
+    const emptyBodyPopHeaders = await device.signHeaders("POST", "/v1/ticket/issue", "", nowMs, "f".repeat(32));
+    const tamperedBody = JSON.stringify({
+      fcmToken: "fcm-tampered",
+      targetDeviceId: "1".repeat(64),
+      callerAuthPubHash: "2".repeat(64),
+      ttlSec: 3600,
+    });
+    const tamperedRes = await worker.fetch(
+      new Request(`${ORIGIN}/v1/ticket/issue`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Upgrade: "websocket",
+          ...emptyBodyPopHeaders,
+        },
+        body: tamperedBody,
+      }),
+      env,
+    );
+    assert.equal(tamperedRes.status, 401);
+  });
+
+  it("rejects partial PoP headers with 401 even when valid Authorization: Bearer is present", async () => {
+    const nowMs = Date.now();
+    const store = new Map<string, unknown>();
+    const state: DeviceRegistryStateLike = {
+      storage: {
+        async get<T>(k: string) {
+          const v = store.get(k);
+          return v === undefined ? undefined : (structuredClone(v) as T);
+        },
+        async put(k: string, v: unknown) {
+          store.set(k, structuredClone(v));
+        },
+      },
+    };
+    const issuer = await createAccessIssuer(nowMs);
+    const doInst = new DeviceRegistryDO(
+      state,
+      { CF_ACCESS_TEAM_DOMAIN: TEAM_DOMAIN, CF_ACCESS_AUD: AUDIENCE },
+      { nowMs: () => nowMs, jwksCache: new JwksCache(), fetcher: issuer.fetcher },
+    );
+    const env: Env = {
+      EDGE_ISSUE_TOKEN: "legacy-token",
+      WAKE_GATE_DO: createStubDoNamespace(),
+      SIGNAL_BOX_DO: createStubDoNamespace(),
+      DEVICE_REGISTRY_DO: createMemoryDoNamespace(doInst),
+    };
+
+    const res = await worker.fetch(
+      new Request(`${ORIGIN}/health`, {
+        method: "GET",
+        headers: {
+          "X-Coval-Device-Id": "a".repeat(64),
+          Authorization: "Bearer legacy-token",
+        },
+      }),
+      env,
+    );
+    assert.equal(res.status, 401);
+  });
 });

@@ -29,14 +29,24 @@ function toStandardBase64(bytes: Uint8Array): string {
   return btoa(bin);
 }
 
-export async function verifyDevicePopAuth(
+export interface ParsedDevicePopHeaders {
+  deviceId: string;
+  alg: string;
+  timestampMs: number;
+  nonceHex: string;
+  signatureB64Url: string;
+}
+
+export type DevicePopHeaderCheck =
+  | { ok: true; parsed: ParsedDevicePopHeaders }
+  | { ok: false; response: Response };
+
+export function validateDevicePopHeaders(
   request: Request,
-  pathname: string,
-  bodyBytes: Uint8Array,
   deviceRegistryDo?: DurableObjectNamespace,
-): Promise<Response | null> {
+): DevicePopHeaderCheck {
   if (!deviceRegistryDo) {
-    return secureJson({ error: "device_registry_not_configured" }, 503);
+    return { ok: false, response: secureJson({ error: "device_registry_not_configured" }, 503) };
   }
   const deviceId = request.headers.get("x-coval-device-id")?.trim() ?? "";
   const alg = request.headers.get("x-coval-key-alg")?.trim() ?? "";
@@ -44,11 +54,33 @@ export async function verifyDevicePopAuth(
   const nonceHex = request.headers.get("x-coval-nonce")?.trim() ?? "";
   const signatureB64Url = request.headers.get("x-coval-signature")?.trim() ?? "";
   if (!deviceId || !alg || !/^\d+$/.test(tsRaw) || !nonceHex || !signatureB64Url) {
-    return secureJson({ error: "invalid_device_auth_headers" }, 401);
+    return { ok: false, response: secureJson({ error: "invalid_device_auth_headers" }, 401) };
   }
   const timestampMs = Number(tsRaw);
   if (!Number.isSafeInteger(timestampMs)) {
-    return secureJson({ error: "invalid_device_auth_headers" }, 401);
+    return { ok: false, response: secureJson({ error: "invalid_device_auth_headers" }, 401) };
+  }
+  return {
+    ok: true,
+    parsed: { deviceId, alg, timestampMs, nonceHex, signatureB64Url },
+  };
+}
+
+export async function verifyDevicePopAuth(
+  request: Request,
+  pathname: string,
+  bodyBytes: Uint8Array,
+  deviceRegistryDo?: DurableObjectNamespace,
+  preValidated?: ParsedDevicePopHeaders,
+): Promise<Response | null> {
+  let parsed = preValidated;
+  if (!parsed) {
+    const checked = validateDevicePopHeaders(request, deviceRegistryDo);
+    if (!checked.ok) return checked.response;
+    parsed = checked.parsed;
+  }
+  if (!deviceRegistryDo) {
+    return secureJson({ error: "device_registry_not_configured" }, 503);
   }
 
   const doHeaders: Record<string, string> = { "Content-Type": "application/json" };
@@ -64,11 +96,11 @@ export async function verifyDevicePopAuth(
         method: request.method.toUpperCase(),
         path: pathname,
         bodyB64: toStandardBase64(bodyBytes),
-        deviceId,
-        alg,
-        timestampMs,
-        nonceHex,
-        signatureB64Url,
+        deviceId: parsed.deviceId,
+        alg: parsed.alg,
+        timestampMs: parsed.timestampMs,
+        nonceHex: parsed.nonceHex,
+        signatureB64Url: parsed.signatureB64Url,
       }),
     }),
   );
