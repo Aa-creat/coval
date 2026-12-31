@@ -30,7 +30,10 @@ public static class WindowsWifiDirectConnector
             Directory.CreateDirectory(Path.GetDirectoryName(DiagPath)!);
             File.AppendAllText(DiagPath, $"[{DateTime.Now:HH:mm:ss}] [P2P] {msg}{Environment.NewLine}");
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Trace.TraceWarning($"[P2P] LogDiag write failed: {ex.GetType().Name}: {ex.Message}");
+        }
     }
 
     public static WifiDirectPeerCredentials? TryParseBlePayload(byte[] raw)
@@ -140,7 +143,10 @@ public static class WindowsWifiDirectConnector
                     using var cleanupCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                     await DeleteProfileAsync(creds.Ssid, cleanupCts.Token).ConfigureAwait(false);
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    Trace.TraceWarning($"[P2P] Cleanup DeleteProfileAsync failed: {ex.GetType().Name}: {ex.Message}");
+                }
             }
         }
     }
@@ -167,7 +173,10 @@ public static class WindowsWifiDirectConnector
         {
             _ = await RunNetshCaptureAsync(["wlan", "disconnect"], ct).ConfigureAwait(false);
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Trace.TraceWarning($"[P2P] netsh wlan disconnect failed: {ex.GetType().Name}: {ex.Message}");
+        }
         using var cleanupCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         await DeleteProfileAsync(ssid, cleanupCts.Token).ConfigureAwait(false);
     }
@@ -198,10 +207,17 @@ public static class WindowsWifiDirectConnector
             }
             finally
             {
-                try { File.Delete(path); } catch { }
+                try { File.Delete(path); }
+                catch (Exception ex)
+                {
+                    Trace.TraceWarning($"[P2P] Temp profile delete failed: {ex.GetType().Name}: {ex.Message}");
+                }
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Trace.TraceWarning($"[P2P] ZeroAndDeleteTempFile failed: {ex.GetType().Name}: {ex.Message}");
+        }
     }
 
     private static string? FindDirectGroupIpv4()
@@ -219,7 +235,10 @@ public static class WindowsWifiDirectConnector
                 }
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Trace.TraceWarning($"[P2P] FindDirectGroupIpv4 failed: {ex.GetType().Name}: {ex.Message}");
+        }
         return null;
     }
 
