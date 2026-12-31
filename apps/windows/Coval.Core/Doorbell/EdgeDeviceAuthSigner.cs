@@ -49,10 +49,25 @@ public static class EdgeDeviceAuthSigner
     {
         if (string.IsNullOrEmpty(path) || path[0] != '/') return false;
         if (path.Contains("..", StringComparison.Ordinal)) return false;
-        foreach (char c in path)
+        for (int i = 0; i < path.Length; i++)
         {
+            char c = path[i];
             if (c <= 0x20 || c >= 0x7F || c is '?' or '#' or '\\')
                 return false;
+            if (c == '%')
+            {
+                if (i + 2 >= path.Length) return false;
+                int hi = HexDigitValue(path[i + 1]);
+                int lo = HexDigitValue(path[i + 2]);
+                if (hi < 0 || lo < 0) return false;
+                int decoded = (hi << 4) | lo;
+                if (decoded <= 0x20 || decoded >= 0x7F ||
+                    decoded is '.' or '/' or '\\' or '?' or '#' or '%')
+                {
+                    return false;
+                }
+                i += 2;
+            }
         }
         return true;
     }
@@ -139,7 +154,12 @@ public static class EdgeDeviceAuthSigner
             return new EdgeDeviceAuthVerifyResult(false, "unsupported_algorithm");
         if (!IsLowerHex(headers.NonceHex, 32))
             return new EdgeDeviceAuthVerifyResult(false, "invalid_nonce");
-        if (headers.TimestampMs <= 0 || Math.Abs(nowMs - headers.TimestampMs) > maxClockSkewMs)
+        if (maxClockSkewMs < 0 || headers.TimestampMs <= 0)
+            return new EdgeDeviceAuthVerifyResult(false, "timestamp_out_of_window");
+        ulong skewDiff = nowMs >= headers.TimestampMs
+            ? unchecked((ulong)nowMs - (ulong)headers.TimestampMs)
+            : unchecked((ulong)headers.TimestampMs - (ulong)nowMs);
+        if (skewDiff > (ulong)maxClockSkewMs)
             return new EdgeDeviceAuthVerifyResult(false, "timestamp_out_of_window");
         if (expectedSpkiBytes.IsEmpty)
             return new EdgeDeviceAuthVerifyResult(false, "invalid_public_key");
@@ -195,6 +215,14 @@ public static class EdgeDeviceAuthSigner
         return Convert.ToHexString(raw).ToLowerInvariant();
     }
 
+    private static int HexDigitValue(char c) => c switch
+    {
+        >= '0' and <= '9' => c - '0',
+        >= 'a' and <= 'f' => c - 'a' + 10,
+        >= 'A' and <= 'F' => c - 'A' + 10,
+        _ => -1,
+    };
+
     private static bool IsLowerHex(string? s, int exactLen)
     {
         if (string.IsNullOrEmpty(s) || s.Length != exactLen) return false;
@@ -234,7 +262,10 @@ public static class EdgeDeviceAuthSigner
         if (mod > 0) padded += new string('=', 4 - mod);
         try
         {
-            bytes = Convert.FromBase64String(padded);
+            byte[] decoded = Convert.FromBase64String(padded);
+            if (!string.Equals(ToBase64Url(decoded), input, StringComparison.Ordinal))
+                return false;
+            bytes = decoded;
             return true;
         }
         catch (FormatException)

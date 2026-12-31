@@ -28,7 +28,7 @@ public sealed class EdgeDeviceAuthSignerTests
     }
 
     [Fact]
-    public void Verify_RejectsTamperedMethodPathBodySkewAndDeviceMismatch()
+    public void Verify_RejectsTamperedMethodPathBodySkewOverflowNonCanonicalB64AndDeviceMismatch()
     {
         using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         using ECDsa otherKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -42,11 +42,15 @@ public sealed class EdgeDeviceAuthSignerTests
         Assert.Equal("invalid_signature", EdgeDeviceAuthSigner.Verify(headers, "POST", "/v1/signal/def", body, spki, nowMs).ErrorCode);
         Assert.Equal("invalid_signature", EdgeDeviceAuthSigner.Verify(headers, "POST", "/v1/signal/abc", Encoding.UTF8.GetBytes("tampered"), spki, nowMs).ErrorCode);
         Assert.Equal("timestamp_out_of_window", EdgeDeviceAuthSigner.Verify(headers, "POST", "/v1/signal/abc", body, spki, nowMs + 400_000).ErrorCode);
+        Assert.Equal("timestamp_out_of_window", EdgeDeviceAuthSigner.Verify(headers, "POST", "/v1/signal/abc", body, spki, nowMs, maxClockSkewMs: -1).ErrorCode);
+        Assert.Equal("timestamp_out_of_window", EdgeDeviceAuthSigner.Verify(headers, "POST", "/v1/signal/abc", body, spki, long.MinValue).ErrorCode);
         Assert.Equal("device_id_mismatch", EdgeDeviceAuthSigner.Verify(headers, "POST", "/v1/signal/abc", body, otherKey.ExportSubjectPublicKeyInfo(), nowMs).ErrorCode);
+        // RFC 4648 §3.5: non-canonical Base64Url ("AB" has non-zero unused trailing bits vs canonical "AA").
+        Assert.Equal("invalid_signature_encoding", EdgeDeviceAuthSigner.Verify(headers with { SignatureB64Url = "AB" }, "POST", "/v1/signal/abc", body, spki, nowMs).ErrorCode);
     }
 
     [Fact]
-    public void BuildCanonicalString_RejectsInvalidPathsAndUppercaseNonce()
+    public void BuildCanonicalString_RejectsInvalidAndPercentEncodedPathsAndUppercaseNonce()
     {
         string deviceId = new('a', 64);
         string validNonce = "0123456789abcdef0123456789abcdef";
@@ -56,6 +60,11 @@ public sealed class EdgeDeviceAuthSignerTests
         Assert.EndsWith("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", canonical, StringComparison.Ordinal);
 
         Assert.Throws<ArgumentException>(() => EdgeDeviceAuthSigner.BuildCanonicalString("GET", "/v1/../wake", deviceId, "ES256", 1000, validNonce, ReadOnlySpan<byte>.Empty));
+        Assert.Throws<ArgumentException>(() => EdgeDeviceAuthSigner.BuildCanonicalString("GET", "/v1/%2e%2e/wake", deviceId, "ES256", 1000, validNonce, ReadOnlySpan<byte>.Empty));
+        Assert.Throws<ArgumentException>(() => EdgeDeviceAuthSigner.BuildCanonicalString("GET", "/v1/%2Fwake", deviceId, "ES256", 1000, validNonce, ReadOnlySpan<byte>.Empty));
+        Assert.Throws<ArgumentException>(() => EdgeDeviceAuthSigner.BuildCanonicalString("GET", "/v1/%5cwake", deviceId, "ES256", 1000, validNonce, ReadOnlySpan<byte>.Empty));
+        Assert.Throws<ArgumentException>(() => EdgeDeviceAuthSigner.BuildCanonicalString("GET", "/v1/wake%2", deviceId, "ES256", 1000, validNonce, ReadOnlySpan<byte>.Empty));
+        Assert.Throws<ArgumentException>(() => EdgeDeviceAuthSigner.BuildCanonicalString("GET", "/v1/wake%ZZ", deviceId, "ES256", 1000, validNonce, ReadOnlySpan<byte>.Empty));
         Assert.Throws<ArgumentException>(() => EdgeDeviceAuthSigner.BuildCanonicalString("GET", "/v1/wake?a=1", deviceId, "ES256", 1000, validNonce, ReadOnlySpan<byte>.Empty));
         Assert.Throws<ArgumentException>(() => EdgeDeviceAuthSigner.BuildCanonicalString("GET", "/v1/wake\r\nX: 1", deviceId, "ES256", 1000, validNonce, ReadOnlySpan<byte>.Empty));
         Assert.Throws<ArgumentException>(() => EdgeDeviceAuthSigner.BuildCanonicalString("GET", "/v1/wake", deviceId, "ES256", 1000, validNonce.ToUpperInvariant(), ReadOnlySpan<byte>.Empty));

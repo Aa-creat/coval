@@ -35,7 +35,7 @@ class EdgeDeviceAuthSignerTest {
     }
 
     @Test
-    fun verifyRejectsTamperedMethodPathBodySkewAndDeviceMismatch() {
+    fun verifyRejectsTamperedMethodPathBodySkewOverflowNonCanonicalB64AndDeviceMismatch() {
         val kp = generateEcP256()
         val other = generateEcP256()
         val spki = kp.public.encoded
@@ -48,11 +48,15 @@ class EdgeDeviceAuthSignerTest {
         assertEquals("invalid_signature", EdgeDeviceAuthSigner.verify(headers, "POST", "/v1/signal/def", body, spki, nowMs).errorCode)
         assertEquals("invalid_signature", EdgeDeviceAuthSigner.verify(headers, "POST", "/v1/signal/abc", "tampered".toByteArray(), spki, nowMs).errorCode)
         assertEquals("timestamp_out_of_window", EdgeDeviceAuthSigner.verify(headers, "POST", "/v1/signal/abc", body, spki, nowMs + 400_000L).errorCode)
+        assertEquals("timestamp_out_of_window", EdgeDeviceAuthSigner.verify(headers, "POST", "/v1/signal/abc", body, spki, nowMs, maxClockSkewMs = -1L).errorCode)
+        assertEquals("timestamp_out_of_window", EdgeDeviceAuthSigner.verify(headers, "POST", "/v1/signal/abc", body, spki, Long.MIN_VALUE).errorCode)
         assertEquals("device_id_mismatch", EdgeDeviceAuthSigner.verify(headers, "POST", "/v1/signal/abc", body, other.public.encoded, nowMs).errorCode)
+        // RFC 4648 §3.5: non-canonical Base64Url ("AB" has non-zero unused trailing bits vs canonical "AA").
+        assertEquals("invalid_signature_encoding", EdgeDeviceAuthSigner.verify(headers.copy(signatureB64Url = "AB"), "POST", "/v1/signal/abc", body, spki, nowMs).errorCode)
     }
 
     @Test
-    fun buildCanonicalStringMatchesEmptySha256AndRejectsInvalidPaths() {
+    fun buildCanonicalStringMatchesEmptySha256AndRejectsInvalidAndPercentEncodedPaths() {
         val deviceId = "a".repeat(64)
         val nonce = "0123456789abcdef0123456789abcdef"
 
@@ -61,7 +65,18 @@ class EdgeDeviceAuthSignerTest {
         )
         assertTrue(canonical.endsWith("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"))
 
-        listOf("/v1/../wake", "/v1/wake?a=1", "/v1/wake#frag", "/v1/wake\r\nX: 1", "v1/wake").forEach { bad ->
+        listOf(
+            "/v1/../wake",
+            "/v1/%2e%2e/wake",
+            "/v1/%2Fwake",
+            "/v1/%5cwake",
+            "/v1/wake%2",
+            "/v1/wake%ZZ",
+            "/v1/wake?a=1",
+            "/v1/wake#frag",
+            "/v1/wake\r\nX: 1",
+            "v1/wake",
+        ).forEach { bad ->
             var threw = false
             try {
                 EdgeDeviceAuthSigner.buildCanonicalString("GET", bad, deviceId, "ES256", 1000L, nonce, ByteArray(0))
@@ -69,6 +84,17 @@ class EdgeDeviceAuthSignerTest {
                 threw = true
             }
             assertTrue("Expected rejection for $bad", threw)
+        }
+    }
+
+    @Test
+    fun derToIeeeP1363RejectsTrailingBytesNegativeIntegerAndNonMinimalLeadingZero() {
+        listOf(
+            byteArrayOf(0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x99.toByte()),
+            byteArrayOf(0x30, 0x06, 0x02, 0x01, 0x80.toByte(), 0x02, 0x01, 0x01),
+            byteArrayOf(0x30, 0x07, 0x02, 0x02, 0x00, 0x01, 0x02, 0x01, 0x01),
+        ).forEach { badDer ->
+            assertTrue(runCatching { EdgeDeviceAuthSigner.derToIeeeP1363(badDer, 32) }.isFailure)
         }
     }
 

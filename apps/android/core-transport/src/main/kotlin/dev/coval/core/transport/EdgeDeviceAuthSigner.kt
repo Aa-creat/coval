@@ -7,7 +7,6 @@ import java.security.SecureRandom
 import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
-import kotlin.math.abs
 
 data class EdgeDeviceRequestHeaders(
     val deviceId: String,
@@ -49,6 +48,7 @@ object EdgeDeviceAuthSigner {
 
     private val ALLOWED_METHODS = setOf("GET", "POST", "PUT", "DELETE", "PATCH")
     private val BASE64URL_REGEX = Regex("^[A-Za-z0-9_-]+$")
+    private val HEX_CHARS = "0123456789abcdef".toCharArray()
     private val RNG = SecureRandom()
 
     fun isValidMethod(method: String?): Boolean =
@@ -57,14 +57,32 @@ object EdgeDeviceAuthSigner {
     fun isValidPath(path: String?): Boolean {
         if (path.isNullOrEmpty() || path[0] != '/') return false
         if (path.contains("..")) return false
-        for (c in path) {
+        var i = 0
+        while (i < path.length) {
+            val c = path[i]
             if (c.code <= 0x20 || c.code >= 0x7F || c == '?' || c == '#' || c == '\\') return false
+            if (c == '%') {
+                if (i + 2 >= path.length) return false
+                val hi = hexDigitValue(path[i + 1])
+                val lo = hexDigitValue(path[i + 2])
+                if (hi < 0 || lo < 0) return false
+                val decoded = (hi shl 4) or lo
+                if (decoded <= 0x20 || decoded >= 0x7F ||
+                    decoded == '.'.code || decoded == '/'.code || decoded == '\\'.code ||
+                    decoded == '?'.code || decoded == '#'.code || decoded == '%'.code
+                ) {
+                    return false
+                }
+                i += 3
+                continue
+            }
+            i++
         }
         return true
     }
 
     fun computeBodySha256Hex(body: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(body).joinToString("") { "%02x".format(it) }
+        toLowerHex(MessageDigest.getInstance("SHA-256").digest(body))
 
     fun buildCanonicalString(
         method: String,
@@ -128,7 +146,15 @@ object EdgeDeviceAuthSigner {
         if (!isLowerHex(headers.deviceId, 64)) return EdgeDeviceAuthVerifyResult(false, "invalid_device_id")
         if (!EdgeEnrollmentCodec.isSupportedAlgorithm(headers.alg)) return EdgeDeviceAuthVerifyResult(false, "unsupported_algorithm")
         if (!isLowerHex(headers.nonceHex, 32)) return EdgeDeviceAuthVerifyResult(false, "invalid_nonce")
-        if (headers.timestampMs <= 0 || abs(nowMs - headers.timestampMs) > maxClockSkewMs) {
+        if (maxClockSkewMs < 0 || headers.timestampMs <= 0) {
+            return EdgeDeviceAuthVerifyResult(false, "timestamp_out_of_window")
+        }
+        val skewDiff = if (nowMs >= headers.timestampMs) {
+            nowMs.toULong() - headers.timestampMs.toULong()
+        } else {
+            headers.timestampMs.toULong() - nowMs.toULong()
+        }
+        if (skewDiff > maxClockSkewMs.toULong()) {
             return EdgeDeviceAuthVerifyResult(false, "timestamp_out_of_window")
         }
         if (expectedSpkiBytes.isEmpty()) return EdgeDeviceAuthVerifyResult(false, "invalid_public_key")
@@ -172,7 +198,24 @@ object EdgeDeviceAuthSigner {
     fun generateNonceHex(): String {
         val raw = ByteArray(16)
         RNG.nextBytes(raw)
-        return raw.joinToString("") { "%02x".format(it) }
+        return toLowerHex(raw)
+    }
+
+    private fun toLowerHex(bytes: ByteArray): String {
+        val chars = CharArray(bytes.size * 2)
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xFF
+            chars[i * 2] = HEX_CHARS[v ushr 4]
+            chars[i * 2 + 1] = HEX_CHARS[v and 0x0F]
+        }
+        return String(chars)
+    }
+
+    private fun hexDigitValue(c: Char): Int = when (c) {
+        in '0'..'9' -> c - '0'
+        in 'a'..'f' -> c - 'a' + 10
+        in 'A'..'F' -> c - 'A' + 10
+        else -> -1
     }
 
     private fun isLowerHex(s: String?, exactLen: Int): Boolean {
@@ -186,7 +229,8 @@ object EdgeDeviceAuthSigner {
     private fun decodeBase64Url(input: String): ByteArray? {
         if (input.isEmpty() || !BASE64URL_REGEX.matches(input)) return null
         return try {
-            Base64.getUrlDecoder().decode(input)
+            val decoded = Base64.getUrlDecoder().decode(input)
+            if (Base64.getUrlEncoder().withoutPadding().encodeToString(decoded) != input) null else decoded
         } catch (_: IllegalArgumentException) {
             null
         }
@@ -194,18 +238,38 @@ object EdgeDeviceAuthSigner {
 
     internal fun derToIeeeP1363(der: ByteArray, partLen: Int): ByteArray {
         require(der.size >= 8 && der[0].toInt() == 0x30) { "Invalid DER ECDSA signature" }
-        var offset = 2
-        if ((der[1].toInt() and 0x80) != 0) {
-            val lenBytes = der[1].toInt() and 0x7F
-            offset = 2 + lenBytes
+        val seqLenByte = der[1].toInt() and 0xFF
+        val seqContentStart: Int
+        val seqLen: Int
+        if ((seqLenByte and 0x80) == 0) {
+            seqLen = seqLenByte
+            seqContentStart = 2
+        } else {
+            val lenBytes = seqLenByte and 0x7F
+            require(lenBytes in 1..2 && 2 + lenBytes <= der.size) { "Invalid DER sequence length" }
+            var parsedLen = 0
+            for (i in 0 until lenBytes) {
+                val b = der[2 + i].toInt() and 0xFF
+                if (i == 0 && b == 0) throw IllegalArgumentException("Non-minimal DER sequence length")
+                parsedLen = (parsedLen shl 8) or b
+            }
+            require(parsedLen >= 128) { "Non-minimal DER sequence length" }
+            seqLen = parsedLen
+            seqContentStart = 2 + lenBytes
         }
-        require(der[offset].toInt() == 0x02) { "Expected DER integer r" }
+        require(seqContentStart + seqLen == der.size) { "DER sequence length mismatch" }
+
+        var offset = seqContentStart
+        require(offset + 2 <= der.size && der[offset].toInt() == 0x02) { "Expected DER integer r" }
         val rLen = der[offset + 1].toInt() and 0xFF
+        require(rLen > 0 && (rLen and 0x80) == 0 && offset + 2 + rLen <= der.size) { "Invalid DER integer r length" }
         val rStart = offset + 2
-        val sTag = rStart + rLen
-        require(der[sTag].toInt() == 0x02) { "Expected DER integer s" }
-        val sLen = der[sTag + 1].toInt() and 0xFF
-        val sStart = sTag + 2
+        offset = rStart + rLen
+
+        require(offset + 2 <= der.size && der[offset].toInt() == 0x02) { "Expected DER integer s" }
+        val sLen = der[offset + 1].toInt() and 0xFF
+        require(sLen > 0 && (sLen and 0x80) == 0 && offset + 2 + sLen == der.size) { "Invalid DER integer s length" }
+        val sStart = offset + 2
 
         val out = ByteArray(partLen * 2)
         copyUnsignedInt(der, rStart, rLen, out, 0, partLen)
@@ -214,9 +278,14 @@ object EdgeDeviceAuthSigner {
     }
 
     private fun copyUnsignedInt(src: ByteArray, srcOff: Int, srcLen: Int, dst: ByteArray, dstOff: Int, dstLen: Int) {
+        require(srcLen > 0) { "Empty DER integer" }
+        val first = src[srcOff].toInt() and 0xFF
+        require((first and 0x80) == 0) { "Negative DER integer" }
         var off = srcOff
         var len = srcLen
-        while (len > 0 && src[off].toInt() == 0) {
+        if (first == 0 && len > 1) {
+            val second = src[srcOff + 1].toInt() and 0xFF
+            require((second and 0x80) != 0) { "Non-minimal leading zero in DER integer" }
             off++
             len--
         }
