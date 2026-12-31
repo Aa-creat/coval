@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -23,11 +24,14 @@ public sealed class MutualSasPairingStateMachine
     public const string SasDomainPrefix = "coval-sas-v5";
     public const long DefaultPairingTimeoutMs = 120_000L;
     public const int MinPairSecretBytes = 32;
+    public const int MaxFailedAttempts = 5;
 
     private string? _expectedSasCode;
     private string? _localDeviceId;
     private string? _remoteDeviceId;
+    private long _startedAtMs;
     private long _expiresAtMs;
+    private int _failedAttempts;
     private bool _localConfirmed;
     private bool _remoteConfirmed;
 
@@ -47,6 +51,20 @@ public sealed class MutualSasPairingStateMachine
             throw new ArgumentException($"pairSecret must be at least {MinPairSecretBytes} bytes.", nameof(pairSecret));
         }
 
+        bool allZero = true;
+        for (int i = 0; i < pairSecret.Length; i++)
+        {
+            if (pairSecret[i] != 0)
+            {
+                allZero = false;
+                break;
+            }
+        }
+        if (allZero)
+        {
+            throw new ArgumentException("pairSecret must not be all zeros.", nameof(pairSecret));
+        }
+
         if (string.IsNullOrWhiteSpace(deviceIdA) || string.IsNullOrWhiteSpace(deviceIdB))
         {
             throw new ArgumentException("Device IDs must be non-empty.");
@@ -59,20 +77,39 @@ public sealed class MutualSasPairingStateMachine
 
         var id1 = deviceIdA.Trim();
         var id2 = deviceIdB.Trim();
+        var nonce = sessionNonce.Trim();
+
+        if (string.Equals(id1, id2, StringComparison.Ordinal))
+        {
+            throw new ArgumentException("Device IDs must be distinct.");
+        }
+
+        if (id1.Contains('|') || id2.Contains('|') || nonce.Contains('|'))
+        {
+            throw new ArgumentException("Device IDs and sessionNonce must not contain '|'.");
+        }
+
         var (first, second) = string.CompareOrdinal(id1, id2) <= 0 ? (id1, id2) : (id2, id1);
-        var transcript = $"{SasDomainPrefix}|{first}|{second}|{sessionNonce.Trim()}";
+        var transcript = $"{SasDomainPrefix}|{first}|{second}|{nonce}";
         var transcriptBytes = Encoding.UTF8.GetBytes(transcript);
 
         Span<byte> mac = stackalloc byte[32];
-        HMACSHA256.HashData(pairSecret, transcriptBytes, mac);
+        try
+        {
+            HMACSHA256.HashData(pairSecret, transcriptBytes, mac);
 
-        uint value =
-            ((uint)(mac[0] & 0x7F) << 24) |
-            ((uint)mac[1] << 16) |
-            ((uint)mac[2] << 8) |
-            mac[3];
-        var code = value % 1_000_000u;
-        return code.ToString("D6");
+            uint value =
+                ((uint)(mac[0] & 0x7F) << 24) |
+                ((uint)mac[1] << 16) |
+                ((uint)mac[2] << 8) |
+                mac[3];
+            var code = value % 1_000_000u;
+            return code.ToString("D6", CultureInfo.InvariantCulture);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(mac);
+        }
     }
 
     public static bool ConstantTimeEqualsSas(string? a, string? b)
@@ -84,9 +121,16 @@ public sealed class MutualSasPairingStateMachine
 
         Span<byte> ba = stackalloc byte[6];
         Span<byte> bb = stackalloc byte[6];
-        if (Encoding.ASCII.GetBytes(a, ba) != 6 || Encoding.ASCII.GetBytes(b, bb) != 6)
+        for (int i = 0; i < 6; i++)
         {
-            return false;
+            char ca = a[i];
+            char cb = b[i];
+            if (ca < '0' || ca > '9' || cb < '0' || cb > '9')
+            {
+                return false;
+            }
+            ba[i] = (byte)ca;
+            bb[i] = (byte)cb;
         }
 
         return CryptographicOperations.FixedTimeEquals(ba, bb);
@@ -100,21 +144,23 @@ public sealed class MutualSasPairingStateMachine
         long nowMs,
         long timeoutMs = DefaultPairingTimeoutMs)
     {
-        if (State == MutualSasState.Revoked)
+        if (State != MutualSasState.Idle)
         {
-            throw new InvalidOperationException("Cannot start pairing on a revoked state machine.");
+            throw new InvalidOperationException($"Cannot start pairing from state {State}.");
         }
 
-        if (nowMs <= 0 || timeoutMs <= 0)
+        if (nowMs <= 0 || timeoutMs <= 0 || timeoutMs > long.MaxValue - nowMs)
         {
-            throw new ArgumentOutOfRangeException(nameof(timeoutMs), "nowMs and timeoutMs must be positive.");
+            throw new ArgumentOutOfRangeException(nameof(timeoutMs), "nowMs and timeoutMs must be positive without overflow.");
         }
 
         var sas = DeriveSixDigitSas(pairSecret, localDeviceId, remoteDeviceId, sessionNonce);
         _expectedSasCode = sas;
         _localDeviceId = localDeviceId.Trim();
         _remoteDeviceId = remoteDeviceId.Trim();
-        _expiresAtMs = checked(nowMs + timeoutMs);
+        _startedAtMs = nowMs;
+        _expiresAtMs = nowMs + timeoutMs;
+        _failedAttempts = 0;
         _localConfirmed = false;
         _remoteConfirmed = false;
         State = MutualSasState.AwaitingMutualConfirm;
@@ -138,6 +184,11 @@ public sealed class MutualSasPairingStateMachine
             throw new ArgumentOutOfRangeException(nameof(nowMs), "nowMs must be positive.");
         }
 
+        if (State == MutualSasState.Revoked && LastRevocation is not null)
+        {
+            return LastRevocation;
+        }
+
         var cleanReason = string.IsNullOrWhiteSpace(reason) ? "unpaired" : reason.Trim();
         var notice = new SasRevocationNotice(
             _localDeviceId ?? string.Empty,
@@ -149,6 +200,8 @@ public sealed class MutualSasPairingStateMachine
         _expectedSasCode = null;
         _localConfirmed = false;
         _remoteConfirmed = false;
+        _failedAttempts = 0;
+        _startedAtMs = 0;
         _expiresAtMs = 0;
         State = MutualSasState.Revoked;
         LastRevocation = notice;
@@ -167,7 +220,8 @@ public sealed class MutualSasPairingStateMachine
 
         if (State == MutualSasState.Paired)
         {
-            return true;
+            error = "already_paired";
+            return false;
         }
 
         if (State != MutualSasState.AwaitingMutualConfirm || _expectedSasCode is null)
@@ -176,18 +230,28 @@ public sealed class MutualSasPairingStateMachine
             return false;
         }
 
+        if (nowMs <= 0 || nowMs < _startedAtMs)
+        {
+            error = "invalid_timestamp";
+            return false;
+        }
+
         if (nowMs > _expiresAtMs)
         {
-            _expectedSasCode = null;
-            _localConfirmed = false;
-            _remoteConfirmed = false;
-            State = MutualSasState.Idle;
+            ResetToIdle();
             error = "pairing_expired";
             return false;
         }
 
         if (!ConstantTimeEqualsSas(_expectedSasCode, providedSas))
         {
+            _failedAttempts++;
+            if (_failedAttempts >= MaxFailedAttempts)
+            {
+                ResetToIdle();
+                error = "sas_attempts_exceeded";
+                return false;
+            }
             error = "sas_mismatch";
             return false;
         }
@@ -205,8 +269,20 @@ public sealed class MutualSasPairingStateMachine
         {
             State = MutualSasState.Paired;
             _expectedSasCode = null;
+            _failedAttempts = 0;
         }
 
         return true;
+    }
+
+    private void ResetToIdle()
+    {
+        _expectedSasCode = null;
+        _localConfirmed = false;
+        _remoteConfirmed = false;
+        _failedAttempts = 0;
+        _startedAtMs = 0;
+        _expiresAtMs = 0;
+        State = MutualSasState.Idle;
     }
 }
