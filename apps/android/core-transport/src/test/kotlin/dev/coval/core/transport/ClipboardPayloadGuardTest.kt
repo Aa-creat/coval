@@ -10,7 +10,7 @@ class ClipboardPayloadGuardTest {
     private val nowMs = 1_770_000_000_000L
 
     @Test
-    fun evaluateOutbound_blocksSensitiveAndDisallowedMimeTypes() {
+    fun evaluateOutbound_blocksSensitiveControlCharsAndDisallowedMimeTypes() {
         val guard = ClipboardPayloadGuard()
         val data = "hello coval".toByteArray(Charsets.UTF_8)
 
@@ -25,6 +25,18 @@ class ClipboardPayloadGuardTest {
         val svg = guard.evaluateOutbound("image/svg+xml", data, isSensitive = false, nowMs = nowMs)
         assertFalse(svg.allowed)
         assertEquals("unsupported_mime_type", svg.rejectReason)
+
+        val nulMime = guard.evaluateOutbound("\u0000text/plain", data, isSensitive = false, nowMs = nowMs)
+        assertFalse(nulMime.allowed)
+        assertEquals("unsupported_mime_type", nulMime.rejectReason)
+
+        val crlfMime = guard.evaluateOutbound("text/plain\r\n", data, isSensitive = false, nowMs = nowMs)
+        assertFalse(crlfMime.allowed)
+        assertEquals("unsupported_mime_type", crlfMime.rejectReason)
+
+        val upperMime = guard.evaluateOutbound("TEXT/PLAIN; CHARSET=UTF-8", data, isSensitive = false, nowMs = nowMs)
+        assertTrue(upperMime.allowed)
+        assertEquals("text/plain", upperMime.normalizedMimeType)
     }
 
     @Test
@@ -43,6 +55,29 @@ class ClipboardPayloadGuardTest {
         val afterExpiry = guard.evaluateOutbound("text/plain", data, isSensitive = false, nowMs = nowMs + 5_000L)
         assertTrue(afterExpiry.allowed)
         assertEquals(inbound.contentSha256Hex, afterExpiry.contentSha256Hex)
+    }
+
+    @Test
+    fun recordInbound_refreshesLruOrderAndSaturatesExpiryOverflow() {
+        val guard = ClipboardPayloadGuard(echoWindowMs = 5_000L, maxEchoEntries = 2)
+        val a = "entry-a".toByteArray(Charsets.UTF_8)
+        val b = "entry-b".toByteArray(Charsets.UTF_8)
+        val c = "entry-c".toByteArray(Charsets.UTF_8)
+
+        assertTrue(guard.recordInbound("text/plain", a, nowMs).allowed)
+        assertTrue(guard.recordInbound("text/plain", b, nowMs + 10L).allowed)
+        assertTrue(guard.recordInbound("text/plain", a, nowMs + 20L).allowed)
+        assertTrue(guard.recordInbound("text/plain", c, nowMs + 30L).allowed)
+
+        assertEquals("echo_suppressed", guard.evaluateOutbound("text/plain", a, isSensitive = false, nowMs = nowMs + 40L).rejectReason)
+        assertEquals("echo_suppressed", guard.evaluateOutbound("text/plain", c, isSensitive = false, nowMs = nowMs + 40L).rejectReason)
+        assertTrue(guard.evaluateOutbound("text/plain", b, isSensitive = false, nowMs = nowMs + 40L).allowed)
+
+        val satGuard = ClipboardPayloadGuard(echoWindowMs = 5_000L)
+        assertTrue(satGuard.recordInbound("text/plain", a, Long.MAX_VALUE - 10L).allowed)
+        val suppressed = satGuard.evaluateOutbound("text/plain", a, isSensitive = false, nowMs = Long.MAX_VALUE - 1L)
+        assertFalse(suppressed.allowed)
+        assertEquals("echo_suppressed", suppressed.rejectReason)
     }
 
     @Test

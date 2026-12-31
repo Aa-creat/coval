@@ -1,6 +1,7 @@
 package dev.coval.core.transport
 
 import java.security.MessageDigest
+import java.util.Locale
 
 data class ClipboardValidationResult(
     val allowed: Boolean,
@@ -9,6 +10,10 @@ data class ClipboardValidationResult(
     val rejectReason: String?,
 )
 
+/**
+ * Validates clipboard payloads and suppresses inbound-to-outbound echo loops.
+ * Callers should supply monotonic millisecond timestamps for [nowMs].
+ */
 class ClipboardPayloadGuard(
     private val echoWindowMs: Long = DEFAULT_ECHO_WINDOW_MS,
     private val maxEchoEntries: Int = DEFAULT_MAX_ECHO_ENTRIES,
@@ -18,6 +23,7 @@ class ClipboardPayloadGuard(
         require(maxEchoEntries > 0) { "maxEchoEntries must be positive." }
     }
 
+    private val lock = Any()
     private val recentRemoteDigests = LinkedHashMap<String, Long>()
 
     fun evaluateOutbound(
@@ -43,10 +49,12 @@ class ClipboardPayloadGuard(
         }
 
         val digest = computeDigestHex(normalized, payload)
-        pruneExpired(nowMs)
-        val expiresAt = recentRemoteDigests[digest]
-        if (expiresAt != null && expiresAt > nowMs) {
-            return ClipboardValidationResult(false, normalized, digest, "echo_suppressed")
+        synchronized(lock) {
+            pruneExpiredLocked(nowMs)
+            val expiresAt = recentRemoteDigests[digest]
+            if (expiresAt != null && expiresAt > nowMs) {
+                return ClipboardValidationResult(false, normalized, digest, "echo_suppressed")
+            }
         }
 
         return ClipboardValidationResult(true, normalized, digest, null)
@@ -71,16 +79,23 @@ class ClipboardPayloadGuard(
         }
 
         val digest = computeDigestHex(normalized, payload)
-        pruneExpired(nowMs)
-        if (digest !in recentRemoteDigests && recentRemoteDigests.size >= maxEchoEntries) {
-            val oldestKey = recentRemoteDigests.keys.firstOrNull()
-            if (oldestKey != null) recentRemoteDigests.remove(oldestKey)
+        val expiresAt = if (nowMs > Long.MAX_VALUE - echoWindowMs) Long.MAX_VALUE else nowMs + echoWindowMs
+
+        synchronized(lock) {
+            pruneExpiredLocked(nowMs)
+            if (digest in recentRemoteDigests) {
+                recentRemoteDigests.remove(digest)
+            } else if (recentRemoteDigests.size >= maxEchoEntries) {
+                val oldestKey = recentRemoteDigests.keys.firstOrNull()
+                if (oldestKey != null) recentRemoteDigests.remove(oldestKey)
+            }
+            recentRemoteDigests[digest] = expiresAt
         }
-        recentRemoteDigests[digest] = nowMs + echoWindowMs
+
         return ClipboardValidationResult(true, normalized, digest, null)
     }
 
-    private fun pruneExpired(nowMs: Long) {
+    private fun pruneExpiredLocked(nowMs: Long) {
         val it = recentRemoteDigests.entries.iterator()
         while (it.hasNext()) {
             if (it.next().value <= nowMs) it.remove()
@@ -98,7 +113,10 @@ class ClipboardPayloadGuard(
 
         fun normalizeAllowedMimeType(rawMimeType: String?): String? {
             if (rawMimeType.isNullOrBlank()) return null
-            val baseType = rawMimeType.substringBefore(';').trim().lowercase()
+            for (ch in rawMimeType) {
+                if (ch < ' ' || ch == '\u007F') return null
+            }
+            val baseType = rawMimeType.substringBefore(';').trim().lowercase(Locale.ROOT)
             return if (baseType in TEXT_MIME_TYPES || baseType in IMAGE_MIME_TYPES) baseType else null
         }
 

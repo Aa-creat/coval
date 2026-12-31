@@ -9,6 +9,10 @@ public sealed record ClipboardValidationResult(
     string? ContentSha256Hex,
     string? RejectReason);
 
+/// <summary>
+/// Validates clipboard payloads and suppresses inbound-to-outbound echo loops.
+/// Callers should supply monotonic millisecond timestamps for <c>nowMs</c>.
+/// </summary>
 public sealed class ClipboardPayloadGuard
 {
     public const int MaxTextBytes = 256 * 1024;
@@ -29,10 +33,12 @@ public sealed class ClipboardPayloadGuard
         "image/webp",
     };
 
+    private readonly object _syncRoot = new();
     private readonly long _echoWindowMs;
     private readonly int _maxEchoEntries;
-    private readonly Dictionary<string, long> _recentRemoteDigests = new(StringComparer.Ordinal);
-    private readonly Queue<string> _insertionOrder = new();
+    private readonly Dictionary<string, (long ExpiresAt, LinkedListNode<string> Node)> _recentRemoteDigests =
+        new(StringComparer.Ordinal);
+    private readonly LinkedList<string> _lruOrder = new();
 
     public ClipboardPayloadGuard(
         long echoWindowMs = DefaultEchoWindowMs,
@@ -57,6 +63,10 @@ public sealed class ClipboardPayloadGuard
     public static string? NormalizeAllowedMimeType(string? rawMimeType)
     {
         if (string.IsNullOrWhiteSpace(rawMimeType)) return null;
+        foreach (var ch in rawMimeType)
+        {
+            if (ch < ' ' || ch == '\u007F') return null;
+        }
         var baseType = rawMimeType.Split(';', 2)[0].Trim().ToLowerInvariant();
         if (TextMimeTypes.Contains(baseType) || ImageMimeTypes.Contains(baseType))
         {
@@ -99,10 +109,13 @@ public sealed class ClipboardPayloadGuard
         }
 
         var digest = ComputeDigestHex(normalized, payload);
-        PruneExpired(nowMs);
-        if (_recentRemoteDigests.TryGetValue(digest, out var expiresAt) && expiresAt > nowMs)
+        lock (_syncRoot)
         {
-            return new ClipboardValidationResult(false, normalized, digest, "echo_suppressed");
+            PruneExpiredLocked(nowMs);
+            if (_recentRemoteDigests.TryGetValue(digest, out var entry) && entry.ExpiresAt > nowMs)
+            {
+                return new ClipboardValidationResult(false, normalized, digest, "echo_suppressed");
+            }
         }
 
         return new ClipboardValidationResult(true, normalized, digest, null);
@@ -136,31 +149,47 @@ public sealed class ClipboardPayloadGuard
         }
 
         var digest = ComputeDigestHex(normalized, payload);
-        PruneExpired(nowMs);
+        var expiresAt = nowMs > long.MaxValue - _echoWindowMs ? long.MaxValue : nowMs + _echoWindowMs;
 
-        if (!_recentRemoteDigests.ContainsKey(digest))
+        lock (_syncRoot)
         {
-            while (_recentRemoteDigests.Count >= _maxEchoEntries && _insertionOrder.Count > 0)
+            PruneExpiredLocked(nowMs);
+
+            if (_recentRemoteDigests.TryGetValue(digest, out var existing))
             {
-                var oldest = _insertionOrder.Dequeue();
-                _recentRemoteDigests.Remove(oldest);
+                _lruOrder.Remove(existing.Node);
+                _lruOrder.AddLast(existing.Node);
+                _recentRemoteDigests[digest] = (expiresAt, existing.Node);
             }
-            _insertionOrder.Enqueue(digest);
+            else
+            {
+                while (_recentRemoteDigests.Count >= _maxEchoEntries && _lruOrder.First is not null)
+                {
+                    var oldest = _lruOrder.First;
+                    _lruOrder.RemoveFirst();
+                    _recentRemoteDigests.Remove(oldest.Value);
+                }
+
+                var newNode = _lruOrder.AddLast(digest);
+                _recentRemoteDigests[digest] = (expiresAt, newNode);
+            }
         }
 
-        _recentRemoteDigests[digest] = checked(nowMs + _echoWindowMs);
         return new ClipboardValidationResult(true, normalized, digest, null);
     }
 
-    private void PruneExpired(long nowMs)
+    private void PruneExpiredLocked(long nowMs)
     {
-        var expired = _recentRemoteDigests
-            .Where(kv => kv.Value <= nowMs)
-            .Select(kv => kv.Key)
-            .ToList();
-        foreach (var key in expired)
+        var node = _lruOrder.First;
+        while (node is not null)
         {
-            _recentRemoteDigests.Remove(key);
+            var next = node.Next;
+            if (_recentRemoteDigests.TryGetValue(node.Value, out var entry) && entry.ExpiresAt <= nowMs)
+            {
+                _recentRemoteDigests.Remove(node.Value);
+                _lruOrder.Remove(node);
+            }
+            node = next;
         }
     }
 }
