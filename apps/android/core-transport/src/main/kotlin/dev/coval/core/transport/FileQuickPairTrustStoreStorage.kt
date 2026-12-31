@@ -1,6 +1,7 @@
 package dev.coval.core.transport
 
 import java.io.File
+import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
@@ -9,14 +10,14 @@ import java.util.Locale
 import java.util.UUID
 
 /**
- * Atomic file-backed persistence for [QuickPairTrustStore] snapshots, symmetric with Windows
- * `FileTrustStorePersistence.cs` (#173, #116, #133).
+ * Atomic file-backed [QuickPairTrustStorePersistence] for [QuickPairTrustStore] snapshots,
+ * symmetric with Windows `FileTrustStorePersistence.cs` (#173, #116, #133).
  */
 class FileQuickPairTrustStoreStorage(
     directory: File,
     trustedFileName: String = DEFAULT_TRUSTED_FILE_NAME,
     revokedFileName: String = DEFAULT_REVOKED_FILE_NAME,
-) {
+) : QuickPairTrustStorePersistence {
     private val ioGate = Any()
     val directory: File = directory.absoluteFile
     val trustedFile: File
@@ -32,11 +33,11 @@ class FileQuickPairTrustStoreStorage(
         revokedFile = File(this.directory, safeRevoked)
     }
 
-    fun saveTrusted(serializedTrusted: String) {
+    override fun saveTrusted(serializedTrusted: String) {
         writeAtomicUtf8(trustedFile, serializedTrusted)
     }
 
-    fun saveRevoked(serializedRevoked: String) {
+    override fun saveRevoked(serializedRevoked: String) {
         writeAtomicUtf8(revokedFile, serializedRevoked)
     }
 
@@ -69,7 +70,11 @@ class FileQuickPairTrustStoreStorage(
             }
             val temp = File(directory, ".${target.name}.${UUID.randomUUID().toString().lowercase(Locale.ROOT)}.tmp")
             try {
-                temp.writeText(content, StandardCharsets.UTF_8)
+                FileOutputStream(temp).use { fos ->
+                    fos.write(content.toByteArray(StandardCharsets.UTF_8))
+                    fos.flush()
+                    fos.fd.sync()
+                }
                 try {
                     Files.move(
                         temp.toPath(),
