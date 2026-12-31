@@ -5,9 +5,11 @@ compatibility_flags = ["nodejs_compat"]
 preview_urls = false
 
 [vars]
-# 部署时通过 Cloudflare Encrypted Secrets 注入（严禁明文写入）：
+# 部署时通过 Cloudflare Encrypted Secrets / Vars 注入（严禁明文写入敏感值）：
 # - K_GW_HEX (64 hex chars = 256-bit AES-GCM 主密钥)
-# - EDGE_ISSUE_TOKEN (64 hex chars = 256-bit /v1/ticket/issue 鉴权令牌)
+# - EDGE_ISSUE_TOKEN (可选过渡期 64 hex chars 共享令牌；双端迁移完成后可下线)
+# - CF_ACCESS_TEAM_DOMAIN (Cloudflare Access 团队域名，例如 <team>.cloudflareaccess.com)
+# - CF_ACCESS_AUD (Cloudflare Access 应用 AUD 标签，用于 /v1/enroll、/v1/devices、/v1/devices/revoke)
 # - 可选：FCM_SERVICE_ACCOUNT_JSON（推荐，自动 RS256 签发并内存缓存 OAuth2 Token）或 FCM_PROJECT_ID / FCM_ACCESS_TOKEN
 
 [[durable_objects.bindings]]
@@ -18,6 +20,14 @@ class_name = "WakeGateDO"
 name = "SIGNAL_BOX_DO"
 class_name = "SignalBoxDO"
 
+[[durable_objects.bindings]]
+name = "DEVICE_REGISTRY_DO"
+class_name = "DeviceRegistryDO"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["WakeGateDO", "SignalBoxDO"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["DeviceRegistryDO"]
