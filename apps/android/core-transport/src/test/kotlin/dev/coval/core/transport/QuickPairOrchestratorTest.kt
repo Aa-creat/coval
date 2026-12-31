@@ -214,4 +214,132 @@ class QuickPairOrchestratorTest {
         }
         assertTrue(selfPairRejected)
     }
+
+    @Test
+    fun initiateAndPoll_pollExhaustion_expiredStatus_algMismatch_andMissingKey_neverPersistTrust() {
+        var trustedCalled = false
+
+        val timeoutTransport = QueueTransport(
+            EdgeQuickPairHttpRawResponse(201, """{"ok":true,"requestId":"$reqId"}"""),
+            EdgeQuickPairHttpRawResponse(200, """{"ok":true,"status":"pending"}"""),
+            EdgeQuickPairHttpRawResponse(200, """{"ok":true,"status":"pending"}"""),
+            EdgeQuickPairHttpRawResponse(200, """{"ok":true,"status":"cancelled"}"""),
+        )
+        val orchTimeout = QuickPairOrchestrator(
+            EdgeQuickPairClient(defaultPopSigner = stubSigner, transport = timeoutTransport),
+            FakeKeyExchange(callerPub, responderPub, kemCt, derivedSecret),
+            sleepMs = {},
+            requestIdGenerator = { reqId },
+        )
+        val exhausted = orchTimeout.initiateAndPoll(
+            baseUrl, localId, peerId, pollIntervalMs = 0L, maxPollAttempts = 2,
+            onTrustEstablished = { _, _, _ -> trustedCalled = true },
+        )
+        assertEquals(QuickPairOrchestrationState.EXPIRED, exhausted.state)
+        assertEquals("poll_timeout", exhausted.error)
+        assertTrue(timeoutTransport.seenCalls.any { it.startsWith("POST ") && it.endsWith("/v1/pair/cancel") })
+        assertFalse(trustedCalled)
+
+        val expiredTransport = QueueTransport(
+            EdgeQuickPairHttpRawResponse(201, """{"ok":true,"requestId":"$reqId"}"""),
+            EdgeQuickPairHttpRawResponse(200, """{"ok":true,"status":"expired"}"""),
+        )
+        val orchExpired = QuickPairOrchestrator(
+            EdgeQuickPairClient(defaultPopSigner = stubSigner, transport = expiredTransport),
+            FakeKeyExchange(callerPub, responderPub, kemCt, derivedSecret),
+            sleepMs = {},
+            requestIdGenerator = { reqId },
+        )
+        val expiredRes = orchExpired.initiateAndPoll(
+            baseUrl, localId, peerId, pollIntervalMs = 0L,
+            onTrustEstablished = { _, _, _ -> trustedCalled = true },
+        )
+        assertEquals(QuickPairOrchestrationState.EXPIRED, expiredRes.state)
+        assertFalse(trustedCalled)
+
+        val missingKeyTransport = QueueTransport(
+            EdgeQuickPairHttpRawResponse(201, """{"ok":true,"requestId":"$reqId"}"""),
+            EdgeQuickPairHttpRawResponse(
+                200,
+                """{"ok":true,"status":"accepted","request":{"requestId":"$reqId","callerDeviceId":"$localId","targetDeviceId":"$peerId","alg":"X25519","status":"accepted","createdAtMs":1,"expiresAtMs":2}}""",
+            ),
+        )
+        val orchMissing = QuickPairOrchestrator(
+            EdgeQuickPairClient(defaultPopSigner = stubSigner, transport = missingKeyTransport),
+            FakeKeyExchange(callerPub, responderPub, kemCt, derivedSecret),
+            sleepMs = {},
+            requestIdGenerator = { reqId },
+        )
+        val missingRes = orchMissing.initiateAndPoll(
+            baseUrl, localId, peerId, pollIntervalMs = 0L,
+            onTrustEstablished = { _, _, _ -> trustedCalled = true },
+        )
+        assertEquals(QuickPairOrchestrationState.FAILED, missingRes.state)
+        assertEquals("missing_responder_ephemeral_key", missingRes.error)
+        assertFalse(trustedCalled)
+
+        val mismatchTransport = QueueTransport(
+            EdgeQuickPairHttpRawResponse(201, """{"ok":true,"requestId":"$reqId"}"""),
+            EdgeQuickPairHttpRawResponse(
+                200,
+                """{"ok":true,"status":"accepted","request":{"requestId":"$reqId","callerDeviceId":"$localId","targetDeviceId":"$peerId","alg":"X25519","status":"accepted","responderEphemeralPubKeyB64":"$responderPub","createdAtMs":1,"expiresAtMs":2}}""",
+            ),
+        )
+        val orchMismatch = QuickPairOrchestrator(
+            EdgeQuickPairClient(defaultPopSigner = stubSigner, transport = mismatchTransport),
+            FakeKeyExchange(callerPub, responderPub, kemCt, derivedSecret),
+            sleepMs = {},
+            requestIdGenerator = { reqId },
+        )
+        val mismatchRes = orchMismatch.initiateAndPoll(
+            baseUrl, localId, peerId, alg = EdgeQuickPairClient.ALG_X25519_MLKEM768, pollIntervalMs = 0L,
+            onTrustEstablished = { _, _, _ -> trustedCalled = true },
+        )
+        assertEquals(QuickPairOrchestrationState.FAILED, mismatchRes.state)
+        assertEquals("alg_mismatch", mismatchRes.error)
+        assertFalse(trustedCalled)
+    }
+
+    @Test
+    fun acceptPending_rejectsSelfPairAndWrongTarget() {
+        val orch = QuickPairOrchestrator(
+            EdgeQuickPairClient(defaultPopSigner = stubSigner, transport = QueueTransport()),
+            FakeKeyExchange(callerPub, responderPub, kemCt, derivedSecret),
+        )
+        val selfItem = EdgeQuickPairItem(
+            requestId = reqId,
+            callerDeviceId = localId,
+            targetDeviceId = localId,
+            alg = EdgeQuickPairClient.ALG_X25519,
+            status = "pending",
+            createdAtMs = 1L,
+            expiresAtMs = 2L,
+            callerEphemeralPubKeyB64 = callerPub,
+        )
+        var selfRejected = false
+        try {
+            orch.acceptPending(baseUrl, localId, selfItem)
+        } catch (_: IllegalArgumentException) {
+            selfRejected = true
+        }
+        assertTrue(selfRejected)
+
+        val wrongTargetItem = EdgeQuickPairItem(
+            requestId = reqId,
+            callerDeviceId = peerId,
+            targetDeviceId = "c".repeat(64),
+            alg = EdgeQuickPairClient.ALG_X25519,
+            status = "pending",
+            createdAtMs = 1L,
+            expiresAtMs = 2L,
+            callerEphemeralPubKeyB64 = callerPub,
+        )
+        var wrongTargetRejected = false
+        try {
+            orch.acceptPending(baseUrl, localId, wrongTargetItem)
+        } catch (_: IllegalArgumentException) {
+            wrongTargetRejected = true
+        }
+        assertTrue(wrongTargetRejected)
+    }
 }

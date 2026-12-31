@@ -137,6 +137,16 @@ class QuickPairOrchestrator(
 
             when (status.status ?: status.request?.status) {
                 "accepted" -> {
+                    val reportedAlg = status.request?.alg
+                    if (!reportedAlg.isNullOrBlank() && reportedAlg != alg) {
+                        return QuickPairOrchestrationResult(
+                            state = QuickPairOrchestrationState.FAILED,
+                            requestId = requestId,
+                            peerDeviceId = targetId,
+                            alg = alg,
+                            error = "alg_mismatch",
+                        )
+                    }
                     val responderPub = status.request?.responderEphemeralPubKeyB64
                     if (responderPub.isNullOrBlank()) {
                         return QuickPairOrchestrationResult(
@@ -175,6 +185,13 @@ class QuickPairOrchestrator(
                     requestId = requestId,
                     peerDeviceId = targetId,
                     alg = alg,
+                )
+                "expired" -> return QuickPairOrchestrationResult(
+                    state = QuickPairOrchestrationState.EXPIRED,
+                    requestId = requestId,
+                    peerDeviceId = targetId,
+                    alg = alg,
+                    error = status.error ?: "pair_request_expired",
                 )
             }
 
@@ -271,7 +288,7 @@ class QuickPairOrchestrator(
     ) {
         try {
             client.rejectOrCancel(baseUrl, requestId, "cancel", popSigner)
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             // Best-effort server cleanup on local cancellation or timeout.
         }
     }
