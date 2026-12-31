@@ -35,6 +35,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import dev.coval.app.media.AndroidMediaSessionHub
 import dev.coval.app.service.AndroidSynergyHub
+import dev.coval.core.media.InputEventCodec
 import kotlinx.coroutines.delay
 
 internal object RemoteImeInputBridge {
@@ -114,8 +115,9 @@ fun RemoteImeInputHost(
 }
 
 /**
- * Full-window pointer overlay that maps Android touch gestures to Windows SendInput events
- * (`mouse_abs` in [0, 65535], `mouse_btn`, `mouse_wheel`) with a 250ms deadman heartbeat
+ * Full-window pointer overlay that maps Android touch gestures to unified cross-platform
+ * `input_event` payloads (`mouse_abs` in normalized `x`/`y` + `coordSpace="norm"`,
+ * `mouse_btn` with `1=Left, 2=Right`, `mouse_wheel`) with a 250ms deadman heartbeat
  * and guaranteed `release_all` on disable or dispose.
  */
 @Composable
@@ -175,17 +177,22 @@ fun RemoteInputOverlay(
                     }
                     val offsetX = (w - videoW) * 0.5f
                     val offsetY = (h - videoH) * 0.5f
-                    fun toAbsX(px: Float): Float = (((px - offsetX) / videoW).coerceIn(0f, 1f) * 65535f)
-                    fun toAbsY(py: Float): Float = (((py - offsetY) / videoH).coerceIn(0f, 1f) * 65535f)
+                    fun toNormX(px: Float): Float = ((px - offsetX) / videoW).coerceIn(0f, 1f)
+                    fun toNormY(py: Float): Float = ((py - offsetY) / videoH).coerceIn(0f, 1f)
 
                     var leftDownSent = false
                     var lastTwoFingerY = Float.NaN
+                    val downNx = toNormX(down.position.x)
+                    val downNy = toNormY(down.position.y)
+                    var lastNx = downNx
+                    var lastNy = downNy
                     AndroidSynergyHub.sendRawControl(
                         peerId,
                         AndroidMediaSessionHub.buildInputEnvelope(
                             kind = "mouse_abs",
-                            dx = toAbsX(down.position.x),
-                            dy = toAbsY(down.position.y)
+                            x = downNx,
+                            y = downNy,
+                            coordSpace = InputEventCodec.COORD_SPACE_NORM
                         )
                     )
 
@@ -197,16 +204,37 @@ fun RemoteInputOverlay(
                                 // Quick tap -> left click
                                 AndroidSynergyHub.sendRawControl(
                                     peerId,
-                                    AndroidMediaSessionHub.buildInputEnvelope(kind = "mouse_btn", code = 0, down = true)
+                                    AndroidMediaSessionHub.buildInputEnvelope(
+                                        kind = "mouse_btn",
+                                        code = InputEventCodec.MOUSE_BUTTON_LEFT,
+                                        down = true,
+                                        x = lastNx,
+                                        y = lastNy,
+                                        coordSpace = InputEventCodec.COORD_SPACE_NORM
+                                    )
                                 )
                                 AndroidSynergyHub.sendRawControl(
                                     peerId,
-                                    AndroidMediaSessionHub.buildInputEnvelope(kind = "mouse_btn", code = 0, down = false)
+                                    AndroidMediaSessionHub.buildInputEnvelope(
+                                        kind = "mouse_btn",
+                                        code = InputEventCodec.MOUSE_BUTTON_LEFT,
+                                        down = false,
+                                        x = lastNx,
+                                        y = lastNy,
+                                        coordSpace = InputEventCodec.COORD_SPACE_NORM
+                                    )
                                 )
                             } else if (leftDownSent) {
                                 AndroidSynergyHub.sendRawControl(
                                     peerId,
-                                    AndroidMediaSessionHub.buildInputEnvelope(kind = "mouse_btn", code = 0, down = false)
+                                    AndroidMediaSessionHub.buildInputEnvelope(
+                                        kind = "mouse_btn",
+                                        code = InputEventCodec.MOUSE_BUTTON_LEFT,
+                                        down = false,
+                                        x = lastNx,
+                                        y = lastNy,
+                                        coordSpace = InputEventCodec.COORD_SPACE_NORM
+                                    )
                                 )
                             }
                             break
@@ -232,21 +260,31 @@ fun RemoteInputOverlay(
 
                         if (!lastTwoFingerY.isNaN()) continue
                         val p = pressed[0]
+                        lastNx = toNormX(p.position.x)
+                        lastNy = toNormY(p.position.y)
                         val distSq = (p.position.x - down.position.x) * (p.position.x - down.position.x) +
                             (p.position.y - down.position.y) * (p.position.y - down.position.y)
                         if (!leftDownSent && distSq > 144f) {
                             leftDownSent = true
                             AndroidSynergyHub.sendRawControl(
                                 peerId,
-                                AndroidMediaSessionHub.buildInputEnvelope(kind = "mouse_btn", code = 0, down = true)
+                                AndroidMediaSessionHub.buildInputEnvelope(
+                                    kind = "mouse_btn",
+                                    code = InputEventCodec.MOUSE_BUTTON_LEFT,
+                                    down = true,
+                                    x = downNx,
+                                    y = downNy,
+                                    coordSpace = InputEventCodec.COORD_SPACE_NORM
+                                )
                             )
                         }
                         AndroidSynergyHub.sendRawControl(
                             peerId,
                             AndroidMediaSessionHub.buildInputEnvelope(
                                 kind = "mouse_abs",
-                                dx = toAbsX(p.position.x),
-                                dy = toAbsY(p.position.y)
+                                x = lastNx,
+                                y = lastNy,
+                                coordSpace = InputEventCodec.COORD_SPACE_NORM
                             )
                         )
                     }
@@ -292,11 +330,11 @@ fun RemoteControlQuickActions(
                 onClick = {
                     AndroidSynergyHub.sendRawControl(
                         peerId,
-                        AndroidMediaSessionHub.buildInputEnvelope(kind = "mouse_btn", code = 1, down = true)
+                        AndroidMediaSessionHub.buildInputEnvelope(kind = "mouse_btn", code = InputEventCodec.MOUSE_BUTTON_RIGHT, down = true)
                     )
                     AndroidSynergyHub.sendRawControl(
                         peerId,
-                        AndroidMediaSessionHub.buildInputEnvelope(kind = "mouse_btn", code = 1, down = false)
+                        AndroidMediaSessionHub.buildInputEnvelope(kind = "mouse_btn", code = InputEventCodec.MOUSE_BUTTON_RIGHT, down = false)
                     )
                 },
                 label = { Text("右键") }

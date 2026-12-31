@@ -346,10 +346,9 @@ object AndroidMediaSessionHub {
         kind: String,
         code: Int = 0,
         down: Boolean = false,
-        dx: Float = 0f,
-        dy: Float = 0f,
-        x: Float = 0f,
-        y: Float = 0f
+        dx: Float = 0f, dy: Float = 0f,
+        x: Float = 0f, y: Float = 0f,
+        coordSpace: String? = null
     ): String {
         val payload = JSONObject().apply {
             put("kind", kind)
@@ -357,8 +356,11 @@ object AndroidMediaSessionHub {
             if (down) put("down", true)
             if (dx != 0f) put("dx", dx.toDouble())
             if (dy != 0f) put("dy", dy.toDouble())
-            if (x != 0f) put("x", x.toDouble())
-            if (y != 0f) put("y", y.toDouble())
+            if (coordSpace != null || kind == "mouse_abs" || x != 0f || y != 0f) {
+                put("x", x.toDouble())
+                put("y", y.toDouble())
+            }
+            if (coordSpace != null) put("coordSpace", coordSpace)
             put("seq", SystemClock.elapsedRealtimeNanos())
         }
         return JSONObject().apply {

@@ -120,4 +120,38 @@ public sealed class Phase3AudioAndInputTests
         Assert.Equal(42, roundTrip.InputSeq);
         Assert.Equal("你好世界🚀", roundTrip.Text);
     }
+
+    [Fact]
+    public void InputEventCodec_UnifiesNormU16LegacyCoordsAndMouseButtons()
+    {
+        var normEvt = new InputEventPayload("mouse_abs", X: 0.5f, Y: 0.25f, CoordSpace: InputEventCodec.CoordSpaceNorm);
+        var (u16x, u16y) = InputEventCodec.ResolveAbsoluteU16(normEvt);
+        Assert.Equal(32768, u16x);
+        Assert.Equal(16384, u16y);
+
+        var u16Evt = new InputEventPayload("mouse_abs", X: 65535f, Y: 0f, CoordSpace: InputEventCodec.CoordSpaceU16);
+        var (nx, ny) = InputEventCodec.ResolveAbsoluteNorm(u16Evt);
+        Assert.Equal(1f, nx, precision: 5);
+        Assert.Equal(0f, ny, precision: 5);
+
+        // Legacy sender fallback: dx/dy carrying u16 with omitted coordSpace
+        var legacyEvt = new InputEventPayload("mouse_abs", Dx: 32767.5f, Dy: 65535f);
+        var (lnx, lny) = InputEventCodec.ResolveAbsoluteNorm(legacyEvt);
+        Assert.InRange(lnx, 0.499f, 0.501f);
+        Assert.Equal(1f, lny, precision: 5);
+
+        // Unified mouse button codes: 1=Left, 2=Right, 3=Middle, default/0=Left
+        Assert.Equal(InputEventCodec.MouseButtonLeft, InputEventCodec.NormalizeMouseButton(1));
+        Assert.Equal(InputEventCodec.MouseButtonRight, InputEventCodec.NormalizeMouseButton(2));
+        Assert.Equal(InputEventCodec.MouseButtonMiddle, InputEventCodec.NormalizeMouseButton(3));
+        Assert.Equal(InputEventCodec.MouseButtonLeft, InputEventCodec.NormalizeMouseButton(0));
+
+        // JSON round-trip with coordSpace preserved
+        string json = JsonSerializer.Serialize(normEvt, Phase3JsonContext.Default.InputEventPayload);
+        InputEventPayload? parsed = JsonSerializer.Deserialize(json, Phase3JsonContext.Default.InputEventPayload);
+        Assert.NotNull(parsed);
+        Assert.Equal("norm", parsed.CoordSpace);
+        Assert.Equal(0.5f, parsed.X, precision: 5);
+        Assert.Equal(0.25f, parsed.Y, precision: 5);
+    }
 }
