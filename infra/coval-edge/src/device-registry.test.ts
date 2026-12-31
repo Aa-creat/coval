@@ -20,12 +20,12 @@ function toBase64Url(bytes: Uint8Array): string {
 }
 
 async function generateEs256Device() {
-  const kp = await crypto.subtle.generateKey(
+  const kp = (await crypto.subtle.generateKey(
     { name: "ECDSA", namedCurve: "P-256" },
     true,
     ["sign", "verify"],
-  );
-  const spkiBuf = await crypto.subtle.exportKey("spki", kp.publicKey);
+  )) as CryptoKeyPair;
+  const spkiBuf = (await crypto.subtle.exportKey("spki", kp.publicKey)) as ArrayBuffer;
   const spkiBytes = new Uint8Array(spkiBuf);
   const deviceId = await sha256Hex(spkiBytes);
   return {
