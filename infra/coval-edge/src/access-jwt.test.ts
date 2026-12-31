@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  decodeBase64Url,
+  decodeStandardBase64,
   ENROLL_TRANSCRIPT_PREFIX,
   JwksCache,
+  normalizeTeamDomain,
   sha256Hex,
   verifyCloudflareAccessJwt,
   verifyEnrollmentPop,
@@ -43,7 +46,7 @@ test("verifyCloudflareAccessJwt accepts valid RS256 token and caches JWKS", asyn
     true,
     ["sign", "verify"],
   )) as CryptoKeyPair;
-  const pubJwk = { ...((await crypto.subtle.exportKey("jwk", kp.publicKey)) as JsonWebKey), kid: "kid-rsa-1" };
+  const pubJwk = { ...((await crypto.subtle.exportKey("jwk", kp.publicKey)) as JsonWebKey), kid: "kid-rsa-1", use: "sig", alg: "RS256" };
   let fetchCount = 0;
   const fetcher: FetchLike = async () => {
     fetchCount++;
@@ -68,15 +71,37 @@ test("verifyCloudflareAccessJwt accepts valid RS256 token and caches JWKS", asyn
   assert.equal(r1.claims?.sub, "user-123");
   assert.equal(r2.ok, true);
   assert.equal(fetchCount, 1);
+
+  // Unknown kid inside cooldown window must not trigger an origin fetch storm
+  const unknownKid = await signJwt(
+    { alg: "RS256", kid: "kid-random-flood" },
+    { iss: "https://coval.cloudflareaccess.com", aud: ["aud-coval-enroll"], sub: "user-123", exp: nowSec + 300 },
+    kp.privateKey,
+    "RS256",
+  );
+  const r3 = await verifyCloudflareAccessJwt(unknownKid, cfg, { nowMs: nowMs + 2000, cache, fetcher });
+  assert.equal(r3.error, "jwt_key_not_found");
+  assert.equal(fetchCount, 1);
 });
 
-test("verifyCloudflareAccessJwt rejects expired, wrong audience, wrong issuer, and tampered ES256 tokens", async () => {
+test("verifyCloudflareAccessJwt rejects SSRF domains, invalid JWK use/alg, NaN skew, and tampered ES256 tokens", async () => {
+  assert.equal(normalizeTeamDomain("coval.cloudflareaccess.com:8443"), null);
+  assert.equal(normalizeTeamDomain("evil.example.com"), null);
+  assert.equal(normalizeTeamDomain("a\\b.cloudflareaccess.com"), null);
+  assert.equal(normalizeTeamDomain("https://coval.cloudflareaccess.com/"), "coval.cloudflareaccess.com");
+
+  // Strict RFC 4648 §3.5 canonical Base64 / Base64Url check ("AB" has non-zero unused trailing bits)
+  assert.equal(decodeBase64Url("AB"), null);
+  assert.equal(decodeStandardBase64("AB=="), null);
+  assert.ok(decodeBase64Url("AA"));
+  assert.ok(decodeStandardBase64("AA=="));
+
   const kp = (await crypto.subtle.generateKey(
     { name: "ECDSA", namedCurve: "P-256" },
     true,
     ["sign", "verify"],
   )) as CryptoKeyPair;
-  const pubJwk = { ...((await crypto.subtle.exportKey("jwk", kp.publicKey)) as JsonWebKey), kid: "kid-ec-1" };
+  const pubJwk = { ...((await crypto.subtle.exportKey("jwk", kp.publicKey)) as JsonWebKey), kid: "kid-ec-1", use: "sig", alg: "ES256" };
   const fetcher: FetchLike = async () => ({ ok: true, status: 200, json: async () => ({ keys: [pubJwk] }) });
 
   const nowMs = 1_750_000_000_000;
@@ -89,7 +114,22 @@ test("verifyCloudflareAccessJwt rejects expired, wrong audience, wrong issuer, a
     kp.privateKey,
     "ES256",
   );
-  assert.equal((await verifyCloudflareAccessJwt(valid, cfg, { nowMs, fetcher })).ok, true);
+  assert.equal((await verifyCloudflareAccessJwt(valid, cfg, { nowMs, cache: new JwksCache(), fetcher })).ok, true);
+  assert.equal((await verifyCloudflareAccessJwt(valid, { ...cfg, clockSkewSec: Number.NaN }, { nowMs, cache: new JwksCache(), fetcher })).status, 500);
+  assert.equal((await verifyCloudflareAccessJwt(valid, { ...cfg, clockSkewSec: -1 }, { nowMs, cache: new JwksCache(), fetcher })).status, 500);
+
+  // JWK with wrong use ("enc") or wrong alg ("RS256") must be rejected
+  const encFetcher: FetchLike = async () => ({ ok: true, status: 200, json: async () => ({ keys: [{ ...pubJwk, use: "enc" }] }) });
+  assert.equal((await verifyCloudflareAccessJwt(valid, cfg, { nowMs, cache: new JwksCache(), fetcher: encFetcher })).error, "jwt_key_invalid");
+
+  const wrongAlgFetcher: FetchLike = async () => ({ ok: true, status: 200, json: async () => ({ keys: [{ ...pubJwk, alg: "RS256" }] }) });
+  assert.equal((await verifyCloudflareAccessJwt(valid, cfg, { nowMs, cache: new JwksCache(), fetcher: wrongAlgFetcher })).error, "jwt_key_invalid");
+
+  // Network / JSON failure must return 401 instead of throwing
+  const throwingFetcher: FetchLike = async () => {
+    throw new Error("network_down");
+  };
+  assert.equal((await verifyCloudflareAccessJwt(valid, cfg, { nowMs, cache: new JwksCache(), fetcher: throwingFetcher })).error, "jwt_key_not_found");
 
   const expired = await signJwt(
     { alg: "ES256", kid: "kid-ec-1" },
@@ -97,7 +137,7 @@ test("verifyCloudflareAccessJwt rejects expired, wrong audience, wrong issuer, a
     kp.privateKey,
     "ES256",
   );
-  assert.equal((await verifyCloudflareAccessJwt(expired, cfg, { nowMs, fetcher })).error, "jwt_expired");
+  assert.equal((await verifyCloudflareAccessJwt(expired, cfg, { nowMs, cache: new JwksCache(), fetcher })).error, "jwt_expired");
 
   const wrongAud = await signJwt(
     { alg: "ES256", kid: "kid-ec-1" },
@@ -105,7 +145,7 @@ test("verifyCloudflareAccessJwt rejects expired, wrong audience, wrong issuer, a
     kp.privateKey,
     "ES256",
   );
-  assert.equal((await verifyCloudflareAccessJwt(wrongAud, cfg, { nowMs, fetcher })).error, "jwt_audience_mismatch");
+  assert.equal((await verifyCloudflareAccessJwt(wrongAud, cfg, { nowMs, cache: new JwksCache(), fetcher })).error, "jwt_audience_mismatch");
 
   const wrongIss = await signJwt(
     { alg: "ES256", kid: "kid-ec-1" },
@@ -113,13 +153,13 @@ test("verifyCloudflareAccessJwt rejects expired, wrong audience, wrong issuer, a
     kp.privateKey,
     "ES256",
   );
-  assert.equal((await verifyCloudflareAccessJwt(wrongIss, cfg, { nowMs, fetcher })).error, "jwt_issuer_mismatch");
+  assert.equal((await verifyCloudflareAccessJwt(wrongIss, cfg, { nowMs, cache: new JwksCache(), fetcher })).error, "jwt_issuer_mismatch");
 
   const tampered = valid.slice(0, -4) + (valid.endsWith("AAAA") ? "BBBB" : "AAAA");
-  assert.equal((await verifyCloudflareAccessJwt(tampered, cfg, { nowMs, fetcher })).error, "jwt_signature_invalid");
+  assert.equal((await verifyCloudflareAccessJwt(tampered, cfg, { nowMs, cache: new JwksCache(), fetcher })).error, "jwt_signature_invalid");
 });
 
-test("verifyEnrollmentPop validates ES256 coval-enroll-v5 transcript and rejects tampering/skew", async () => {
+test("verifyEnrollmentPop validates ES256 coval-enroll-v5 transcript and returns 409 on skew", async () => {
   const kp = (await crypto.subtle.generateKey(
     { name: "ECDSA", namedCurve: "P-256" },
     true,
@@ -146,7 +186,12 @@ test("verifyEnrollmentPop validates ES256 coval-enroll-v5 transcript and rejects
   assert.equal((await verifyEnrollmentPop(req, { nowMs })).ok, true);
   assert.equal((await verifyEnrollmentPop({ ...req, nonceHex: "fedcba9876543210fedcba9876543210" }, { nowMs })).error, "invalid_pop_signature");
   assert.equal((await verifyEnrollmentPop({ ...req, deviceId: "a".repeat(64) }, { nowMs })).error, "device_id_mismatch");
-  assert.equal((await verifyEnrollmentPop(req, { nowMs: nowMs + 120_000 })).error, "timestamp_out_of_window");
+
+  const skewed = await verifyEnrollmentPop(req, { nowMs: nowMs + 120_000 });
+  assert.equal(skewed.error, "timestamp_out_of_window");
+  assert.equal(skewed.status, 409);
+
+  assert.equal((await verifyEnrollmentPop(req, { nowMs, maxClockSkewMs: -1 })).status, 500);
 });
 
 test("verifyEnrollmentPop dispatches ML-DSA-65 to pluggable PQC verifier", async () => {
