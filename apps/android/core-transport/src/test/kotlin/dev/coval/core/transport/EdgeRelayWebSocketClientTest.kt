@@ -103,4 +103,63 @@ class EdgeRelayWebSocketClientTest {
             clientB.decryptFrame(encrypted)
         }
     }
+
+    @Test
+    fun buildUpgradeRequestEmitsVerifiedDevicePopHeadersWithoutBearer() {
+        val kpg = java.security.KeyPairGenerator.getInstance("EC").apply {
+            initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
+        }
+        val kp = kpg.generateKeyPair()
+        val spki = kp.public.encoded
+        val nowMs = 1_735_600_000_000L
+        val key = ByteArray(32) { (it + 3).toByte() }
+        val roomId = EdgeRelayWebSocketClient.deriveRoomId(key)
+        val path = "/v1/relay/$roomId"
+
+        val client = EdgeRelayWebSocketClient(
+            baseUrl = "https://edge.example.com",
+            roomId = roomId,
+            pairKey32 = key,
+            bearerToken = "ignored_bearer",
+            clientPfxFile = null,
+            onPlaintextMessage = {},
+            onClosed = {},
+            popSigner = { m, p, b -> EdgeDeviceAuthSigner.signEs256(kp.private, spki, m, p, b, nowMs) }
+        )
+
+        val upgrade = client.buildUpgradeRequest("edge.example.com", 443, path, "dGhlIHNhbXBsZSBub25jZQ==")
+        assertFalse(upgrade.contains("Authorization:"))
+        val headerMap = upgrade.split("\r\n")
+            .drop(1)
+            .filter { it.contains(": ") }
+            .associate {
+                val idx = it.indexOf(": ")
+                it.substring(0, idx) to it.substring(idx + 2)
+            }
+        val parsed = EdgeDeviceRequestHeaders(
+            deviceId = headerMap.getValue(EdgeDeviceRequestHeaders.HEADER_DEVICE_ID),
+            alg = headerMap.getValue(EdgeDeviceRequestHeaders.HEADER_KEY_ALG),
+            timestampMs = headerMap.getValue(EdgeDeviceRequestHeaders.HEADER_TIMESTAMP).toLong(),
+            nonceHex = headerMap.getValue(EdgeDeviceRequestHeaders.HEADER_NONCE),
+            signatureB64Url = headerMap.getValue(EdgeDeviceRequestHeaders.HEADER_SIGNATURE),
+        )
+        val verify = EdgeDeviceAuthSigner.verify(parsed, "GET", path, ByteArray(0), spki, nowMs)
+        assertTrue(verify.errorCode ?: "ok", verify.isValid)
+
+        assertThrows(IllegalArgumentException::class.java) {
+            EdgeRelayWebSocketClient.sanitizeHeaderValue("bad\r\nInjected: 1")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            EdgeRelayWebSocketClient.sanitizeHeaderValue("non-ascii-é")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            EdgeRelayWebSocketClient.sanitizeHeaderValue("del\u007fchar")
+        }
+        assertEquals("X-Coval-Device-Id", EdgeRelayWebSocketClient.sanitizeHeaderName("X-Coval-Device-Id"))
+        for (badName in listOf("", "X-Bad:Name", "X Bad", "X-Bad\r\n", "X-非ASCII")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                EdgeRelayWebSocketClient.sanitizeHeaderName(badName)
+            }
+        }
+    }
 }
