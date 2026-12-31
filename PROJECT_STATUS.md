@@ -247,3 +247,7 @@
 
 - **Worker Routing & Bindings (`#116`, `#126`, `#133`)**: Wired `DeviceRegistryDO` (`DEVICE_REGISTRY_DO` binding + `v2` SQLite DO migration) into [index.ts](infra/coval-edge/src/index.ts) and [wrangler.toml](infra/coval-edge/wrangler.toml), routing `/v1/enroll`, `/v1/devices`, and `/v1/devices/revoke` directly to `DeviceRegistryDO` while keeping `/v1/devices/verify` internal-only, enabling dual-mode authentication (per-device `coval-edge-req-v1` PoP headers validated before streaming bounded body read, or legacy `EDGE_ISSUE_TOKEN` Bearer fallback during migration), and dropping spoofable `X-Forwarded-For` from `/v1/turn-credentials` rate limiting.
 - **Unit Tests**: Added [index-device-auth.test.ts](infra/coval-edge/src/index-device-auth.test.ts) verifying end-to-end enrollment, PoP-authenticated `/v1/ticket/issue` with body preservation, `Upgrade: websocket` POST body tampering rejection, partial-PoP non-downgrade over Bearer, replay `409`, revocation `403`, internal route isolation, and unbound `503` / legacy Bearer compatibility.
+
+## Windows Empty-Catch Diagnostic Logging Hardening (`fix/windows-remaining-empty-catch-logging`)
+
+- **Observable Error Logging (`#115`)**: Replaced 13 remaining silent `catch { }` blocks across [WindowsWifiDirectConnector.cs](apps/windows/Coval.Platform.Windows/WindowsWifiDirectConnector.cs) (6 blocks) and [SynergyOverlaysHelper.cs](apps/windows/Coval.App/SynergyOverlaysHelper.cs) (7 blocks) with structured `Trace.TraceWarning` diagnostics while keeping both files strictly under the 450-line limit.
