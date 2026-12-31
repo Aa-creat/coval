@@ -16,6 +16,16 @@ class X25519QuickPairKeyExchangeTest {
     private val responderId = "b".repeat(64)
     private val requestId = "0123456789abcdef0123456789abcdef"
 
+    private val stubSigner: EdgeRequestPopSigner = { _, _, _ ->
+        EdgeDeviceRequestHeaders(
+            deviceId = callerId,
+            alg = "ES256",
+            timestampMs = 1_798_000_000_000L,
+            nonceHex = "00112233445566778899aabbccddeeff",
+            signatureB64Url = "stubsig",
+        )
+    }
+
     private class StubPqcKem : QuickPairPqcKemProvider {
         override fun generateKeyPair(): QuickPairPqcKeyPair {
             val priv = ByteArray(32) { (it + 11).toByte() }
@@ -69,13 +79,14 @@ class X25519QuickPairKeyExchangeTest {
 
         X25519QuickPairKeyExchange().use { initiatorKex ->
             X25519QuickPairKeyExchange().use { responderKex ->
-                val client = EdgeQuickPairClient(transport = transport)
+                val client = EdgeQuickPairClient(defaultPopSigner = stubSigner, transport = transport)
                 val responderOrch = QuickPairOrchestrator(client, responderKex, sleepMs = {})
 
                 var responderSecret: String? = null
 
                 // Intercept status poll to let responder accept before initiator completes.
                 val acceptingClient = EdgeQuickPairClient(
+                    defaultPopSigner = stubSigner,
                     transport = EdgeQuickPairHttpTransport { method, url, headers, body ->
                         if (method == "GET" && url.contains("/v1/pair/status") && storedStatus == "pending") {
                             val pendingItem = EdgeQuickPairItem(
