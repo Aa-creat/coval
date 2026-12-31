@@ -98,26 +98,26 @@ public sealed class SameAccountQuickPairService
         ECDsa deviceIdentityKey,
         string targetDeviceId,
         string alg = EdgeQuickPairClient.AlgX25519,
-        string? callerLabel = null,
-        long? ttlMs = null,
+        int ttlMs = EdgeQuickPairClient.MaxTtlMs,
         TimeSpan? pollInterval = null,
         int maxPollAttempts = 90,
+        string? callerLabel = null,
         Action<string, string, string>? onTrustEstablished = null,
         CancellationToken ct = default)
     {
         EdgeRequestPopSigner popSigner = _enrollment.CreateEs256PopSigner(deviceIdentityKey);
         return _orchestrator.InitiateAndPollAsync(
-            baseUrl,
-            localDeviceId,
-            targetDeviceId,
-            alg,
-            callerLabel,
-            ttlMs,
-            pollInterval,
-            maxPollAttempts,
-            popSigner,
-            onTrustEstablished,
-            ct);
+            baseUrl: baseUrl,
+            localDeviceId: localDeviceId,
+            targetDeviceId: targetDeviceId,
+            alg: alg,
+            ttlMs: ttlMs,
+            pollInterval: pollInterval,
+            maxPollAttempts: maxPollAttempts,
+            callerLabel: callerLabel,
+            popSigner: popSigner,
+            onTrustEstablished: onTrustEstablished,
+            ct: ct);
     }
 
     public Task<EdgeQuickPairPendingOutcome> ListIncomingRequestsAsync(
