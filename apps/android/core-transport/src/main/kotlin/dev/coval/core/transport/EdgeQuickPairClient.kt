@@ -106,7 +106,8 @@ fun interface EdgeQuickPairHttpTransport {
 }
 
 /**
- * HTTPS-only client for same-account cross-network quick-pairing routes (/v1/pair/*)
+ * HTTPS-only client for same-account cross-network quick-pairing routes
+ * (/v1/pair/request, /v1/pair/pending, /v1/pair/accept, /v1/pair/reject, /v1/pair/status)
  * supporting X25519 and hybrid post-quantum X25519MLKEM768 key exchange.
  */
 class EdgeQuickPairClient(
