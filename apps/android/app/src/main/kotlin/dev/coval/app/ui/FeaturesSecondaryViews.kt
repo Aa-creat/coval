@@ -3,7 +3,6 @@ package dev.coval.app.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -47,7 +46,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -127,9 +125,7 @@ private fun ClipboardStripTile(
     scope: CoroutineScope,
     onFeedback: (String) -> Unit
 ) {
-    val bmp = remember(item.imageBytes) {
-        item.imageBytes?.let { bytes -> runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull() }
-    }
+    val bmp = rememberAsyncClipboardBitmap(item.imageBytes, targetWidth = 360)
     Surface(
         modifier = Modifier
             .width(width)
@@ -222,9 +218,7 @@ private fun ClipboardOverlayTile(
     isExpandedScreen: Boolean,
     onFeedback: (String) -> Unit
 ) {
-    val bmp = remember(item.imageBytes) {
-        item.imageBytes?.let { bytes -> runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull() }
-    }
+    val bmp = rememberAsyncClipboardBitmap(item.imageBytes, targetWidth = 480)
     Surface(
         modifier = Modifier.fillMaxWidth().clickable { copyClipboardStateToSystem(context, scope, item, onFeedback) },
         shape = RoundedCornerShape(16.dp),

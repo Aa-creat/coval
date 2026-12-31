@@ -100,7 +100,15 @@ public sealed class MediaFrameReassembler
             return new ReassembleResult(null, false);
         }
 
-        MediaFragmentHeader hdr = MediaFragmentHeader.ReadFrom(packet);
+        MediaFragmentHeader hdr;
+        try
+        {
+            hdr = MediaFragmentHeader.ReadFrom(packet);
+        }
+        catch (Exception ex) when (ex is ArgumentException or System.IO.InvalidDataException)
+        {
+            return new ReassembleResult(null, false);
+        }
         if (hdr.FragTotal == 0 || hdr.FragTotal > MaxFragmentsPerFrame || hdr.FragIdx >= hdr.FragTotal)
         {
             return new ReassembleResult(null, false);
