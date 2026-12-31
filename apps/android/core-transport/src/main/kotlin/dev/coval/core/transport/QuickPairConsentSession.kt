@@ -44,7 +44,7 @@ class QuickPairConsentSession(
         }
 
         val pending = directoryService.listIncomingRequests(baseUrl, privateKey, spkiBytes)
-        val pendingItems = if (pending.ok) pending.items else emptyList()
+        val pendingItems = if (pending.ok) pending.requests else emptyList()
         val snapshot = QuickPairConsentCoordinator.buildSnapshot(
             localDeviceId = localDeviceId,
             reconciliation = reconciliation,

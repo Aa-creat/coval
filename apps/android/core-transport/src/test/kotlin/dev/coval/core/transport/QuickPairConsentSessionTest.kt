@@ -73,7 +73,7 @@ class QuickPairConsentSessionTest {
             transport = EdgeQuickPairHttpTransport { _, _, _, _ ->
                 EdgeQuickPairHttpRawResponse(
                     200,
-                    """{"ok":true,"items":[{"requestId":"$reqId","callerDeviceId":"$peerId","targetDeviceId":"$localId",""" +
+                    """{"ok":true,"requests":[{"requestId":"$reqId","callerDeviceId":"$peerId","targetDeviceId":"$localId",""" +
                         """"alg":"X25519MLKEM768","status":"pending","createdAtMs":100,"expiresAtMs":60000,""" +
                         """"callerLabel":"Desktop","callerEphemeralPubKeyB64":"$callerPub"}]}""",
                 )
