@@ -86,7 +86,7 @@ class FileQuickPairTrustStoreStorage(
                 }
             } finally {
                 if (temp.exists()) {
-                    temp.delete()
+                    runCatching { temp.delete() }
                 }
             }
         }
@@ -100,7 +100,9 @@ class FileQuickPairTrustStoreStorage(
             val trimmed = fileName.trim()
             require(trimmed.isNotEmpty()) { "$paramName must not be empty." }
             require(
-                !trimmed.contains('/') &&
+                trimmed != "." &&
+                    !trimmed.contains('\u0000') &&
+                    !trimmed.contains('/') &&
                     !trimmed.contains('\\') &&
                     !trimmed.contains(".."),
             ) {

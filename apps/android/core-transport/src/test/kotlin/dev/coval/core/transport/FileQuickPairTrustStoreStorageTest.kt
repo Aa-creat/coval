@@ -22,6 +22,16 @@ class FileQuickPairTrustStoreStorageTest {
         }
     }
 
+    private fun assertRejectsFileName(dir: File, trustedName: String, revokedName: String = "revoked.txt") {
+        var threw = false
+        try {
+            FileQuickPairTrustStoreStorage(dir, trustedName, revokedName)
+        } catch (_: IllegalArgumentException) {
+            threw = true
+        }
+        assertTrue("Expected rejection for ($trustedName, $revokedName)", threw)
+    }
+
     @Test
     fun saveAndLoadInto_roundTripsTrustedAndRevoked_withNoLeftoverTempFiles() = withTempDir { dir ->
         val storage = FileQuickPairTrustStoreStorage(File(dir, "nested"))
@@ -81,20 +91,11 @@ class FileQuickPairTrustStoreStorageTest {
         assertFalse(store.isTrusted(peerA))
         assertTrue(store.isTrusted(peerB))
 
-        var traversalThrew = false
-        try {
-            FileQuickPairTrustStoreStorage(dir, "../evil.txt", "revoked.txt")
-        } catch (_: IllegalArgumentException) {
-            traversalThrew = true
-        }
-        assertTrue(traversalThrew)
-
-        var dupThrew = false
-        try {
-            FileQuickPairTrustStoreStorage(dir, "same.txt", "SAME.TXT")
-        } catch (_: IllegalArgumentException) {
-            dupThrew = true
-        }
-        assertTrue(dupThrew)
+        assertRejectsFileName(dir, "../evil.txt")
+        assertRejectsFileName(dir, "sub\\evil.txt")
+        assertRejectsFileName(dir, ".")
+        assertRejectsFileName(dir, "foo\u0000bar.txt")
+        assertRejectsFileName(dir, "   ")
+        assertRejectsFileName(dir, "same.txt", "SAME.TXT")
     }
 }
