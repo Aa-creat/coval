@@ -61,7 +61,7 @@ class JcaMlKem768ProviderTest {
 
         val initiator = X25519QuickPairKeyExchange(pqc)
         val responder = X25519QuickPairKeyExchange(pqc)
-        val reqId = "req-mlkem768-01"
+        val reqId = "0123456789abcdef0123456789abcdef"
         val callerId = "a".repeat(64)
         val targetId = "b".repeat(64)
 
