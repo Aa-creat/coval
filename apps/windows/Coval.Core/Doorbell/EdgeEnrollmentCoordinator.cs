@@ -30,8 +30,7 @@ public sealed class EdgeEnrollmentCoordinator
     {
         ArgumentNullException.ThrowIfNull(deviceIdentityKey);
         return (method, path, body) =>
-            EdgeDeviceAuthSigner.SignEs256(deviceIdentityKey, method, path, body, _clockMs())
-                .ToHeaderDictionary();
+            EdgeDeviceAuthSigner.SignEs256(deviceIdentityKey, method, path, body, _clockMs());
     }
 
     /// <summary>
