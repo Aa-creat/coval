@@ -291,7 +291,18 @@ test("WakeGateDO keeps alarm monotonic, recovers from setAlarm throw, and purges
   try {
     const gate = new WakeGateDO({ storage }, { FCM_PROJECT_ID: "test-project", FCM_ACCESS_TOKEN: "tok-fcm" });
 
-    // Transient setAlarm throw must not advance alarmAtMs watermark
+    // Upstream 500 returns 502 without scheduling any alarm or burning nonce
+    const resFail = await gate.fetch(
+      new Request("https://edge.coval.dev/v1/wake", {
+        method: "POST",
+        body: JSON.stringify({ fcmToken: "tok", nonceHex: "70707070707070707070707070707070", e2eeDoorbellB64: "AQID" }),
+      }),
+    );
+    assert.equal(resFail.status, 502);
+    assert.equal(alarms.length, 0);
+
+    // Transient setAlarm throw on 200 must not advance alarmAtMs watermark or burn nonce
+    fcmStatus = 200;
     await assert.rejects(
       gate.fetch(
         new Request("https://edge.coval.dev/v1/wake", {
@@ -303,31 +314,19 @@ test("WakeGateDO keeps alarm monotonic, recovers from setAlarm throw, and purges
     );
     assert.equal(alarms.length, 0);
 
-    // Retry at the same timestamp succeeds in arming the 60s alarm
+    // Retry at the same timestamp succeeds in arming the 15m cooldown alarm
     const res1 = await gate.fetch(
       new Request("https://edge.coval.dev/v1/wake", {
         method: "POST",
-        body: JSON.stringify({ fcmToken: "tok", nonceHex: "77777777777777777777777777777777", e2eeDoorbellB64: "AQID" }),
+        body: JSON.stringify({ fcmToken: "tok", nonceHex: "70707070707070707070707070707070", e2eeDoorbellB64: "AQID" }),
       }),
     );
-    assert.equal(res1.status, 502);
+    assert.equal(res1.status, 200);
     assert.equal(alarms.length, 1);
-    assert.equal(alarms[0], fakeNow + 60_000);
+    assert.equal(alarms[0], fakeNow + 900_000);
 
-    // Shorter or equal targetMs (e.g., slight backward clock skew) must skip setAlarm
-    fakeNow -= 5_000;
-    const resSkew = await gate.fetch(
-      new Request("https://edge.coval.dev/v1/wake", {
-        method: "POST",
-        body: JSON.stringify({ fcmToken: "tok", nonceHex: "78787878787878787878787878787878", e2eeDoorbellB64: "AQID" }),
-      }),
-    );
-    assert.equal(resSkew.status, 502);
-    assert.equal(alarms.length, 1);
-
-    // Subsequent success pushes alarm out to 15m cooldown
-    fakeNow += 6_000;
-    fcmStatus = 200;
+    // After cooldown elapses, subsequent dispatch advances alarm monotonically
+    fakeNow += 900_000;
     const res2 = await gate.fetch(
       new Request("https://edge.coval.dev/v1/wake", {
         method: "POST",
@@ -336,7 +335,7 @@ test("WakeGateDO keeps alarm monotonic, recovers from setAlarm throw, and purges
     );
     assert.equal(res2.status, 200);
     assert.equal(alarms.length, 2);
-    assert.ok(alarms[1] > alarms[0] + 800_000);
+    assert.equal(alarms[1], fakeNow + 900_000);
 
     await gate.alarm();
     assert.equal(deleteAllCalls, 1);
