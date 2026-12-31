@@ -85,6 +85,11 @@
   - **Android 对称 PoP 鉴权接线**：[EdgeDoorbellClient.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/EdgeDoorbellClient.kt) 新增 `EdgeRequestPopSigner` 可选参数与 `buildAuthHeaders` 辅助函数，与 `EdgeDeviceAuthSigner` 对齐并保持 `bearerToken` 向下兼容。
   - **测试覆盖**：扩展 [EdgeDoorbellClientTests.cs](apps/windows/Coval.Core.Tests/EdgeDoorbellClientTests.cs) 与 [EdgeDoorbellClientTest.kt](apps/android/core-transport/src/test/kotlin/dev/coval/core/transport/EdgeDoorbellClientTest.kt) 覆盖 ES256 PoP 端到端验签与 Bearer 回退。
 
+- **2026-12-31（`#126` Edge `WakeGateDO` 与 `SignalBoxDO` P0 生命周期与告警加固 — `fix/edge-wake-and-signalbox-p0`）**：
+  - **`WakeGateDO` 误锁冷却与单调告警修复**：[wake-gate-do.ts](infra/coval-edge/src/wake-gate-do.ts) 在未配置 FCM 时前置校验并直接返回 `503 { error: "fcm_not_configured", fcmDispatched: false }`（不再记录 nonce 或误锁 15 分钟冷却）；新增 `scheduleAlarmAtLeast` 保证告警时间单调递增不被瞬态失败 60s 告警缩短，`alarm()` 清理内存后调用 `storage.deleteAll?.()` 彻底回收存储。
+  - **`SignalBoxDO` 存储彻底回收**：[signal-box-do.ts](infra/coval-edge/src/signal-box-do.ts) 在最后一条信令被消费且无活跃 WebSocket 时及 `alarm()` 触发且无活跃连接时调用 `storage.deleteAll?.()`，确保 SQLite DO 零残留。
+  - **测试覆盖**：更新 [index.test.ts](infra/coval-edge/src/index.test.ts) 并扩充 [p1-hardening.test.ts](infra/coval-edge/src/p1-hardening.test.ts)（`50/50` 绿灯）。
+
 - **2026-12-30（`#115` §4.2-1 双端强制 TLS 1.3 + `ConnectAsync` 10s 超时门禁 & §4.6-5 权限页过时文案清理 — `fix/audit-p2-tls13-only-and-permissions-copy`）**：
   - **严格强制 TLS 1.3（移除 TLS 1.2 降级）**：Windows [LanTlsSessionTransport.cs](apps/windows/Coval.Core/Transport/LanTlsSessionTransport.cs)（客户端与服务端均收敛为 `SslProtocols.Tls13`，并为 `ConnectAsync` 补充 10s 关联超时门禁防止 `CancellationToken.None` 永久阻塞）与 Android [LanTlsClient.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/LanTlsClient.kt)、[LanTlsServer.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/LanTlsServer.kt)（显式要求并仅启用 `TLSv1.3`）全面对齐 `spec/protocol.md §1`。
   - **Android 权限页文案对齐**：[PermissionsSubPage.kt](apps/android/app/src/main/kotlin/dev/coval/app/ui/PermissionsSubPage.kt) 移除已下线的“虚拟麦克风”过时文案，准确标注为“麦克风权限（投屏伴音）”。

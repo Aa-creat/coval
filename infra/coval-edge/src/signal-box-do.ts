@@ -15,6 +15,7 @@ export interface DOStateLike {
   storage: {
     setAlarm(scheduledTime: number): Promise<void>;
     deleteAlarm(): Promise<void>;
+    deleteAll?: () => Promise<void>;
   };
   acceptWebSocket(ws: WebSocket): void;
   getWebSockets(): WebSocket[];
@@ -96,6 +97,9 @@ export class SignalBoxDO {
       if (!this.slot.offerBlob && !this.slot.answerBlob) {
         this.alarmArmed = false;
         await this.state.storage.deleteAlarm();
+        if (this.state.getWebSockets().length === 0) {
+          await this.state.storage.deleteAll?.();
+        }
       }
 
       return secureJson({ role, blob }, 200);
@@ -148,5 +152,8 @@ export class SignalBoxDO {
   async alarm(): Promise<void> {
     this.slot = {};
     this.alarmArmed = false;
+    if (this.state.getWebSockets().length === 0) {
+      await this.state.storage.deleteAll?.();
+    }
   }
 }

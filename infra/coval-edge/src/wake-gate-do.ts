@@ -12,6 +12,7 @@ export interface VerifiedWakeDispatchBody {
 export interface WakeGateStorageLike {
   setAlarm(scheduledTime: number): Promise<void>;
   deleteAlarm?: () => Promise<void>;
+  deleteAll?: () => Promise<void>;
 }
 
 export interface WakeGateStateLike {
@@ -29,6 +30,7 @@ export class WakeGateDO {
   private inFlight = false;
   // Strictly RAM-only state per spec/edge-doorbell.md §1.2 (never persists to DO storage).
   private lastWakeAtMs = 0;
+  private alarmAtMs = 0;
   private readonly recentNonces = new Map<string, number>();
 
   constructor(state: WakeGateStateLike, env: WakeGateEnv) {
@@ -57,6 +59,13 @@ export class WakeGateDO {
       if (exp <= now) {
         this.recentNonces.delete(nonce);
       }
+    }
+  }
+
+  private async scheduleAlarmAtLeast(targetMs: number): Promise<void> {
+    if (targetMs > this.alarmAtMs) {
+      await this.state.storage.setAlarm(targetMs);
+      this.alarmAtMs = targetMs;
     }
   }
 
@@ -131,19 +140,17 @@ export class WakeGateDO {
       );
     }
 
-    this.recordNonce(body.nonceHex, now);
-
     const projectId = this.tokenProvider.resolveProjectId(this.env);
     const hasFcmConfig = Boolean(projectId && (this.env.FCM_SERVICE_ACCOUNT_JSON || this.env.FCM_ACCESS_TOKEN));
     if (!hasFcmConfig || !projectId) {
-      this.lastWakeAtMs = now;
-      await this.state.storage.setAlarm(now + COOLDOWN_MS);
-      return secureJson({ status: "accepted", fcmDispatched: false, cooldownSec: 900 }, 202);
+      return secureJson({ error: "fcm_not_configured", fcmDispatched: false }, 503);
     }
+
+    this.recordNonce(body.nonceHex, now);
 
     let accessToken = await this.tokenProvider.getAccessToken(this.env, now);
     if (!accessToken) {
-      await this.state.storage.setAlarm(now + SKEW_WINDOW_MS);
+      await this.scheduleAlarmAtLeast(now + SKEW_WINDOW_MS);
       return secureJson({ error: "fcm_auth_failed" }, 502);
     }
 
@@ -164,18 +171,20 @@ export class WakeGateDO {
 
     if (!fcmRes.ok) {
       // Do NOT lock the 15-minute cooldown when upstream FCM transiently fails.
-      await this.state.storage.setAlarm(now + SKEW_WINDOW_MS);
+      await this.scheduleAlarmAtLeast(now + SKEW_WINDOW_MS);
       return secureJson({ error: "fcm_delivery_failed" }, 502);
     }
 
     this.lastWakeAtMs = now;
-    await this.state.storage.setAlarm(now + COOLDOWN_MS);
+    await this.scheduleAlarmAtLeast(now + COOLDOWN_MS);
     return secureJson({ status: "dispatched", fcmDispatched: true, cooldownSec: 900 }, 200);
   }
 
   async alarm(): Promise<void> {
     // Auto-purge ephemeral in-memory cooldown/nonce state once expired.
     this.lastWakeAtMs = 0;
+    this.alarmAtMs = 0;
     this.recentNonces.clear();
+    await this.state.storage.deleteAll?.();
   }
 }
