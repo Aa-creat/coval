@@ -1,0 +1,80 @@
+{
+  "version": "1.0",
+  "description": "Cross-platform golden vectors locking Windows Coval.Core.Security and Android dev.coval.core.transport bit-for-bit parity for Issue #133 PQC hybrid KEM combiner, suite negotiation, and identity rotation.",
+  "hybridKemCombiner": [
+    {
+      "name": "x25519_mlkem768_32b",
+      "suite": "X25519MLKEM768",
+      "classicalSharedSecretHex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "pqcSharedSecretHex": "8182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0",
+      "transcriptContextUtf8": "coval-session-transcript-v5|initiator=devA|responder=devB",
+      "outputLength": 32,
+      "expectedCombinedHex": "fbb8e1758af4d88a47224486a5963bd75c61808eb7c81cf9b260123f48472ea8"
+    },
+    {
+      "name": "p256_mlkem768_64b",
+      "suite": "P256MLKEM768",
+      "classicalSharedSecretHex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "pqcSharedSecretHex": "8182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0",
+      "transcriptContextUtf8": "coval-session-transcript-v5|initiator=devA|responder=devB",
+      "outputLength": 64,
+      "expectedCombinedHex": "dff095ee60dc8786a06f10ef70c4e06f99c250dca2fea05eceab311a31468603ace62600fc323b6d11e8c056981d9a3f7c63788fbe205de298117b334142638c"
+    },
+    {
+      "name": "x25519_classical_32b",
+      "suite": "X25519",
+      "classicalSharedSecretHex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "pqcSharedSecretHex": "",
+      "transcriptContextUtf8": "coval-session-transcript-v5|initiator=devA|responder=devB",
+      "outputLength": 32,
+      "expectedCombinedHex": "d85504c4cf885400df4a58820a2e011687c04c36bf9cbc8c40b23d25ade648d5"
+    },
+    {
+      "name": "p256_classical_empty_transcript_16b",
+      "suite": "P256",
+      "classicalSharedSecretHex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "pqcSharedSecretHex": "",
+      "transcriptContextUtf8": "",
+      "outputLength": 16,
+      "expectedCombinedHex": "bf8c8b18023d0eae80f4d6fd63674fa5"
+    }
+  ],
+  "hybridKemNegotiator": [
+    {
+      "name": "prefer_x25519_mlkem768_over_classical",
+      "localSupported": ["P256", "X25519", "X25519MLKEM768"],
+      "remoteSupported": ["X25519", "X25519MLKEM768", "P256MLKEM768"],
+      "expected": "X25519MLKEM768"
+    },
+    {
+      "name": "fallback_to_p256_mlkem768",
+      "localSupported": ["P256", "P256MLKEM768"],
+      "remoteSupported": ["X25519MLKEM768", "P256MLKEM768", "P256"],
+      "expected": "P256MLKEM768"
+    },
+    {
+      "name": "fallback_to_classical_x25519",
+      "localSupported": ["X25519MLKEM768", "X25519", "P256"],
+      "remoteSupported": ["P256", "X25519"],
+      "expected": "X25519"
+    },
+    {
+      "name": "no_common_suite_returns_null",
+      "localSupported": ["X25519MLKEM768"],
+      "remoteSupported": ["P256"],
+      "expected": null
+    }
+  ],
+  "identityRotation": {
+    "oldSpkiHex": "30590102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+    "newSpkiHex": "308207b2404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+    "expectedOldDeviceId": "a9770f1c7b58b42ce817ac0a97086061beec40115381f4b3d55b7bfdcc2aee77",
+    "expectedNewDeviceId": "dee134f59e59e79719321a5500dc89234a80b4dcc52f79d86e161b6b5ef3fe96",
+    "expectedNewSpkiBase64Url": "MIIHskBBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5f",
+    "oldAlg": "ES256",
+    "newAlg": "ML-DSA-65",
+    "issuedAtMs": 1767200000000,
+    "nonceHex": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+    "expectedCanonicalMessageHex": "636f76616c2d69642d726f746174652d76317c613937373066316337623538623432636538313761633061393730383630363162656563343031313533383166346233643535623762666463633261656537377c646565313334663539653539653739373139333231613535303064633839323334613830623464636335326637396438366531363162366235656633666539367c45533235367c4d4c2d4453412d36357c4d494948736b4242516b4e4552555a4853456c4b5330784e546b395155564a54564656575631685a576c7463585635667c313736373230303030303030307c6131623263336434653566363037313832393361346235633664376538663930"
+  }
+}
