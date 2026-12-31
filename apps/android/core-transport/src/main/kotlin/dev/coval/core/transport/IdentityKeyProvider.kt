@@ -16,12 +16,20 @@ enum class IdentityKeyAlgorithm(
     ML_DSA_87("ML-DSA-87", isPostQuantum = true, maxSignatureBytes = 4627);
 
     companion object {
+        private const val HEX_CHARS = "0123456789abcdef"
+
         fun fromWireName(wireName: String?): IdentityKeyAlgorithm? =
             entries.firstOrNull { it.wireName == wireName }
 
         fun computeDeviceId(spkiDer: ByteArray): String {
             require(spkiDer.isNotEmpty()) { "SPKI DER bytes must not be empty." }
-            return MessageDigest.getInstance("SHA-256").digest(spkiDer).joinToString("") { "%02x".format(it) }
+            val digest = MessageDigest.getInstance("SHA-256").digest(spkiDer)
+            val sb = StringBuilder(digest.size * 2)
+            for (b in digest) {
+                val v = b.toInt() and 0xFF
+                sb.append(HEX_CHARS[v ushr 4]).append(HEX_CHARS[v and 0x0F])
+            }
+            return sb.toString()
         }
     }
 }
@@ -77,16 +85,34 @@ class EcdsaP256IdentityKeyProvider(
             return EcdsaP256IdentityKeyProvider(kp)
         }
 
-        private fun derToIeeeP1363(der: ByteArray, partLen: Int): ByteArray {
+        internal fun derToIeeeP1363(der: ByteArray, partLen: Int): ByteArray {
             require(der.size >= 8 && der[0].toInt() == 0x30) { "Invalid DER ECDSA signature" }
-            var offset = 2
-            if ((der[1].toInt() and 0x80) != 0) offset = 2 + (der[1].toInt() and 0x7F)
-            require(der[offset].toInt() == 0x02) { "Expected DER integer r" }
+            val lenByte = der[1].toInt() and 0xFF
+            val seqLen: Int
+            var offset: Int
+            if ((lenByte and 0x80) == 0) {
+                seqLen = lenByte
+                offset = 2
+            } else {
+                val count = lenByte and 0x7F
+                require(count in 1..2 && 2 + count <= der.size) { "Invalid DER SEQUENCE length" }
+                var acc = 0
+                for (i in 0 until count) acc = (acc shl 8) or (der[2 + i].toInt() and 0xFF)
+                require(acc >= 0x80) { "Non-minimal DER SEQUENCE length" }
+                seqLen = acc
+                offset = 2 + count
+            }
+            require(offset + seqLen == der.size) { "DER SEQUENCE length mismatch" }
+
+            require(offset + 2 <= der.size && der[offset].toInt() == 0x02) { "Expected DER integer r" }
             val rLen = der[offset + 1].toInt() and 0xFF
+            require((rLen and 0x80) == 0 && offset + 2 + rLen <= der.size) { "Invalid DER integer r length" }
             val rStart = offset + 2
+
             val sTag = rStart + rLen
-            require(der[sTag].toInt() == 0x02) { "Expected DER integer s" }
+            require(sTag + 2 <= der.size && der[sTag].toInt() == 0x02) { "Expected DER integer s" }
             val sLen = der[sTag + 1].toInt() and 0xFF
+            require((sLen and 0x80) == 0 && sTag + 2 + sLen == der.size) { "Invalid DER integer s length" }
             val sStart = sTag + 2
 
             val out = ByteArray(partLen * 2)
@@ -96,9 +122,12 @@ class EcdsaP256IdentityKeyProvider(
         }
 
         private fun copyUnsigned(src: ByteArray, srcOff: Int, srcLen: Int, dst: ByteArray, dstOff: Int, dstLen: Int) {
+            require(srcLen > 0) { "ASN.1 INTEGER cannot be empty" }
+            require((src[srcOff].toInt() and 0x80) == 0) { "ASN.1 INTEGER cannot be negative" }
             var off = srcOff
             var len = srcLen
-            while (len > 0 && src[off].toInt() == 0) {
+            if (len > 1 && src[off].toInt() == 0) {
+                require((src[off + 1].toInt() and 0x80) != 0) { "Non-minimal leading zero in ASN.1 INTEGER" }
                 off++
                 len--
             }

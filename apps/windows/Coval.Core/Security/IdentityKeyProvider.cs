@@ -85,6 +85,7 @@ public sealed class EcdsaP256IdentityKeyProvider : IIdentityKeyProvider
     private bool _disposed;
 
     public IdentityKeyAlgorithm Algorithm => IdentityKeyAlgorithm.Es256;
+    public string WireAlgorithm => IdentityKeyAlgorithms.WireEs256;
     public string DeviceId { get; }
 
     public EcdsaP256IdentityKeyProvider(ECDsa ecdsa, bool ownsKey = true)

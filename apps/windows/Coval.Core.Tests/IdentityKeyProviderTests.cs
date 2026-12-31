@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using Coval.Core.Security;
 using Xunit;
@@ -11,12 +12,15 @@ public sealed class IdentityKeyProviderTests
     {
         using var provider = EcdsaP256IdentityKeyProvider.CreateEphemeral();
         byte[] spki = provider.ExportSubjectPublicKeyInfo();
-        byte[] msg = Encoding.UTF8.GetBytes("coval-pqc-agility-test");
+        byte[] originalSpki = (byte[])spki.Clone();
+        spki[0] ^= 0xFF;
+        Assert.Equal(originalSpki, provider.ExportSubjectPublicKeyInfo());
 
+        byte[] msg = Encoding.UTF8.GetBytes("coval-pqc-agility-test");
         Assert.Equal(IdentityKeyAlgorithm.Es256, provider.Algorithm);
-        Assert.Equal(IdentityKeyAlgorithms.WireEs256, ((IIdentityKeyProvider)provider).WireAlgorithm);
+        Assert.Equal(IdentityKeyAlgorithms.WireEs256, provider.WireAlgorithm);
         Assert.Equal(64, provider.DeviceId.Length);
-        Assert.Equal(IdentityKeyAlgorithms.ComputeDeviceId(spki), provider.DeviceId);
+        Assert.Equal(IdentityKeyAlgorithms.ComputeDeviceId(originalSpki), provider.DeviceId);
 
         byte[] sig = provider.SignData(msg);
         Assert.Equal(64, sig.Length);
@@ -28,13 +32,24 @@ public sealed class IdentityKeyProviderTests
     }
 
     [Fact]
-    public void EcdsaP256Provider_ThrowsAfterDispose()
+    public void EcdsaP256Provider_ThrowsAfterDispose_AndRespectsOwnsKeyFalse()
     {
         var provider = EcdsaP256IdentityKeyProvider.CreateEphemeral();
+        byte[] sig = provider.SignData("abc"u8);
         provider.Dispose();
 
         Assert.Throws<ObjectDisposedException>(() => provider.ExportSubjectPublicKeyInfo());
         Assert.Throws<ObjectDisposedException>(() => provider.SignData("abc"u8));
+        Assert.Throws<ObjectDisposedException>(() => provider.VerifyData("abc"u8, sig));
+
+        using ECDsa external = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using (var borrowed = new EcdsaP256IdentityKeyProvider(external, ownsKey: false))
+        {
+            Assert.NotEmpty(borrowed.SignData("hello"u8));
+        }
+        // External ECDsa must remain usable after borrowed provider is disposed
+        byte[] stillWorks = external.SignData("hello"u8, HashAlgorithmName.SHA256);
+        Assert.NotEmpty(stillWorks);
     }
 
     [Fact]
