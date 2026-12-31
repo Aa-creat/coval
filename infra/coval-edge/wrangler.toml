@@ -8,7 +8,7 @@ preview_urls = false
 # 部署时通过 Cloudflare Encrypted Secrets 注入（严禁明文写入）：
 # - K_GW_HEX (64 hex chars = 256-bit AES-GCM 主密钥)
 # - EDGE_ISSUE_TOKEN (64 hex chars = 256-bit /v1/ticket/issue 鉴权令牌)
-# - 可选：FCM_PROJECT_ID / FCM_ACCESS_TOKEN
+# - 可选：FCM_SERVICE_ACCOUNT_JSON（推荐，自动 RS256 签发并内存缓存 OAuth2 Token）或 FCM_PROJECT_ID / FCM_ACCESS_TOKEN
 
 [[durable_objects.bindings]]
 name = "WAKE_GATE_DO"

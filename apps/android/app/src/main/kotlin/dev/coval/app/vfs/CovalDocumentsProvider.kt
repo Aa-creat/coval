@@ -23,11 +23,19 @@ import dev.coval.app.R
 import dev.coval.app.security.AndroidTrustStore
 import dev.coval.app.service.AndroidSynergyHub
 import dev.coval.app.service.RemoteVfsEntry
+import dev.coval.app.service.RemoteVfsStat
 import dev.coval.core.transport.CovalFsError
 import java.io.FileNotFoundException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+
+internal fun requireExistingSafStat(posixPath: String, stat: RemoteVfsStat?): RemoteVfsStat {
+    if (stat == null || !stat.ok || !stat.exists) {
+        throw FileNotFoundException("Document not found: $posixPath")
+    }
+    return stat
+}
 
 /**
  * Native Android Storage Access Framework (SAF) DocumentsProvider.
@@ -135,14 +143,8 @@ class CovalDocumentsProvider : DocumentsProvider() {
             return result
         }
 
-        val stat = AndroidSynergyHub.requestRemoteVfsStatBlocking(peerId, posixPath)
-        if (stat != null && stat.ok && stat.exists) {
-            addDocumentRow(result, documentId, displayName, stat.isDirectory, stat.sizeBytes, stat.modifiedMs)
-            return result
-        }
-
-        val isDirFallback = !displayName.contains('.')
-        addDocumentRow(result, documentId, displayName, isDirFallback, 0L, System.currentTimeMillis())
+        val stat = requireExistingSafStat(posixPath, AndroidSynergyHub.requestRemoteVfsStatBlocking(peerId, posixPath))
+        addDocumentRow(result, documentId, displayName, stat.isDirectory, stat.sizeBytes, stat.modifiedMs)
         return result
     }
 

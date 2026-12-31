@@ -10,20 +10,9 @@ const ISSUE_TOKEN = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba98765
 const TARGET_ID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const CALLER_HASH = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-function createMemoryStorage(): WakeGateStorageLike & { alarmAt: number | null; deletedAlarm: boolean } {
-  const map = new Map<string, unknown>();
+function createAlarmStorage(): WakeGateStorageLike & { alarmAt: number | null } {
   return {
     alarmAt: null,
-    deletedAlarm: false,
-    async get<T>(k: string) {
-      return map.get(k) as T | undefined;
-    },
-    async put(k: string, v: unknown) {
-      map.set(k, v);
-    },
-    async deleteAll() {
-      map.clear();
-    },
     async setAlarm(t: number) {
       this.alarmAt = t;
     },
@@ -101,10 +90,10 @@ test("Worker enforces Bearer auth on all endpoints, validates ttlSec, and blocks
   assert.equal(doCalled, false);
 });
 
-test("WakeGateDO persists cooldown across eviction and purges on alarm", async () => {
-  const storage = createMemoryStorage();
-  const gate1 = new WakeGateDO({ storage }, {});
-  const res1 = await gate1.fetch(
+test("WakeGateDO enforces RAM-only replay & cooldown and purges on alarm", async () => {
+  const storage = createAlarmStorage();
+  const gate = new WakeGateDO({ storage }, {});
+  const res1 = await gate.fetch(
     new Request("https://edge.coval.dev/v1/wake", {
       method: "POST",
       body: JSON.stringify({ fcmToken: "tok", nonceHex: "11111111111111111111111111111111", e2eeDoorbellB64: "AQID" }),
@@ -113,9 +102,7 @@ test("WakeGateDO persists cooldown across eviction and purges on alarm", async (
   assert.equal(res1.status, 202);
   assert.ok(storage.alarmAt !== null);
 
-  // Simulate DO eviction & cold restart with same storage
-  const gate2 = new WakeGateDO({ storage }, {});
-  const resReplay = await gate2.fetch(
+  const resReplay = await gate.fetch(
     new Request("https://edge.coval.dev/v1/wake", {
       method: "POST",
       body: JSON.stringify({ fcmToken: "tok", nonceHex: "11111111111111111111111111111111", e2eeDoorbellB64: "AQID" }),
@@ -123,7 +110,7 @@ test("WakeGateDO persists cooldown across eviction and purges on alarm", async (
   );
   assert.equal(resReplay.status, 409);
 
-  const resCooldown = await gate2.fetch(
+  const resCooldown = await gate.fetch(
     new Request("https://edge.coval.dev/v1/wake", {
       method: "POST",
       body: JSON.stringify({ fcmToken: "tok", nonceHex: "22222222222222222222222222222222", e2eeDoorbellB64: "AQID" }),
@@ -131,9 +118,9 @@ test("WakeGateDO persists cooldown across eviction and purges on alarm", async (
   );
   assert.equal(resCooldown.status, 429);
 
-  // Alarm wipes all state
-  await gate2.alarm();
-  const resAfterAlarm = await gate2.fetch(
+  // Alarm wipes all in-memory state
+  await gate.alarm();
+  const resAfterAlarm = await gate.fetch(
     new Request("https://edge.coval.dev/v1/wake", {
       method: "POST",
       body: JSON.stringify({ fcmToken: "tok", nonceHex: "33333333333333333333333333333333", e2eeDoorbellB64: "AQID" }),
@@ -143,19 +130,14 @@ test("WakeGateDO persists cooldown across eviction and purges on alarm", async (
 });
 
 test("WakeGateDO rejects concurrent in-flight wake requests with 429", async () => {
-  let releaseGet!: () => void;
+  let releaseAlarm!: () => void;
   const gateWait = new Promise<void>((r) => {
-    releaseGet = r;
+    releaseAlarm = r;
   });
-  const baseStorage = createMemoryStorage();
   const slowStorage: WakeGateStorageLike = {
-    async get<T>(k: string) {
+    async setAlarm() {
       await gateWait;
-      return baseStorage.get<T>(k);
     },
-    put: (k, v) => baseStorage.put(k, v),
-    deleteAll: () => baseStorage.deleteAll(),
-    setAlarm: (t) => baseStorage.setAlarm(t),
   };
   const gate = new WakeGateDO({ storage: slowStorage }, {});
   const req1 = gate.fetch(
@@ -171,7 +153,7 @@ test("WakeGateDO rejects concurrent in-flight wake requests with 429", async () 
     }),
   );
   assert.equal(res2.status, 429);
-  releaseGet();
+  releaseAlarm();
   const res1 = await req1;
   assert.equal(res1.status, 202);
 });

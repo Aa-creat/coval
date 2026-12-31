@@ -22,9 +22,25 @@ desktop.ini
 *.pfx
 *.pem
 *.key
+*.cer
+*.crt
+*.csr
+*.der
+*.cng
+keystore.properties
+signing.properties
 .env
 .env.*
 *.local.json
+google-services.json
+**/google-services.json
+GoogleService-Info.plist
+**/GoogleService-Info.plist
+*firebase-adminsdk*.json
+*service-account*.json
+serviceAccountKey.json
+edge-relay.txt
+coval_edge_relay.xml
 
 # Logs & diagnostics
 *.log
@@ -58,12 +74,17 @@ TestResults/
 
 # Android / Gradle / NDK
 .gradle/
+.kotlin/
+**/.kotlin/
+*.salive
+*.hprof
 .cxx/
 **/.cxx/
 apps/android/build/
 apps/android/*/build/
 local.properties
 captures/
+**/*.apk
 *.aab
 
 # Cloudflare Worker / Edge
@@ -71,5 +92,9 @@ node_modules/
 **/node_modules/
 .wrangler/
 **/.wrangler/
+.dev.vars
+.dev.vars.*
+**/.dev.vars
+**/.dev.vars.*
 dist/
 **/dist/

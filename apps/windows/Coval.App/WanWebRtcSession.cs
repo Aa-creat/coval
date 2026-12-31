@@ -254,8 +254,12 @@ internal sealed class WanWebRtcSession : IDisposable
             {
                 await Task.Delay(25, ct).ConfigureAwait(false);
             }
-            // Enforce WanBackoffScheduler strictly: never bypass backoff by force-sending oversized/congested payloads.
-            _ = _rtc.TrySendControlWithBackoff(utf8, _backoff);
+            // Pace during media congestion, then send atomic control frames directly so >32 KiB envelopes are never dropped.
+            if (!_rtc.TrySendControl(utf8))
+            {
+                System.Diagnostics.Trace.TraceWarning(
+                    $"[WanWebRtcSession] TrySendControl failed: peer={_peerId}, type={env.Type}, payloadBytes={utf8.Length}, ctrlOpen={_rtc.IsControlOpen}");
+            }
         }
         finally
         {
