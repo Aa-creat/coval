@@ -110,7 +110,7 @@ describe("handleAccessEnrollmentRequest", () => {
   it("enrolls a valid ES256 device with Cloudflare Access JWT and returns 201", async () => {
     const { jwt, fetcher } = await createAccessFixture();
     const payload = await createEs256EnrollmentPayload(FIXED_NOW_MS, { label: " Pixel 9 Pro " });
-    let saved: EnrollmentRecord | null = null;
+    const saved: EnrollmentRecord[] = [];
 
     const req = new Request("https://edge.coval.test/v1/enroll", {
       method: "POST",
@@ -127,7 +127,7 @@ describe("handleAccessEnrollmentRequest", () => {
       fetcher,
       nowMs: () => FIXED_NOW_MS,
       sink: (record) => {
-        saved = record;
+        saved.push(record);
         return { ok: true, created: true };
       },
     });
@@ -138,10 +138,10 @@ describe("handleAccessEnrollmentRequest", () => {
     const json = (await res.json()) as Record<string, unknown>;
     assert.equal(json.ok, true);
     assert.equal(json.deviceId, payload.deviceId);
-    assert.ok(saved);
-    assert.equal(saved.label, "Pixel 9 Pro");
-    assert.equal(saved.enrolledByEmail, "alice@example.com");
-    assert.equal(saved.enrolledBySub, "user-sub-42");
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].label, "Pixel 9 Pro");
+    assert.equal(saved[0].enrolledByEmail, "alice@example.com");
+    assert.equal(saved[0].enrolledBySub, "user-sub-42");
   });
 
   it("rejects non-POST, non-JSON, and missing Access JWT", async () => {
