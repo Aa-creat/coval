@@ -37,6 +37,15 @@ public static class X25519Primitive
 
         byte[] z = new byte[KeySizeBytes];
         byte[] uMasked = new byte[KeySizeBytes];
+        long[]? x = null;
+        long[] a = new long[16];
+        long[] b = new long[16];
+        long[] c = new long[16];
+        long[] d = new long[16];
+        long[] e = new long[16];
+        long[] f = new long[16];
+        long[] invC = new long[16];
+        long[] outField = new long[16];
         try
         {
             privateKey.CopyTo(z);
@@ -46,13 +55,7 @@ public static class X25519Primitive
             uCoord.CopyTo(uMasked);
             uMasked[31] &= 127;
 
-            long[] x = Unpack(uMasked);
-            long[] a = new long[16];
-            long[] b = new long[16];
-            long[] c = new long[16];
-            long[] d = new long[16];
-            long[] e = new long[16];
-            long[] f = new long[16];
+            x = Unpack(uMasked);
             long[] a24 = new long[16];
             a[0] = 1;
             d[0] = 1;
@@ -87,8 +90,6 @@ public static class X25519Primitive
                 Sel(c, d, r);
             }
 
-            long[] invC = new long[16];
-            long[] outField = new long[16];
             Inv(invC, c);
             Mul(outField, a, invC);
             byte[] result = Pack(outField);
@@ -104,6 +105,15 @@ public static class X25519Primitive
         {
             CryptographicOperations.ZeroMemory(z);
             CryptographicOperations.ZeroMemory(uMasked);
+            if (x is not null) Array.Clear(x);
+            Array.Clear(a);
+            Array.Clear(b);
+            Array.Clear(c);
+            Array.Clear(d);
+            Array.Clear(e);
+            Array.Clear(f);
+            Array.Clear(invC);
+            Array.Clear(outField);
         }
     }
 
@@ -148,30 +158,38 @@ public static class X25519Primitive
     {
         long[] t = new long[16];
         long[] m = new long[16];
-        Array.Copy(n, t, 16);
-        Carry(t);
-        Carry(t);
-        Carry(t);
-        for (int j = 0; j < 2; j++)
+        try
         {
-            m[0] = t[0] - 0xffed;
-            for (int i = 1; i < 15; i++)
+            Array.Copy(n, t, 16);
+            Carry(t);
+            Carry(t);
+            Carry(t);
+            for (int j = 0; j < 2; j++)
             {
-                m[i] = t[i] - 0xffff - ((m[i - 1] >> 16) & 1);
-                m[i - 1] &= 0xffff;
+                m[0] = t[0] - 0xffed;
+                for (int i = 1; i < 15; i++)
+                {
+                    m[i] = t[i] - 0xffff - ((m[i - 1] >> 16) & 1);
+                    m[i - 1] &= 0xffff;
+                }
+                m[15] = t[15] - 0x7fff - ((m[14] >> 16) & 1);
+                long b = (m[15] >> 16) & 1;
+                m[14] &= 0xffff;
+                Sel(t, m, 1 - b);
             }
-            m[15] = t[15] - 0x7fff - ((m[14] >> 16) & 1);
-            long b = (m[15] >> 16) & 1;
-            m[14] &= 0xffff;
-            Sel(t, m, 1 - b);
+            byte[] o = new byte[KeySizeBytes];
+            for (int i = 0; i < 16; i++)
+            {
+                o[2 * i] = (byte)(t[i] & 0xff);
+                o[2 * i + 1] = (byte)((t[i] >> 8) & 0xff);
+            }
+            return o;
         }
-        byte[] o = new byte[KeySizeBytes];
-        for (int i = 0; i < 16; i++)
+        finally
         {
-            o[2 * i] = (byte)(t[i] & 0xff);
-            o[2 * i + 1] = (byte)((t[i] >> 8) & 0xff);
+            Array.Clear(t);
+            Array.Clear(m);
         }
-        return o;
     }
 
     private static void Add(long[] o, long[] a, long[] b)
@@ -187,17 +205,24 @@ public static class X25519Primitive
     private static void Mul(long[] o, long[] a, long[] b)
     {
         long[] t = new long[31];
-        for (int i = 0; i < 16; i++)
+        try
         {
-            for (int j = 0; j < 16; j++)
-                t[i + j] += a[i] * b[j];
+            for (int i = 0; i < 16; i++)
+            {
+                for (int j = 0; j < 16; j++)
+                    t[i + j] += a[i] * b[j];
+            }
+            for (int i = 0; i < 15; i++)
+                t[i] += 38 * t[i + 16];
+            for (int i = 0; i < 16; i++)
+                o[i] = t[i];
+            Carry(o);
+            Carry(o);
         }
-        for (int i = 0; i < 15; i++)
-            t[i] += 38 * t[i + 16];
-        for (int i = 0; i < 16; i++)
-            o[i] = t[i];
-        Carry(o);
-        Carry(o);
+        finally
+        {
+            Array.Clear(t);
+        }
     }
 
     private static void Sqr(long[] o, long[] a) => Mul(o, a, a);
@@ -205,13 +230,20 @@ public static class X25519Primitive
     private static void Inv(long[] o, long[] i)
     {
         long[] c = new long[16];
-        Array.Copy(i, c, 16);
-        for (int a = 253; a >= 0; a--)
+        try
         {
-            Sqr(c, c);
-            if (a != 2 && a != 4)
-                Mul(c, c, i);
+            Array.Copy(i, c, 16);
+            for (int a = 253; a >= 0; a--)
+            {
+                Sqr(c, c);
+                if (a != 2 && a != 4)
+                    Mul(c, c, i);
+            }
+            Array.Copy(c, o, 16);
         }
-        Array.Copy(c, o, 16);
+        finally
+        {
+            Array.Clear(c);
+        }
     }
 }

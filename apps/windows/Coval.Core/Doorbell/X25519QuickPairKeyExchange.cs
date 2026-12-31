@@ -24,6 +24,7 @@ public interface IQuickPairPqcKem
 /// </summary>
 public sealed class X25519QuickPairKeyExchange : IQuickPairKeyExchange, IDisposable
 {
+    private readonly object _sync = new();
     private readonly IQuickPairPqcKem? _pqcKem;
     private readonly Func<byte[]> _x25519KeyGen;
     private byte[]? _pendingX25519Priv;
@@ -42,8 +43,21 @@ public sealed class X25519QuickPairKeyExchange : IQuickPairKeyExchange, IDisposa
 
     public QuickPairInitiatorOffer CreateOffer(string alg)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        ClearPendingOffer();
+        bool isClassical = string.Equals(alg, QuickPairKeyDerivation.AlgX25519, StringComparison.Ordinal);
+        bool isHybrid = string.Equals(alg, QuickPairKeyDerivation.AlgX25519MlKem768, StringComparison.Ordinal);
+        if (!isClassical && !isHybrid)
+            throw new ArgumentException($"Unsupported quick-pair algorithm: {alg}", nameof(alg));
+        if (isHybrid && _pqcKem is null)
+            throw new NotSupportedException("X25519MLKEM768 requires an IQuickPairPqcKem provider.");
+
+        byte[]? prevXPriv;
+        byte[]? prevPqcPriv;
+        lock (_sync)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            (prevXPriv, prevPqcPriv) = DetachPendingLocked();
+        }
+        ZeroBuffers(prevXPriv, prevPqcPriv);
 
         byte[] xPriv = _x25519KeyGen();
         if (xPriv.Length != X25519Primitive.KeySizeBytes)
@@ -52,37 +66,58 @@ public sealed class X25519QuickPairKeyExchange : IQuickPairKeyExchange, IDisposa
             throw new CryptographicException("Generated X25519 private key must be 32 bytes.");
         }
 
-        byte[] xPub = X25519Primitive.DerivePublicKey(xPriv);
-        if (string.Equals(alg, QuickPairKeyDerivation.AlgX25519, StringComparison.Ordinal))
+        byte[]? pqcPriv = null;
+        string pubB64;
+        try
         {
-            string pubB64 = Base64UrlEncode(xPub);
-            _pendingX25519Priv = xPriv;
-            _pendingOfferPubB64 = pubB64;
-            _pendingAlg = alg;
-            return new QuickPairInitiatorOffer(pubB64);
-        }
-
-        if (string.Equals(alg, QuickPairKeyDerivation.AlgX25519MlKem768, StringComparison.Ordinal))
-        {
-            if (_pqcKem is null)
+            byte[] xPub = X25519Primitive.DerivePublicKey(xPriv);
+            if (isHybrid)
             {
-                CryptographicOperations.ZeroMemory(xPriv);
-                throw new NotSupportedException("X25519MLKEM768 requires an IQuickPairPqcKem provider.");
+                QuickPairPqcKeyPair pqc = _pqcKem!.GenerateKeyPair();
+                pqcPriv = pqc.PrivateKey;
+                byte[] combinedPub = new byte[X25519Primitive.KeySizeBytes + pqc.PublicKey.Length];
+                xPub.CopyTo(combinedPub, 0);
+                pqc.PublicKey.CopyTo(combinedPub, X25519Primitive.KeySizeBytes);
+                pubB64 = Base64UrlEncode(combinedPub);
             }
-            QuickPairPqcKeyPair pqc = _pqcKem.GenerateKeyPair();
-            byte[] combinedPub = new byte[X25519Primitive.KeySizeBytes + pqc.PublicKey.Length];
-            xPub.CopyTo(combinedPub, 0);
-            pqc.PublicKey.CopyTo(combinedPub, X25519Primitive.KeySizeBytes);
-            string pubB64 = Base64UrlEncode(combinedPub);
-            _pendingX25519Priv = xPriv;
-            _pendingPqcPriv = pqc.PrivateKey;
-            _pendingOfferPubB64 = pubB64;
-            _pendingAlg = alg;
-            return new QuickPairInitiatorOffer(pubB64);
+            else
+            {
+                pubB64 = Base64UrlEncode(xPub);
+            }
+        }
+        catch
+        {
+            ZeroBuffers(xPriv, pqcPriv);
+            throw;
         }
 
-        CryptographicOperations.ZeroMemory(xPriv);
-        throw new ArgumentException($"Unsupported quick-pair algorithm: {alg}", nameof(alg));
+        byte[]? replacedXPriv = null;
+        byte[]? replacedPqcPriv = null;
+        bool disposedWhileGenerating = false;
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                disposedWhileGenerating = true;
+            }
+            else
+            {
+                (replacedXPriv, replacedPqcPriv) = DetachPendingLocked();
+                _pendingX25519Priv = xPriv;
+                _pendingPqcPriv = pqcPriv;
+                _pendingOfferPubB64 = pubB64;
+                _pendingAlg = alg;
+            }
+        }
+
+        if (disposedWhileGenerating)
+        {
+            ZeroBuffers(xPriv, pqcPriv);
+            throw new ObjectDisposedException(nameof(X25519QuickPairKeyExchange));
+        }
+
+        ZeroBuffers(replacedXPriv, replacedPqcPriv);
+        return new QuickPairInitiatorOffer(pubB64);
     }
 
     public string CompleteInitiator(
@@ -93,18 +128,25 @@ public sealed class X25519QuickPairKeyExchange : IQuickPairKeyExchange, IDisposa
         string responderEphemeralPubKeyB64,
         string? kemCiphertextB64)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_pendingX25519Priv is null || _pendingOfferPubB64 is null || _pendingAlg is null)
-            throw new InvalidOperationException("No active quick-pair initiator offer.");
+        byte[] xPriv;
+        byte[]? pqcPriv;
+        string callerPubB64;
+        string expectedAlg;
+        lock (_sync)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_pendingX25519Priv is null || _pendingOfferPubB64 is null || _pendingAlg is null)
+                throw new InvalidOperationException("No active quick-pair initiator offer.");
 
-        byte[] xPriv = _pendingX25519Priv;
-        byte[]? pqcPriv = _pendingPqcPriv;
-        string callerPubB64 = _pendingOfferPubB64;
-        string expectedAlg = _pendingAlg;
-        _pendingX25519Priv = null;
-        _pendingPqcPriv = null;
-        _pendingOfferPubB64 = null;
-        _pendingAlg = null;
+            xPriv = _pendingX25519Priv;
+            pqcPriv = _pendingPqcPriv;
+            callerPubB64 = _pendingOfferPubB64;
+            expectedAlg = _pendingAlg;
+            _pendingX25519Priv = null;
+            _pendingPqcPriv = null;
+            _pendingOfferPubB64 = null;
+            _pendingAlg = null;
+        }
 
         byte[]? classicalSecret = null;
         byte[]? pqcSecret = null;
@@ -149,10 +191,8 @@ public sealed class X25519QuickPairKeyExchange : IQuickPairKeyExchange, IDisposa
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(xPriv);
-            if (pqcPriv is not null) CryptographicOperations.ZeroMemory(pqcPriv);
-            if (classicalSecret is not null) CryptographicOperations.ZeroMemory(classicalSecret);
-            if (pqcSecret is not null) CryptographicOperations.ZeroMemory(pqcSecret);
+            ZeroBuffers(xPriv, pqcPriv);
+            ZeroBuffers(classicalSecret, pqcSecret);
         }
     }
 
@@ -163,7 +203,11 @@ public sealed class X25519QuickPairKeyExchange : IQuickPairKeyExchange, IDisposa
         string localDeviceId,
         string callerEphemeralPubKeyB64)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        lock (_sync)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+        }
+
         byte[] callerCombined = Base64UrlDecode(callerEphemeralPubKeyB64, nameof(callerEphemeralPubKeyB64));
         byte[] xPriv = _x25519KeyGen();
         if (xPriv.Length != X25519Primitive.KeySizeBytes)
@@ -225,32 +269,38 @@ public sealed class X25519QuickPairKeyExchange : IQuickPairKeyExchange, IDisposa
         finally
         {
             CryptographicOperations.ZeroMemory(xPriv);
-            if (classicalSecret is not null) CryptographicOperations.ZeroMemory(classicalSecret);
-            if (pqcSecret is not null) CryptographicOperations.ZeroMemory(pqcSecret);
+            ZeroBuffers(classicalSecret, pqcSecret);
         }
     }
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        ClearPendingOffer();
+        byte[]? xPriv;
+        byte[]? pqcPriv;
+        lock (_sync)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            (xPriv, pqcPriv) = DetachPendingLocked();
+        }
+        ZeroBuffers(xPriv, pqcPriv);
     }
 
-    private void ClearPendingOffer()
+    private (byte[]? xPriv, byte[]? pqcPriv) DetachPendingLocked()
     {
-        if (_pendingX25519Priv is not null)
-        {
-            CryptographicOperations.ZeroMemory(_pendingX25519Priv);
-            _pendingX25519Priv = null;
-        }
-        if (_pendingPqcPriv is not null)
-        {
-            CryptographicOperations.ZeroMemory(_pendingPqcPriv);
-            _pendingPqcPriv = null;
-        }
+        byte[]? xPriv = _pendingX25519Priv;
+        byte[]? pqcPriv = _pendingPqcPriv;
+        _pendingX25519Priv = null;
+        _pendingPqcPriv = null;
         _pendingOfferPubB64 = null;
         _pendingAlg = null;
+        return (xPriv, pqcPriv);
+    }
+
+    private static void ZeroBuffers(byte[]? first, byte[]? second)
+    {
+        if (first is not null) CryptographicOperations.ZeroMemory(first);
+        if (second is not null) CryptographicOperations.ZeroMemory(second);
     }
 
     private static string Base64UrlEncode(ReadOnlySpan<byte> bytes)
