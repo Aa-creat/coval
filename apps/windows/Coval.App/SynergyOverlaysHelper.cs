@@ -116,7 +116,10 @@ internal static class SynergyOverlaysHelper
                     args.Data.SetStorageItems([sf]);
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Trace.TraceWarning($"[Overlay] AttachFileDragOut failed for {filePath}: {ex.GetType().Name}: {ex.Message}");
+            }
             finally { deferral.Complete(); }
         };
     }
@@ -271,7 +274,11 @@ internal static class SynergyOverlaysHelper
                     BorderThickness = new Thickness(1)
                 };
                 AutomationProperties.SetName(card, $"打开最近文件 {f.Name}");
-                card.Click += (_, _) => { try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { } };
+                card.Click += (_, _) =>
+                {
+                    try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
+                    catch (Exception ex) { Trace.TraceWarning($"[Overlay] Open recent file failed: {ex.GetType().Name}: {ex.Message}"); }
+                };
                 AttachFileDragOut(card, path);
                 Grid.SetRow(card, i / cols);
                 Grid.SetColumn(card, i % cols);
@@ -289,7 +296,11 @@ internal static class SynergyOverlaysHelper
         var container = new StackPanel { Spacing = 10 };
         container.Children.Add(new TextBlock { Text = "正在加载远端目录...", FontSize = 13, Opacity = 0.72 });
         Button openExplorerBtn = AppLocalState.CreatePrimaryButton($"资源管理器打开 {drive}\\");
-        openExplorerBtn.Click += (_, _) => { try { Process.Start(new ProcessStartInfo($"{drive}\\") { UseShellExecute = true }); } catch { } };
+        openExplorerBtn.Click += (_, _) =>
+        {
+            try { Process.Start(new ProcessStartInfo($"{drive}\\") { UseShellExecute = true }); }
+            catch (Exception ex) { Trace.TraceWarning($"[Overlay] Open explorer failed for {drive}: {ex.GetType().Name}: {ex.Message}"); }
+        };
         ShowLightDismissOverlay(xamlRoot, $"文件 · {peerName}", container, preferredMaxWidth: 980, headerAction: openExplorerBtn);
 
         var dq = container.DispatcherQueue;
@@ -302,7 +313,10 @@ internal static class SynergyOverlaysHelper
                     .Where(d => !d.Name.StartsWith('.') && !d.Name.StartsWith('$')).Take(48)
                     .Select(d => (d.Name, d.FullName)).ToList();
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Trace.TraceWarning($"[Overlay] EnumerateDirectories failed for {drive}: {ex.GetType().Name}: {ex.Message}");
+            }
             dq?.TryEnqueue(() =>
             {
                 container.Children.Clear();
@@ -317,7 +331,11 @@ internal static class SynergyOverlaysHelper
                     row.Children.Add(new FontIcon { Glyph = "\uE8B7", FontSize = 18 });
                     row.Children.Add(new TextBlock { Text = dirs[i].Name, FontSize = 13, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
                     var btn = new Button { Content = row, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left, Padding = new Thickness(12, 10, 12, 10), CornerRadius = new CornerRadius(10) };
-                    btn.Click += (_, _) => { try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { } };
+                    btn.Click += (_, _) =>
+                    {
+                        try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
+                        catch (Exception ex) { Trace.TraceWarning($"[Overlay] Open directory failed: {ex.GetType().Name}: {ex.Message}"); }
+                    };
                     Grid.SetRow(btn, i / cols); Grid.SetColumn(btn, i % cols); grid.Children.Add(btn);
                 }
                 container.Children.Add(grid);
@@ -336,7 +354,10 @@ internal static class SynergyOverlaysHelper
             await bmp.SetSourceAsync(ras);
             target.Source = bmp;
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Trace.TraceWarning($"[Overlay] LoadImageAsync failed: {ex.GetType().Name}: {ex.Message}");
+        }
     }
 
     public static void CopyItemToClipboard(DeviceClipboardState item) => _ = CopyItemToClipboardAsync(item);
@@ -360,7 +381,10 @@ internal static class SynergyOverlaysHelper
             }
             Clipboard.SetContent(pkg);
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Trace.TraceWarning($"[Overlay] CopyItemToClipboardAsync failed: {ex.GetType().Name}: {ex.Message}");
+        }
     }
 
     public static string FormatSize(long bytes) => bytes switch
