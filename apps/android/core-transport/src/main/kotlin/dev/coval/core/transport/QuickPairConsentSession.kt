@@ -2,6 +2,7 @@ package dev.coval.core.transport
 
 import java.security.KeyPair
 import java.security.PrivateKey
+import java.util.Locale
 
 data class QuickPairSessionRefreshResult(
     val directory: SameAccountDirectorySnapshot,
@@ -21,6 +22,12 @@ class QuickPairConsentSession(
     private val orchestrator: QuickPairOrchestrator,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) {
+    /**
+     * Refreshes the same-account device directory and incoming pending quick-pair requests.
+     * Returns a non-null [QuickPairSessionRefreshResult.consentSnapshot] only when both the
+     * directory sync and incoming-request listing succeed; if either fails, `consentSnapshot`
+     * is `null` so callers never render a misleadingly empty prompt list.
+     */
     fun refresh(
         baseUrl: String,
         localDeviceId: String,
@@ -44,11 +51,18 @@ class QuickPairConsentSession(
         }
 
         val pending = directoryService.listIncomingRequests(baseUrl, privateKey, spkiBytes)
-        val pendingItems = if (pending.ok) pending.requests else emptyList()
+        if (!pending.ok) {
+            return QuickPairSessionRefreshResult(
+                directory = directory,
+                pending = pending,
+                consentSnapshot = null,
+            )
+        }
+
         val snapshot = QuickPairConsentCoordinator.buildSnapshot(
             localDeviceId = localDeviceId,
             reconciliation = reconciliation,
-            pendingItems = pendingItems,
+            pendingItems = pending.requests,
             locallyRevokedDeviceIds = trustStore.listRevoked(),
             nowEpochMs = nowEpochMs,
         )
@@ -166,9 +180,28 @@ class QuickPairConsentSession(
         spkiBytes: ByteArray,
         prompt: QuickPairIncomingPrompt,
         allowRePairPreviouslyRevoked: Boolean = false,
+        localSupportsPqc: Boolean = false,
+        requirePqc: Boolean = false,
     ): QuickPairOrchestrationResult {
+        val promptCallerId = prompt.callerDeviceId.trim().lowercase(Locale.ROOT)
+        val rawCallerId = prompt.rawItem.callerDeviceId.trim().lowercase(Locale.ROOT)
+        require(promptCallerId == rawCallerId) {
+            "Prompt callerDeviceId ($promptCallerId) does not match rawItem.callerDeviceId ($rawCallerId)."
+        }
+
+        val selection = QuickPairAlgorithmPolicy.selectAlgorithm(
+            localSupportsPqc = localSupportsPqc,
+            peerSupportedAlgs = listOf(prompt.rawItem.alg),
+            requirePqc = requirePqc,
+        )
+        if (!selection.ok || selection.selectedAlg != prompt.rawItem.alg) {
+            throw IllegalStateException(
+                "Incoming quick-pair algorithm '${prompt.rawItem.alg}' rejected by policy: ${selection.error ?: "algorithm_mismatch"}",
+            )
+        }
+
         trustBridge.ensureNotBlockedByLocalRevocation(
-            peerDeviceId = prompt.callerDeviceId,
+            peerDeviceId = promptCallerId,
             allowRePairPreviouslyRevoked = allowRePairPreviouslyRevoked,
         )
         val signer = directoryService.createEs256PopSigner(privateKey, spkiBytes)
@@ -194,6 +227,8 @@ class QuickPairConsentSession(
         keyPair: KeyPair,
         prompt: QuickPairIncomingPrompt,
         allowRePairPreviouslyRevoked: Boolean = false,
+        localSupportsPqc: Boolean = false,
+        requirePqc: Boolean = false,
     ): QuickPairOrchestrationResult = approveIncoming(
         baseUrl = baseUrl,
         localDeviceId = localDeviceId,
@@ -201,6 +236,8 @@ class QuickPairConsentSession(
         spkiBytes = keyPair.public.encoded,
         prompt = prompt,
         allowRePairPreviouslyRevoked = allowRePairPreviouslyRevoked,
+        localSupportsPqc = localSupportsPqc,
+        requirePqc = requirePqc,
     )
 
     fun rejectIncoming(
