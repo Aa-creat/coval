@@ -12,6 +12,11 @@ export interface ServiceAccountCredentials {
 }
 
 const DEFAULT_TOKEN_URI = "https://oauth2.googleapis.com/token";
+const ALLOWED_TOKEN_HOSTS = new Set([
+  "oauth2.googleapis.com",
+  "www.googleapis.com",
+  "accounts.google.com",
+]);
 const FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging";
 const TOKEN_REFRESH_MARGIN_MS = 60_000;
 const TEXT_ENCODER = new TextEncoder();
@@ -42,6 +47,30 @@ function pemToPkcs8Der(pem: string): Uint8Array {
   return bytes;
 }
 
+function normalizeHttpsTokenUri(rawUri: unknown): string | null {
+  if (rawUri === undefined || rawUri === null || rawUri === "") {
+    return DEFAULT_TOKEN_URI;
+  }
+  if (typeof rawUri !== "string") {
+    return null;
+  }
+  try {
+    const parsed = new URL(rawUri);
+    if (
+      parsed.protocol !== "https:" ||
+      parsed.username !== "" ||
+      parsed.password !== "" ||
+      parsed.port !== "" ||
+      !ALLOWED_TOKEN_HOSTS.has(parsed.hostname.toLowerCase())
+    ) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
 export function parseServiceAccountJson(raw: string): ServiceAccountCredentials | null {
   try {
     const parsed = JSON.parse(raw) as Partial<ServiceAccountCredentials>;
@@ -53,13 +82,15 @@ export function parseServiceAccountJson(raw: string): ServiceAccountCredentials 
     ) {
       return null;
     }
+    const tokenUri = normalizeHttpsTokenUri(parsed.token_uri);
+    if (!tokenUri) {
+      return null;
+    }
     return {
       client_email: parsed.client_email,
       private_key: parsed.private_key,
       project_id: typeof parsed.project_id === "string" ? parsed.project_id : undefined,
-      token_uri: typeof parsed.token_uri === "string" && parsed.token_uri.length > 0
-        ? parsed.token_uri
-        : DEFAULT_TOKEN_URI,
+      token_uri: tokenUri,
     };
   } catch {
     return null;
@@ -154,10 +185,12 @@ export class FcmAccessTokenProvider {
         body: body.toString(),
       });
       if (!resp.ok) {
+        console.error(JSON.stringify({ event: "fcm_oauth_exchange_failed", status: resp.status }));
         return null;
       }
       const data = (await resp.json()) as { access_token?: unknown; expires_in?: unknown };
       if (typeof data.access_token !== "string" || data.access_token.length === 0) {
+        console.error(JSON.stringify({ event: "fcm_oauth_exchange_invalid_body" }));
         return null;
       }
       const ttlSec = typeof data.expires_in === "number" && Number.isFinite(data.expires_in) && data.expires_in > 0
@@ -166,7 +199,9 @@ export class FcmAccessTokenProvider {
       this.cachedToken = data.access_token;
       this.expiresAtMs = nowMs + ttlSec * 1000;
       return this.cachedToken;
-    } catch {
+    } catch (err) {
+      const errorName = err instanceof Error && err.name ? err.name : "unknown";
+      console.error(JSON.stringify({ event: "fcm_oauth_exchange_error", error_name: errorName }));
       return null;
     }
   }
