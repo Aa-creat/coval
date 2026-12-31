@@ -44,12 +44,12 @@ class X25519QuickPairKeyExchangeTest {
         val transport = EdgeQuickPairHttpTransport { method, url, _, body ->
             when {
                 method == "POST" && url.endsWith("/v1/pair/request") -> {
-                    val obj = Json.parseToJsonElement(body!!).jsonObject
+                    val obj = Json.parseToJsonElement(body!!.toString(Charsets.UTF_8)).jsonObject
                     storedCallerPub = obj["callerEphemeralPubKeyB64"]!!.jsonPrimitive.content
                     EdgeQuickPairHttpRawResponse(201, """{"ok":true,"requestId":"$requestId","status":"pending"}""")
                 }
                 method == "POST" && url.endsWith("/v1/pair/accept") -> {
-                    val obj = Json.parseToJsonElement(body!!).jsonObject
+                    val obj = Json.parseToJsonElement(body!!.toString(Charsets.UTF_8)).jsonObject
                     storedResponderPub = obj["responderEphemeralPubKeyB64"]!!.jsonPrimitive.content
                     storedStatus = "accepted"
                     EdgeQuickPairHttpRawResponse(200, """{"ok":true,"requestId":"$requestId","status":"accepted"}""")
@@ -69,20 +69,14 @@ class X25519QuickPairKeyExchangeTest {
 
         X25519QuickPairKeyExchange().use { initiatorKex ->
             X25519QuickPairKeyExchange().use { responderKex ->
-                val client = EdgeQuickPairClient(transport)
+                val client = EdgeQuickPairClient(transport = transport)
                 val responderOrch = QuickPairOrchestrator(client, responderKex, sleepMs = {})
 
                 var responderSecret: String? = null
-                val initiatorOrch = QuickPairOrchestrator(
-                    client = client,
-                    keyExchange = initiatorKex,
-                    sleepMs = {},
-                    requestIdGenerator = { requestId },
-                )
 
                 // Intercept status poll to let responder accept before initiator completes.
                 val acceptingClient = EdgeQuickPairClient(
-                    EdgeQuickPairHttpTransport { method, url, headers, body ->
+                    transport = EdgeQuickPairHttpTransport { method, url, headers, body ->
                         if (method == "GET" && url.contains("/v1/pair/status") && storedStatus == "pending") {
                             val pendingItem = EdgeQuickPairItem(
                                 requestId = requestId,
@@ -121,7 +115,6 @@ class X25519QuickPairKeyExchangeTest {
                 assertNotNull(initiatorResult.pairSecretHex)
                 assertEquals(responderSecret, initiatorResult.pairSecretHex)
                 assertTrue(QuickPairTrustStoreCodec.isLowerHex64(initiatorResult.pairSecretHex!!))
-                assertNotNull(initiatorOrch)
             }
         }
     }
