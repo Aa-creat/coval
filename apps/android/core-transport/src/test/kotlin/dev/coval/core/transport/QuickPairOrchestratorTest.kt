@@ -17,12 +17,12 @@ class QuickPairOrchestratorTest {
     private val derivedSecret = "9".repeat(64)
 
     private val stubSigner: EdgeRequestPopSigner = { _, _, _ ->
-        mapOf(
-            "X-Coval-Device-Id" to localId,
-            "X-Coval-Key-Alg" to "ES256",
-            "X-Coval-Timestamp" to "1798000000000",
-            "X-Coval-Nonce" to "00112233445566778899aabbccddeeff",
-            "X-Coval-Signature" to "stubsig",
+        EdgeDeviceRequestHeaders(
+            deviceId = localId,
+            alg = "ES256",
+            timestampMs = 1798000000000L,
+            nonceHex = "00112233445566778899aabbccddeeff",
+            signatureB64Url = "stubsig",
         )
     }
 
