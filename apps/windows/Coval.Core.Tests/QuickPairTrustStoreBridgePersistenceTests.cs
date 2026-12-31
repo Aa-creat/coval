@@ -45,12 +45,21 @@ public sealed class QuickPairTrustStoreBridgePersistenceTests : IDisposable
             => Task.FromResult(handler(request));
     }
 
-    private sealed class FailingPersistence(bool failRevoked) : ITrustStorePersistence
+    private sealed class FailingPersistence(bool failRevoked = false, bool failTrusted = false) : ITrustStorePersistence
     {
-        public void SaveTrusted(string serializedTrusted) { }
+        public bool RevokedSaved { get; private set; }
+        public bool TrustedSaved { get; private set; }
+
+        public void SaveTrusted(string serializedTrusted)
+        {
+            if (failTrusted) throw new IOException("disk full on trusted");
+            TrustedSaved = true;
+        }
+
         public void SaveRevoked(string serializedRevoked)
         {
             if (failRevoked) throw new IOException("disk full on revoked");
+            RevokedSaved = true;
         }
     }
 
@@ -107,6 +116,34 @@ public sealed class QuickPairTrustStoreBridgePersistenceTests : IDisposable
         await Assert.ThrowsAsync<IOException>(() =>
             bridge.RevokeDeviceAndPersistPurgeAsync(BaseUrl, ecdsa, PairedId, "lost"));
 
+        Assert.True(trustStore.IsTrusted(PairedId));
+        Assert.False(trustStore.IsRevoked(PairedId));
+    }
+
+    [Fact]
+    public async Task RevokeDeviceAndPersistPurgeAsync_WhenSaveRevokedSucceedsAndSaveTrustedThrows_PreservesInMemoryTrust()
+    {
+        using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var dirHttp = new HttpClient(new StubHttpHandler(_ =>
+            JsonResp(HttpStatusCode.OK, $"{{\"ok\":true,\"deviceId\":\"{PairedId}\",\"revokedAtMs\":9999}}")));
+        using var dirClient = new EdgeAccountDirectoryClient(dirHttp);
+        var enrollment = new EdgeEnrollmentCoordinator(dirClient, () => 1_798_000_000_000L);
+        using var qpHttp = new HttpClient(new StubHttpHandler(_ => throw new InvalidOperationException("Unexpected")));
+        using var qpClient = new EdgeQuickPairClient(qpHttp);
+
+        var trustStore = new TrustStore();
+        trustStore.Trust(PairedId, "Work Laptop", 100L, DerivedSecret);
+        var persistence = new FailingPersistence(failRevoked: false, failTrusted: true);
+        var bridge = new QuickPairTrustStoreBridge(
+            new SameAccountQuickPairService(enrollment, new QuickPairOrchestrator(qpClient, new FakeKeyExchange())),
+            trustStore,
+            persistence);
+
+        await Assert.ThrowsAsync<IOException>(() =>
+            bridge.RevokeDeviceAndPersistPurgeAsync(BaseUrl, ecdsa, PairedId, "lost"));
+
+        Assert.True(persistence.RevokedSaved);
+        Assert.False(persistence.TrustedSaved);
         Assert.True(trustStore.IsTrusted(PairedId));
         Assert.False(trustStore.IsRevoked(PairedId));
     }

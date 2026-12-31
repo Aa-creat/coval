@@ -20,7 +20,8 @@ public interface ITrustStorePersistence
 ///   snapshots before mutating in-memory trust state under a bridge-level mutation lock, and records the peer and
 ///   derived PairSecretHex into TrustStore.
 /// - Remote revocation only purges local trust after server confirmation, persisting revoked before trusted
-///   so partial-write failures remain fail-closed and never diverge memory from disk.
+///   so single-write or first-write failures keep memory and disk consistent, while partial-write failures
+///   remain fail-closed on disk upon reload.
 /// </summary>
 public sealed class QuickPairTrustStoreBridge
 {
