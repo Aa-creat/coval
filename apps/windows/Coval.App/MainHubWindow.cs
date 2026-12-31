@@ -225,11 +225,9 @@ public sealed class MainHubWindow : Window
                 catch { await Task.Delay(150); }
             }
             if (result == ContentDialogResult.Primary)
-            {
-                _trustStore.Trust(peerId, peerName, MonotonicClock.NowMs());
-                AppLocalState.SaveTrustStore(_trustStore);
-                _lanEngine.MarkTrustedPeerConnected(peerId, peerName);
-            }
+                await _lanEngine.ConfirmSasPairingAsync(peerId, peerName, sasCode);
+            else
+                await _lanEngine.RejectSasPairingAsync(peerId);
         }
         catch { }
     }
@@ -301,7 +299,7 @@ public sealed class MainHubWindow : Window
                     () => _ = _lanEngine.DisconnectPeerAsync(peer.DeviceId, peer.DisplayName),
                     () =>
                     {
-                        _trustStore.Unpair(peer.DeviceId);
+                        _trustStore.Revoke(peer.DeviceId);
                         AppLocalState.SaveTrustStore(_trustStore);
                         _lanEngine.OnPeerRevoked(peer.DeviceId, peer.DisplayName);
                     }));

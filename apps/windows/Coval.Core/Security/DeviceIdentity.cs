@@ -144,6 +144,14 @@ public sealed class TrustStore
         }
     }
 
+    public void ClearRevoked(string deviceId)
+    {
+        lock (_gate)
+        {
+            _revoked.Remove(deviceId);
+        }
+    }
+
     public void Revoke(string deviceId)
     {
         lock (_gate)

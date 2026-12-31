@@ -39,7 +39,11 @@ mTLS 握手建立后，拨号方（Initiator）与监听方（Responder）首帧
    - `digest = SHA-256(ASCII("coval-sas-v1") || fp_init_32B || fp_resp_32B || N_init_32B || N_resp_32B)`
    - `u31 = BigEndianUInt32(digest[0..4]) & 0x7FFFFFFF`
    - `sasCode = Format6DigitsZeroPadded(u31 % 1000000)`
-   双端各自收到本地用户点击确认**且**收到对端 `pairing_confirm { sasCode }` 前，连接锁定在 `PairingPending` 门禁态，拒绝一切业务消息。
+   - **高熵共享配对密钥（`pairSecretHex`，32 字节小写 hex）**：
+     - `salt = SHA-256(UTF8("coval-sas-secret-v5|" || hex(fp_init_32B) || "|" || hex(fp_resp_32B)))`
+     - `ikm = N_init_32B || N_resp_32B`（64 字节）
+     - `pairSecret = HKDF-SHA256(ikm, salt, info = UTF8("coval-pair-secret-v5"), len = 32)`
+   双端各自收到本地用户点击确认**且**收到对端 `pairing_confirm { sasCode }` 后，才将信任记录与 `pairSecretHex` 写入 `TrustStore`；此前连接锁定在 `PairingPending` 门禁态，拒绝一切业务消息。WAN 中继、BLE 门铃与跨网唤醒密钥必须由已持久化的 32 字节 `pairSecret` 经 HKDF 派生，严禁回退至可公开观测的设备指纹哈希。
 
 ### 2.2 扫码配对：方向分离双向 HMAC（防反射且免核对 6 位码）
 - 展码方（Host）生成 60 秒有效的一次性 32 字节密钥 `k_qr`（**绝不在网络上明文传输**），编码进二维码：`coval://pair/v5/<base64url-json>`（含 `v: 5`, `fpHost`, `kQrHex`, `ips`, `port`, `expMs`）。

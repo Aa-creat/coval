@@ -47,7 +47,7 @@ public sealed class WindowsBleDoorbellClient : IDisposable
     private readonly Func<bool>? _isDeepStandby;
     private readonly Func<bool>? _isLocalStandbyEnabled;
     private readonly string? _localDeviceId;
-    private readonly Func<string, byte[]>? _derivePairKey;
+    private readonly Func<string, byte[]?>? _derivePairKey;
     private readonly ConcurrentDictionary<string, ActiveBleLink> _links = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _connecting = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, long> _retryAfterMs = new(StringComparer.Ordinal);
@@ -73,7 +73,7 @@ public sealed class WindowsBleDoorbellClient : IDisposable
 
     public int ActiveLinkCount => _links.Count;
 
-    public WindowsBleDoorbellClient(Func<IReadOnlyCollection<string>> getTrustedDeviceIds, Func<bool>? isDeepStandby = null, Func<bool>? isLocalStandbyEnabled = null, string? localDeviceId = null, Func<string, byte[]>? derivePairKey = null)
+    public WindowsBleDoorbellClient(Func<IReadOnlyCollection<string>> getTrustedDeviceIds, Func<bool>? isDeepStandby = null, Func<bool>? isLocalStandbyEnabled = null, string? localDeviceId = null, Func<string, byte[]?>? derivePairKey = null)
     {
         _getTrustedDeviceIds = getTrustedDeviceIds; _isDeepStandby = isDeepStandby; _isLocalStandbyEnabled = isLocalStandbyEnabled; _localDeviceId = localDeviceId; _derivePairKey = derivePairKey;
     }
@@ -101,6 +101,7 @@ public sealed class WindowsBleDoorbellClient : IDisposable
         pairKey = null;
         if (string.IsNullOrWhiteSpace(_localDeviceId) || _derivePairKey is null || string.IsNullOrWhiteSpace(peerId)) return null;
         pairKey = _derivePairKey(peerId);
+        if (pairKey is null || pairKey.Length != 32) return null;
         return BleDoorbellWireCodec.BuildSignedWakeFrame(magic4, _localDeviceId, pairKey, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
     }
 

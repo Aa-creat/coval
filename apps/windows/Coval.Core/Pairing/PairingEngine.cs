@@ -12,6 +12,7 @@ public sealed class SasPairingInitiator
 
     public string CommitHex { get; }
     public string? DerivedSasCode { get; private set; }
+    public string? DerivedPairSecretHex { get; private set; }
     public bool LocalConfirmed { get; private set; }
     public bool RemoteConfirmed { get; private set; }
     public bool IsComplete => LocalConfirmed && RemoteConfirmed && DerivedSasCode is not null;
@@ -40,6 +41,7 @@ public sealed class SasPairingInitiator
             throw new InvalidDataException("Responder nonce must be 32 bytes.");
         }
         DerivedSasCode = SasAndQrCrypto.DeriveSixDigitSas(_fpInit, _fpResp, _nonceInit, nonceResp);
+        DerivedPairSecretHex = SasPairSecretKdf.DerivePairSecretHex(_fpInit, _fpResp, _nonceInit, nonceResp);
         return new SasRevealPayload(Convert.ToHexStringLower(_nonceInit));
     }
 
@@ -64,6 +66,7 @@ public sealed class SasPairingResponder
     private byte[]? _receivedCommit;
 
     public string? DerivedSasCode { get; private set; }
+    public string? DerivedPairSecretHex { get; private set; }
     public bool LocalConfirmed { get; private set; }
     public bool RemoteConfirmed { get; private set; }
     public bool IsComplete => LocalConfirmed && RemoteConfirmed && DerivedSasCode is not null;
@@ -122,6 +125,7 @@ public sealed class SasPairingResponder
         }
 
         DerivedSasCode = SasAndQrCrypto.DeriveSixDigitSas(_fpInit, _fpResp, nonceInit, _nonceResp);
+        DerivedPairSecretHex = SasPairSecretKdf.DerivePairSecretHex(_fpInit, _fpResp, nonceInit, _nonceResp);
         sasCode = DerivedSasCode;
         return true;
     }
@@ -136,6 +140,27 @@ public sealed class SasPairingResponder
         }
         RemoteConfirmed = true;
         return true;
+    }
+}
+
+public static class SasPairSecretKdf
+{
+    public static string DerivePairSecretHex(
+        ReadOnlySpan<byte> fpInitiator,
+        ReadOnlySpan<byte> fpResponder,
+        ReadOnlySpan<byte> nonceInitiator,
+        ReadOnlySpan<byte> nonceResponder)
+    {
+        if (fpInitiator.Length != 32 || fpResponder.Length != 32 ||
+            nonceInitiator.Length != 32 || nonceResponder.Length != 32)
+            throw new ArgumentException("Fingerprints and nonces must be 32 bytes.");
+        byte[] ikm = new byte[64];
+        nonceInitiator.CopyTo(ikm.AsSpan(0, 32));
+        nonceResponder.CopyTo(ikm.AsSpan(32, 32));
+        byte[] salt = SHA256.HashData(Encoding.UTF8.GetBytes(
+            $"coval-sas-secret-v5|{Convert.ToHexStringLower(fpInitiator)}|{Convert.ToHexStringLower(fpResponder)}"));
+        byte[] secret32 = HKDF.DeriveKey(HashAlgorithmName.SHA256, ikm, 32, salt, "coval-pair-secret-v5"u8.ToArray());
+        return Convert.ToHexStringLower(secret32);
     }
 }
 

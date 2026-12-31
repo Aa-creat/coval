@@ -58,7 +58,7 @@ class CovalWakeDoorbellReceiver : BroadcastReceiver() {
             it.deviceId.equals(peerId, ignoreCase = true)
         } ?: return
         val localId = runCatching { AndroidIdentityStore.loadOrCreate().deviceId }.getOrNull() ?: return
-        val pairKey = WanAutoDialCoordinator.derivePairKey32(localId, peer.deviceId, context)
+        val pairKey = WanAutoDialCoordinator.derivePairKey32OrNull(localId, peer.deviceId, context) ?: return
 
         val decrypted = runCatching {
             val blob = Base64.decode(payloadB64, Base64.DEFAULT)

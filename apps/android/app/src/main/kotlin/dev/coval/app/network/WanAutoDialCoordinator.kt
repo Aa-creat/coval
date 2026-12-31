@@ -61,21 +61,23 @@ object WanAutoDialCoordinator {
         notifyStateChanged()
     }
 
-    fun derivePairKey32(localDeviceId: String, remoteDeviceId: String, context: Context? = null): ByteArray {
+    fun derivePairKey32OrNull(localDeviceId: String, remoteDeviceId: String, context: Context? = null): ByteArray? {
+        val secret32 = context?.let { AndroidTrustStore.getPairSecret(it, remoteDeviceId) } ?: return null
+        return derivePairKeyFromSecret(localDeviceId, remoteDeviceId, secret32)
+    }
+
+    internal fun derivePairKeyFromSecret(localDeviceId: String, remoteDeviceId: String, secret32: ByteArray?): ByteArray? {
+        if (secret32 == null || secret32.size != 32) return null
         val (a, b) = if (localDeviceId <= remoteDeviceId) localDeviceId to remoteDeviceId else remoteDeviceId to localDeviceId
         val salt = MessageDigest.getInstance("SHA-256").digest("coval-pair-v5|$a|$b".toByteArray(Charsets.UTF_8))
-        val secret32 = context?.let { AndroidTrustStore.getPairSecret(it, remoteDeviceId) }
-        if (secret32 != null && secret32.size == 32) {
-            val prk = javax.crypto.Mac.getInstance("HmacSHA256").apply {
-                init(javax.crypto.spec.SecretKeySpec(salt, "HmacSHA256"))
-            }.doFinal(secret32)
-            return javax.crypto.Mac.getInstance("HmacSHA256").apply {
-                init(javax.crypto.spec.SecretKeySpec(prk, "HmacSHA256"))
-                update("coval-wan-key-v5".toByteArray(Charsets.UTF_8))
-                update(1.toByte())
-            }.doFinal()
-        }
-        return salt
+        val prk = javax.crypto.Mac.getInstance("HmacSHA256").apply {
+            init(javax.crypto.spec.SecretKeySpec(salt, "HmacSHA256"))
+        }.doFinal(secret32)
+        return javax.crypto.Mac.getInstance("HmacSHA256").apply {
+            init(javax.crypto.spec.SecretKeySpec(prk, "HmacSHA256"))
+            update("coval-wan-key-v5".toByteArray(Charsets.UTF_8))
+            update(1.toByte())
+        }.doFinal()
     }
 
     private fun clientPfx(context: Context): File? =
@@ -155,7 +157,7 @@ object WanAutoDialCoordinator {
         executor.execute {
             if (isWanConnected(peerId)) return@execute
             val localId = runCatching { AndroidIdentityStore.loadOrCreate().deviceId }.getOrNull() ?: return@execute
-            val pairKey = derivePairKey32(localId, peerId, appCtx)
+            val pairKey = derivePairKey32OrNull(localId, peerId, appCtx) ?: return@execute
             val pfx = clientPfx(appCtx)
             val sessionRef = java.util.concurrent.atomic.AtomicReference<WanWebRtcSession>()
             val p2p = WanWebRtcSession.tryAcceptIncomingOffer(
@@ -203,7 +205,7 @@ object WanAutoDialCoordinator {
         executor.execute {
             if (activeClients[peerId]?.isOpen == true) return@execute
             val localId = runCatching { AndroidIdentityStore.loadOrCreate().deviceId }.getOrNull() ?: return@execute
-            val pairKey = derivePairKey32(localId, peerId, appCtx)
+            val pairKey = derivePairKey32OrNull(localId, peerId, appCtx) ?: return@execute
             val roomId = EdgeRelayWebSocketClient.deriveRoomId(pairKey)
             val pfx = clientPfx(appCtx)
             lateinit var client: EdgeRelayWebSocketClient
