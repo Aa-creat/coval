@@ -42,7 +42,10 @@ public sealed class QuickPairConsentSessionTests
             string alg,
             string callerDeviceId,
             string localDeviceId,
-            string callerEphemeralPubKeyB64) => new(ResponderPub, KemCt, DerivedSecret);
+            string callerEphemeralPubKeyB64) => new(
+                ResponderPub,
+                string.Equals(alg, QuickPairKeyDerivation.AlgX25519MlKem768, StringComparison.Ordinal) ? KemCt : null,
+                DerivedSecret);
     }
 
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> handler) : HttpMessageHandler
