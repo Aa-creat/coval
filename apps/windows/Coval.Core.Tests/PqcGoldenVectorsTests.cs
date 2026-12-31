@@ -102,6 +102,8 @@ public sealed class PqcGoldenVectorsTests
         byte[] expectedPqcMsg = IdentityRotationCodec.BuildCanonicalMessage(
             oldId, newId, IdentityRotationCodec.AlgMlDsa65, IdentityRotationCodec.AlgMlDsa87, newSpkiB64, issuedAtMs, nonceHex);
         int verifyCalls = 0;
+        bool sawOld = false;
+        bool sawNew = false;
         IdentityRotationVerificationResult res = IdentityRotationCodec.Verify(
             roundTripped!,
             oldSpki,
@@ -110,12 +112,23 @@ public sealed class PqcGoldenVectorsTests
             {
                 verifyCalls++;
                 Assert.Equal(expectedPqcMsg, msg);
-                return (alg == IdentityRotationCodec.AlgMlDsa65 && spki.SequenceEqual(oldSpki) && sig.SequenceEqual("old-sig"u8.ToArray())) ||
-                       (alg == IdentityRotationCodec.AlgMlDsa87 && spki.SequenceEqual(newSpki) && sig.SequenceEqual("new-sig"u8.ToArray()));
+                if (alg == IdentityRotationCodec.AlgMlDsa65 && spki.SequenceEqual(oldSpki) && sig.SequenceEqual("old-sig"u8.ToArray()))
+                {
+                    sawOld = true;
+                    return true;
+                }
+                if (alg == IdentityRotationCodec.AlgMlDsa87 && spki.SequenceEqual(newSpki) && sig.SequenceEqual("new-sig"u8.ToArray()))
+                {
+                    sawNew = true;
+                    return true;
+                }
+                return false;
             });
 
         Assert.True(res.IsValid);
         Assert.Equal(2, verifyCalls);
+        Assert.True(sawOld);
+        Assert.True(sawNew);
         Assert.Equal(newId, res.NewDeviceId);
         Assert.Equal(IdentityRotationCodec.AlgMlDsa87, res.NewAlg);
     }

@@ -25,8 +25,10 @@ class PqcGoldenVectorsTest {
         error("Could not locate spec/test-vectors/pqc-golden-vectors.json")
     }
 
-    private fun String.hexToBytes(): ByteArray =
-        if (isEmpty()) ByteArray(0) else chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+    private fun String.hexToBytes(): ByteArray {
+        require(length % 2 == 0) { "Hex string must have even length." }
+        return if (isEmpty()) ByteArray(0) else chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+    }
 
     private fun ByteArray.toHexLower(): String = joinToString("") { "%02x".format(it) }
 
@@ -113,6 +115,8 @@ class PqcGoldenVectorsTest {
             oldId, newId, IdentityRotationCodec.ALG_ML_DSA_65, IdentityRotationCodec.ALG_ML_DSA_87, newSpkiB64, issuedAtMs, nonceHex,
         )
         var verifyCalls = 0
+        var sawOld = false
+        var sawNew = false
         val res = IdentityRotationCodec.verify(
             payload = roundTripped!!,
             oldSpkiDer = oldSpki,
@@ -120,13 +124,24 @@ class PqcGoldenVectorsTest {
             customVerifier = { alg, spki, msg, sig ->
                 verifyCalls++
                 assertArrayEquals(expectedPqcMsg, msg)
-                (alg == IdentityRotationCodec.ALG_ML_DSA_65 && spki.contentEquals(oldSpki) && sig.contentEquals(oldSigBytes)) ||
-                    (alg == IdentityRotationCodec.ALG_ML_DSA_87 && spki.contentEquals(newSpki) && sig.contentEquals(newSigBytes))
+                when {
+                    alg == IdentityRotationCodec.ALG_ML_DSA_65 && spki.contentEquals(oldSpki) && sig.contentEquals(oldSigBytes) -> {
+                        sawOld = true
+                        true
+                    }
+                    alg == IdentityRotationCodec.ALG_ML_DSA_87 && spki.contentEquals(newSpki) && sig.contentEquals(newSigBytes) -> {
+                        sawNew = true
+                        true
+                    }
+                    else -> false
+                }
             },
         )
 
         assertTrue(res.isValid)
         assertEquals(2, verifyCalls)
+        assertTrue(sawOld)
+        assertTrue(sawNew)
         assertEquals(newId, res.newDeviceId)
         assertEquals(IdentityRotationCodec.ALG_ML_DSA_87, res.newAlg)
     }
