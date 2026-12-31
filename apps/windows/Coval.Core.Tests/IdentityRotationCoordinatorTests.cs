@@ -188,7 +188,7 @@ public sealed class IdentityRotationCoordinatorTests
             NowMs + 120_000L,
             monoMs: 200L);
         Assert.False(expired.Applied);
-        Assert.Equal("timestamp_out_of_window", expired.ErrorCode);
+        Assert.Equal("clock_skew_exceeded", expired.ErrorCode);
         Assert.True(trustStore.IsTrusted(oldKey.DeviceId));
         Assert.False(trustStore.IsTrusted(newKey.DeviceId));
     }
