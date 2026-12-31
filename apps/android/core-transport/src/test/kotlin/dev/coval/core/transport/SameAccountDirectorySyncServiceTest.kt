@@ -192,7 +192,6 @@ class SameAccountDirectorySyncServiceTest {
     fun privateKeySpkiOverload_copiesSpkiDefensively_andValidatesInputsBeforeHttp() {
         val kp = generateEs256KeyPair()
         val spki = kp.public.encoded.copyOf()
-        val expectedDeviceId = EdgeDeviceAuthSigner.computeDeviceIdHex(spki)
 
         val dirCalls = mutableListOf<RecordedCall>()
         val dirTransport = EdgeDirectoryHttpTransport { method, url, headers, body ->
@@ -213,6 +212,7 @@ class SameAccountDirectorySyncServiceTest {
             quickPairClient = EdgeQuickPairClient(transport = qpTransport),
             clockMs = { fixedNowMs },
         )
+        val expectedDeviceId = service.createEs256PopSigner(kp)("GET", "/v1/devices", ByteArray(0)).deviceId
 
         // Empty spkiBytes throws before signing.
         var emptyThrew = false
@@ -227,7 +227,7 @@ class SameAccountDirectorySyncServiceTest {
         val signer = service.createEs256PopSigner(kp.private, spki)
         spki.fill(0)
         val headers = signer("GET", "/v1/devices", ByteArray(0))
-        assertEquals(expectedDeviceId, headers[EdgeDeviceRequestHeaders.HEADER_DEVICE_ID])
+        assertEquals(expectedDeviceId, headers.deviceId)
 
         // Direct (privateKey, spkiBytes) overload works cleanly.
         val pending = service.listIncomingRequests(baseUrl, kp.private, kp.public.encoded)
