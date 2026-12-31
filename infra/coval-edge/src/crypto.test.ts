@@ -21,6 +21,28 @@ const OTHER_K_GW_HEX = "ffeeddccbbaa99887766554433221100ffeeddccbbaa998877665544
 const CALLER_HASH = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
 const TARGET_ID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
+async function encryptCustomWakeTicket(
+  kGwHex: string,
+  plaintextObj: unknown,
+  aad?: Uint8Array,
+): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    hexToBytes(kGwHex),
+    { name: "AES-GCM" },
+    false,
+    ["encrypt"],
+  );
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const alg: AesGcmParams = aad ? { name: "AES-GCM", iv, additionalData: aad } : { name: "AES-GCM", iv };
+  const cipherBuf = await crypto.subtle.encrypt(alg, key, new TextEncoder().encode(JSON.stringify(plaintextObj)));
+  const cipherBytes = new Uint8Array(cipherBuf);
+  const combined = new Uint8Array(iv.length + cipherBytes.length);
+  combined.set(iv, 0);
+  combined.set(cipherBytes, iv.length);
+  return base64UrlEncode(combined);
+}
+
 test("isHexString, hexToBytes, and bytesToHex round-trip and reject invalid inputs", () => {
   assert.equal(isHexString("0a1B2c", 6), true);
   assert.equal(isHexString("0a1B2c", 8), false);
@@ -60,7 +82,39 @@ test("constantTimeEqualBytes and constantTimeEqualString handle equal, unequal, 
   assert.equal(await constantTimeEqualString("", ""), true);
 });
 
-test("sealWakeTicket and openWakeTicket round-trip and reject tampering, wrong key, and malformed tickets", async () => {
+test("constantTimeEqualBytes delegates to crypto.subtle.timingSafeEqual when available", () => {
+  const subtle = crypto.subtle as unknown as {
+    timingSafeEqual?: (a: ArrayBufferView | ArrayBuffer, b: ArrayBufferView | ArrayBuffer) => boolean;
+  };
+  const hadOwn = Object.prototype.hasOwnProperty.call(subtle, "timingSafeEqual");
+  const original = subtle.timingSafeEqual;
+
+  let calls = 0;
+  subtle.timingSafeEqual = (a, b) => {
+    calls += 1;
+    const ua = a instanceof Uint8Array ? a : new Uint8Array(a as ArrayBuffer);
+    const ub = b instanceof Uint8Array ? b : new Uint8Array(b as ArrayBuffer);
+    return ua.length === ub.length && ua.every((v, i) => v === ub[i]);
+  };
+
+  try {
+    assert.equal(constantTimeEqualBytes(new Uint8Array([7, 8]), new Uint8Array([7, 8])), true);
+    assert.equal(constantTimeEqualBytes(new Uint8Array([7, 8]), new Uint8Array([7, 9])), false);
+    assert.equal(calls, 2);
+
+    // Length mismatch returns false before calling timingSafeEqual.
+    assert.equal(constantTimeEqualBytes(new Uint8Array([7]), new Uint8Array([7, 8])), false);
+    assert.equal(calls, 2);
+  } finally {
+    if (hadOwn) {
+      subtle.timingSafeEqual = original;
+    } else {
+      delete subtle.timingSafeEqual;
+    }
+  }
+});
+
+test("sealWakeTicket and openWakeTicket round-trip and reject tampering, wrong key, AAD, and invalid payloads", async () => {
   const payload = {
     fcmToken: "fcm-registration-token-sample",
     targetDeviceId: TARGET_ID,
@@ -79,6 +133,33 @@ test("sealWakeTicket and openWakeTicket round-trip and reject tampering, wrong k
   const raw = base64UrlDecode(ticket);
   raw[raw.length - 1] ^= 0x01;
   await assert.rejects(() => openWakeTicket(TEST_K_GW_HEX, base64UrlEncode(raw)));
+
+  // Missing or wrong AAD must fail AES-GCM authentication.
+  const noAadTicket = await encryptCustomWakeTicket(TEST_K_GW_HEX, payload);
+  await assert.rejects(() => openWakeTicket(TEST_K_GW_HEX, noAadTicket));
+
+  const wrongAadTicket = await encryptCustomWakeTicket(
+    TEST_K_GW_HEX,
+    payload,
+    new TextEncoder().encode("wrong-aad"),
+  );
+  await assert.rejects(() => openWakeTicket(TEST_K_GW_HEX, wrongAadTicket));
+
+  // Valid AAD/key but malformed payload field types must throw Invalid wakeTicket payload.
+  const validAad = new TextEncoder().encode("coval-wake-ticket-v5");
+  const badExpTicket = await encryptCustomWakeTicket(
+    TEST_K_GW_HEX,
+    { ...payload, expMs: "not-a-number" },
+    validAad,
+  );
+  await assert.rejects(() => openWakeTicket(TEST_K_GW_HEX, badExpTicket), /Invalid wakeTicket payload/);
+
+  const missingFieldTicket = await encryptCustomWakeTicket(
+    TEST_K_GW_HEX,
+    { fcmToken: "t", targetDeviceId: TARGET_ID },
+    validAad,
+  );
+  await assert.rejects(() => openWakeTicket(TEST_K_GW_HEX, missingFieldTicket), /Invalid wakeTicket payload/);
 
   // Malformed short ticket (<= 28 bytes = 12B IV + 16B tag) must throw.
   await assert.rejects(
