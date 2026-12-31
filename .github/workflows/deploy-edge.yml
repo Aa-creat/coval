@@ -1,0 +1,63 @@
+name: Deploy Coval Edge
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'infra/coval-edge/**'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Validate bundle with wrangler deploy --dry-run without publishing'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-coval-edge
+  cancel-in-progress: false
+
+jobs:
+  deploy-edge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: infra/coval-edge
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: infra/coval-edge/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck & unit tests
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Validate Worker bundle (dry-run)
+        run: npx --no-install wrangler deploy --dry-run
+
+      - name: Deploy Worker to Cloudflare
+        if: ${{ inputs.dry_run != true }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            echo "::notice::CLOUDFLARE_API_TOKEN secret is not configured; skipping live wrangler deploy."
+            exit 0
+          fi
+          npx --no-install wrangler deploy

@@ -270,3 +270,7 @@
 ## Same-Account Cross-Network Quick Pairing & AccountDirectoryDO Spec (`docs/quick-pair-account-directory-spec`)
 
 - **Protocol & Edge Contract Alignment (`#173`, `#133`)**: Updated [edge-doorbell.md](spec/edge-doorbell.md) (§1.2 persistent minimal `AccountDirectoryDO` vs RAM-only data plane, §2.6 `GET /v1/devices` & `POST /v1/devices/revoke`, §2.7 RAM-only `/v1/pair/*` 180s quick-pairing signaling with PQC `alg` agility) and [protocol.md](spec/protocol.md) (§2.3–§2.4 single-step same-account consent, zero-auto-pair, fresh 32-byte `pairSecretHex` E2EE negotiation, and unilateral unpair with off-LAN re-pair state machine).
+
+## Automated Cloudflare Workers Deploy Workflow (`ci/edge-wrangler-deploy-workflow`)
+
+- **Edge CI/CD (`#126` P1-8)**: Added [deploy-edge.yml](.github/workflows/deploy-edge.yml) triggered on `main` pushes touching `infra/coval-edge/**` and `workflow_dispatch` (with `dry_run` option), running `npm ci`, `npm run typecheck`, `npm test`, `npx --no-install wrangler deploy --dry-run`, and conditional `npx --no-install wrangler deploy` when `CLOUDFLARE_API_TOKEN` is configured.
