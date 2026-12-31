@@ -244,7 +244,11 @@ export default {
         iceServers?: Array<{ urls?: string | string[]; username?: string; credential?: string }>;
       };
       try {
-        data = (await cfResp.json()) as {
+        const parsed: unknown = await cfResp.json();
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new TypeError("turn_upstream_non_object_json");
+        }
+        data = parsed as {
           iceServers?: Array<{ urls?: string | string[]; username?: string; credential?: string }>;
         };
       } catch {
@@ -252,7 +256,7 @@ export default {
           event: "turn_upstream_invalid_json",
           status: cfResp.status,
         }));
-        return secureJson({ error: "turn_upstream_failed", status: 502 }, 502);
+        return secureJson({ error: "turn_upstream_failed" }, 502);
       }
       const iceUrls: string[] = [];
       for (const entry of data.iceServers ?? []) {
