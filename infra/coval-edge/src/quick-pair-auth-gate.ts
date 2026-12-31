@@ -169,8 +169,12 @@ export async function authenticateQuickPairRequest(
   });
   if (!verified.ok) {
     const extraHeaders: Record<string, string> = {};
-    if (verified.retryAfterSec !== undefined) {
-      extraHeaders["Retry-After"] = String(verified.retryAfterSec);
+    if (
+      typeof verified.retryAfterSec === "number" &&
+      Number.isFinite(verified.retryAfterSec) &&
+      verified.retryAfterSec >= 0
+    ) {
+      extraHeaders["Retry-After"] = String(Math.ceil(verified.retryAfterSec));
     }
     return {
       ok: false,
@@ -180,7 +184,11 @@ export async function authenticateQuickPairRequest(
 
   const verifiedSubject = verified.subjectHash.trim();
   const verifiedDeviceId = verified.deviceId.trim().toLowerCase();
-  if (!verifiedSubject || !HEX_64_RE.test(verifiedDeviceId)) {
+  if (
+    !verifiedSubject ||
+    !HEX_64_RE.test(verifiedDeviceId) ||
+    verifiedDeviceId !== popCheck.parsed.deviceId
+  ) {
     return { ok: false, response: secureJson({ ok: false, error: "unauthorized" }, 401) };
   }
 

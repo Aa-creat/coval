@@ -138,14 +138,76 @@ test("authenticateQuickPairRequest preserves GET query params and enforces 404/4
   const rateLimited = await authenticateQuickPairRequest(
     signedRequest("/v1/pair/pending", "GET"),
     {
-      verifyDevicePop: () => ({ ok: false, status: 429, error: "rate_limited", retryAfterSec: 12 }),
+      verifyDevicePop: () => ({ ok: false, status: 429, error: "rate_limited", retryAfterSec: 12.2 }),
     },
   );
   assert.equal(rateLimited.ok, false);
   if (!rateLimited.ok) {
     assert.equal(rateLimited.response.status, 429);
-    assert.equal(rateLimited.response.headers.get("retry-after"), "12");
+    assert.equal(rateLimited.response.headers.get("retry-after"), "13");
   }
+
+  const invalidRetryAfter = await authenticateQuickPairRequest(
+    signedRequest("/v1/pair/pending", "GET"),
+    {
+      verifyDevicePop: () => ({ ok: false, status: 429, error: "rate_limited", retryAfterSec: -3 }),
+    },
+  );
+  assert.equal(invalidRetryAfter.ok, false);
+  if (!invalidRetryAfter.ok) {
+    assert.equal(invalidRetryAfter.response.status, 429);
+    assert.equal(invalidRetryAfter.response.headers.get("retry-after"), null);
+  }
+
+  let verifyCalls = 0;
+  const explicitOversizedCl = await authenticateQuickPairRequest(
+    signedRequest("/v1/pair/request", "POST", "{}", { "Content-Length": "99999" }),
+    {
+      maxBodyBytes: 128,
+      verifyDevicePop: () => {
+        verifyCalls++;
+        return { ok: true, subjectHash: SUBJECT_HASH, deviceId: DEV_CALLER };
+      },
+    },
+  );
+  assert.equal(explicitOversizedCl.ok, false);
+  if (!explicitOversizedCl.ok) assert.equal(explicitOversizedCl.response.status, 413);
+  assert.equal(verifyCalls, 0);
+
+  const missingPop = await authenticateQuickPairRequest(
+    new Request("https://edge.coval.test/v1/pair/pending", { method: "GET" }),
+    {
+      verifyDevicePop: () => {
+        verifyCalls++;
+        return { ok: true, subjectHash: SUBJECT_HASH, deviceId: DEV_CALLER };
+      },
+    },
+  );
+  assert.equal(missingPop.ok, false);
+  if (!missingPop.ok) assert.equal(missingPop.response.status, 401);
+  assert.equal(verifyCalls, 0);
+
+  const malformedPop = await authenticateQuickPairRequest(
+    signedRequest("/v1/pair/pending", "GET", undefined, { "X-Coval-Device-Id": "not-hex" }),
+    {
+      verifyDevicePop: () => {
+        verifyCalls++;
+        return { ok: true, subjectHash: SUBJECT_HASH, deviceId: DEV_CALLER };
+      },
+    },
+  );
+  assert.equal(malformedPop.ok, false);
+  if (!malformedPop.ok) assert.equal(malformedPop.response.status, 401);
+  assert.equal(verifyCalls, 0);
+
+  const mismatchedDevice = await authenticateQuickPairRequest(
+    signedRequest("/v1/pair/pending", "GET"),
+    {
+      verifyDevicePop: () => ({ ok: true, subjectHash: SUBJECT_HASH, deviceId: "b".repeat(64) }),
+    },
+  );
+  assert.equal(mismatchedDevice.ok, false);
+  if (!mismatchedDevice.ok) assert.equal(mismatchedDevice.response.status, 401);
 });
 
 function resUrl(req: Request): string {
