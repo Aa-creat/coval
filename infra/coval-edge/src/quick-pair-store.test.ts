@@ -156,3 +156,82 @@ test("QuickPairStore rejects self-pairing, unsupported alg, control chars, and s
   assert.equal(overQuota.ok, false);
   if (!overQuota.ok) assert.equal(overQuota.status, 429);
 });
+
+test("QuickPairStore handles caller cancel, alg_mismatch, global 128 cap, and invalid nowMs without wiping records", () => {
+  const store = new QuickPairStore();
+  const t0 = 1_798_000_000_000;
+
+  // 1. Caller cancel wipes ephemeral key and blocks subsequent accept
+  const created = store.createRequest(
+    { requestId: REQ_ID, subjectHash: "sub-1", callerDeviceId: CALLER_ID, targetDeviceId: TARGET_ID, alg: "X25519", callerEphemeralPubKeyB64: CALLER_PUB },
+    t0,
+  );
+  assert.equal(created.ok, true);
+
+  // Invalid nowMs (Infinity / NaN / negative) must never wipe active records
+  for (const badTs of [Number.POSITIVE_INFINITY, Number.NaN, -1]) {
+    assert.equal(store.pruneExpired(badTs), 0);
+    assert.equal(store.size, 1);
+    const badCreate = store.createRequest(
+      { requestId: "e".repeat(32), subjectHash: "sub-1", callerDeviceId: CALLER_ID, targetDeviceId: TARGET_ID, callerEphemeralPubKeyB64: CALLER_PUB },
+      badTs,
+    );
+    assert.equal(badCreate.ok, false);
+    if (!badCreate.ok) assert.equal(badCreate.status, 400);
+    assert.equal(store.listPendingForTarget("sub-1", TARGET_ID, badTs).length, 0);
+    assert.equal(store.acceptRequest({ requestId: REQ_ID, subjectHash: "sub-1", targetDeviceId: TARGET_ID, responderEphemeralPubKeyB64: RESPONDER_PUB }, badTs).ok, false);
+    assert.equal(store.rejectOrCancel("sub-1", REQ_ID, CALLER_ID, "cancel", badTs).ok, false);
+    assert.equal(store.getStatus("sub-1", REQ_ID, CALLER_ID, badTs).ok, false);
+    assert.equal(store.size, 1);
+  }
+
+  // 2. acceptRequest alg_mismatch returns 400 without mutating pending state
+  const mismatch = store.acceptRequest(
+    { requestId: REQ_ID, subjectHash: "sub-1", targetDeviceId: TARGET_ID, alg: "X25519MLKEM768", responderEphemeralPubKeyB64: RESPONDER_PUB },
+    t0 + 500,
+  );
+  assert.equal(mismatch.ok, false);
+  if (!mismatch.ok) {
+    assert.equal(mismatch.status, 400);
+    assert.equal(mismatch.error, "alg_mismatch");
+  }
+
+  // Target cannot cancel; caller cancels -> wipes ephemeral key and blocks accept
+  const targetCancel = store.rejectOrCancel("sub-1", REQ_ID, TARGET_ID, "cancel", t0 + 1000);
+  assert.equal(targetCancel.ok, false);
+  if (!targetCancel.ok) assert.equal(targetCancel.status, 403);
+
+  const cancelled = store.rejectOrCancel("sub-1", REQ_ID, CALLER_ID, "cancel", t0 + 1000);
+  assert.equal(cancelled.ok, true);
+  if (!cancelled.ok) return;
+  assert.equal(cancelled.data.status, "cancelled");
+  assert.equal(cancelled.data.callerEphemeralPubKeyB64, undefined);
+
+  const acceptAfterCancel = store.acceptRequest(
+    { requestId: REQ_ID, subjectHash: "sub-1", targetDeviceId: TARGET_ID, responderEphemeralPubKeyB64: RESPONDER_PUB },
+    t0 + 1500,
+  );
+  assert.equal(acceptAfterCancel.ok, false);
+  if (!acceptAfterCancel.ok) assert.equal(acceptAfterCancel.status, 409);
+
+  // 3. Global MAX_GLOBAL_REQUESTS (128) capacity cap returns 429
+  store.clear();
+  for (let i = 0; i < 128; i++) {
+    const id = i.toString(16).padStart(32, "0");
+    const sub = `sub-cap-${Math.floor(i / 16)}`;
+    const res = store.createRequest(
+      { requestId: id, subjectHash: sub, callerDeviceId: CALLER_ID, targetDeviceId: TARGET_ID, callerEphemeralPubKeyB64: CALLER_PUB },
+      t0,
+    );
+    assert.equal(res.ok, true);
+  }
+  const overGlobal = store.createRequest(
+    { requestId: "d".repeat(32), subjectHash: "sub-cap-extra", callerDeviceId: CALLER_ID, targetDeviceId: TARGET_ID, callerEphemeralPubKeyB64: CALLER_PUB },
+    t0,
+  );
+  assert.equal(overGlobal.ok, false);
+  if (!overGlobal.ok) {
+    assert.equal(overGlobal.status, 429);
+    assert.equal(overGlobal.error, "pair_capacity_exceeded");
+  }
+});

@@ -101,6 +101,9 @@ export class QuickPairStore {
   }
 
   pruneExpired(nowMs: number): number {
+    if (!Number.isFinite(nowMs) || nowMs < 0) {
+      return 0;
+    }
     let removed = 0;
     for (const [id, rec] of this.records) {
       if (rec.expiresAtMs <= nowMs) {
@@ -122,10 +125,10 @@ export class QuickPairStore {
   }
 
   createRequest(input: QuickPairCreateInput, nowMs: number): QuickPairResult<QuickPairRecordView> {
-    this.pruneExpired(nowMs);
     if (!Number.isFinite(nowMs) || nowMs < 0) {
       return { ok: false, status: 400, error: "invalid_timestamp" };
     }
+    this.pruneExpired(nowMs);
     if (!HEX_32_TO_64.test(input.requestId)) {
       return { ok: false, status: 400, error: "invalid_request_id" };
     }
@@ -185,6 +188,9 @@ export class QuickPairStore {
   }
 
   listPendingForTarget(subjectHash: string, targetDeviceId: string, nowMs: number): QuickPairRecordView[] {
+    if (!Number.isFinite(nowMs) || nowMs < 0) {
+      return [];
+    }
     this.pruneExpired(nowMs);
     if (!isValidSubjectHash(subjectHash) || !HEX_64.test(targetDeviceId)) {
       return [];
@@ -203,6 +209,9 @@ export class QuickPairStore {
   }
 
   acceptRequest(input: QuickPairAcceptInput, nowMs: number): QuickPairResult<QuickPairRecordView> {
+    if (!Number.isFinite(nowMs) || nowMs < 0) {
+      return { ok: false, status: 400, error: "invalid_timestamp" };
+    }
     this.pruneExpired(nowMs);
     const rec = this.records.get(input.requestId);
     if (!rec) {
@@ -235,6 +244,9 @@ export class QuickPairStore {
     action: "reject" | "cancel",
     nowMs: number,
   ): QuickPairResult<QuickPairRecordView> {
+    if (!Number.isFinite(nowMs) || nowMs < 0) {
+      return { ok: false, status: 400, error: "invalid_timestamp" };
+    }
     this.pruneExpired(nowMs);
     const rec = this.records.get(requestId);
     if (!rec) {
@@ -263,6 +275,9 @@ export class QuickPairStore {
     actorDeviceId: string,
     nowMs: number,
   ): QuickPairResult<QuickPairRecordView> {
+    if (!Number.isFinite(nowMs) || nowMs < 0) {
+      return { ok: false, status: 400, error: "invalid_timestamp" };
+    }
     this.pruneExpired(nowMs);
     const rec = this.records.get(requestId);
     if (!rec) {
