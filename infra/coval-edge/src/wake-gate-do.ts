@@ -79,33 +79,37 @@ export class WakeGateDO {
     this.recentNonces.set(nonceHex, now + SKEW_WINDOW_MS);
   }
 
-  private async dispatchFcm(
+  private async tryDispatchFcm(
     projectId: string,
     accessToken: string,
     body: VerifiedWakeDispatchBody,
     now: number,
-  ): Promise<Response> {
-    return fetch(
-      `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/messages:send`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          message: {
-            token: body.fcmToken,
-            android: { priority: "HIGH" },
-            data: {
-              type: "coval_wake_v5",
-              e2eeDoorbellB64: body.e2eeDoorbellB64,
-              tsMs: String(now),
-            },
+  ): Promise<Response | null> {
+    try {
+      return await fetch(
+        `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/messages:send`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json",
           },
-        }),
-      },
-    );
+          body: JSON.stringify({
+            message: {
+              token: body.fcmToken,
+              android: { priority: "HIGH" },
+              data: {
+                type: "coval_wake_v5",
+                e2eeDoorbellB64: body.e2eeDoorbellB64,
+                tsMs: String(now),
+              },
+            },
+          }),
+        },
+      );
+    } catch {
+      return null;
+    }
   }
 
   private async handleWake(request: Request): Promise<Response> {
@@ -146,11 +150,9 @@ export class WakeGateDO {
       return secureJson({ error: "fcm_not_configured", fcmDispatched: false }, 503);
     }
 
-    this.recordNonce(body.nonceHex, now);
-
     let accessToken = await this.tokenProvider.getAccessToken(this.env, now);
     if (!accessToken) {
-      await this.scheduleAlarmAtLeast(now + SKEW_WINDOW_MS);
+      console.error(JSON.stringify({ event: "fcm_auth_failed" }));
       return secureJson({ error: "fcm_auth_failed" }, 502);
     }
 
@@ -160,28 +162,53 @@ export class WakeGateDO {
       e2eeDoorbellB64: body.e2eeDoorbellB64,
     };
 
-    let fcmRes = await this.dispatchFcm(projectId, accessToken, verifiedBody, now);
-    if (fcmRes.status === 401 && this.tokenProvider.usesServiceAccount(this.env)) {
+    let fcmRes = await this.tryDispatchFcm(projectId, accessToken, verifiedBody, now);
+    if (fcmRes?.status === 401 && this.tokenProvider.usesServiceAccount(this.env)) {
       this.tokenProvider.invalidate();
       accessToken = await this.tokenProvider.getAccessToken(this.env, Date.now());
       if (accessToken) {
-        fcmRes = await this.dispatchFcm(projectId, accessToken, verifiedBody, now);
+        fcmRes = await this.tryDispatchFcm(projectId, accessToken, verifiedBody, now);
       }
     }
 
-    if (!fcmRes.ok) {
-      // Do NOT lock the 15-minute cooldown when upstream FCM transiently fails.
-      await this.scheduleAlarmAtLeast(now + SKEW_WINDOW_MS);
+    if (!fcmRes || !fcmRes.ok) {
+      // Do NOT burn the nonce or lock the 15-minute cooldown when upstream FCM transiently fails.
+      console.error(
+        JSON.stringify({
+          event: "fcm_delivery_failed",
+          status: fcmRes?.status ?? 0,
+          reason: fcmRes ? "upstream_http_error" : "fetch_error",
+        }),
+      );
       return secureJson({ error: "fcm_delivery_failed" }, 502);
     }
 
+    this.recordNonce(body.nonceHex, now);
     this.lastWakeAtMs = now;
     await this.scheduleAlarmAtLeast(now + COOLDOWN_MS);
     return secureJson({ status: "dispatched", fcmDispatched: true, cooldownSec: 900 }, 200);
   }
 
   async alarm(): Promise<void> {
-    // Auto-purge ephemeral in-memory cooldown/nonce state once expired.
+    const now = Date.now();
+    this.pruneExpiredNonces(now);
+    if (this.lastWakeAtMs > 0 && now - this.lastWakeAtMs >= COOLDOWN_MS) {
+      this.lastWakeAtMs = 0;
+    }
+
+    let nextDeadline = this.lastWakeAtMs > 0 ? this.lastWakeAtMs + COOLDOWN_MS : 0;
+    for (const exp of this.recentNonces.values()) {
+      if (exp > nextDeadline) {
+        nextDeadline = exp;
+      }
+    }
+
+    if (nextDeadline > now) {
+      this.alarmAtMs = nextDeadline;
+      await this.state.storage.setAlarm(nextDeadline);
+      return;
+    }
+
     this.lastWakeAtMs = 0;
     this.alarmAtMs = 0;
     this.recentNonces.clear();
