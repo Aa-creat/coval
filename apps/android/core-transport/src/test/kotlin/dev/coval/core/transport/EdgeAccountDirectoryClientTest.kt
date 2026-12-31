@@ -6,6 +6,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.IOException
 import java.security.KeyPairGenerator
 import java.security.spec.ECGenParameterSpec
 
@@ -144,15 +146,50 @@ class EdgeAccountDirectoryClientTest {
     }
 
     @Test
-    fun rejectsNonHttpsAndInvalidInputs() {
+    fun rejectsNonHttpsNonOriginAndInvalidInputs() {
         val client = EdgeAccountDirectoryClient(
             transport = EdgeDirectoryHttpTransport { _, _, _, _ -> EdgeDirectoryHttpRawResponse(200, """{"ok":true}""") },
         )
         assertThrowsIllegalArgument { client.listDevices("http://edge.example.test", accessJwt = "a.b.c") }
+        assertThrowsIllegalArgument { client.listDevices("https://user:pass@edge.example.test", accessJwt = "a.b.c") }
+        assertThrowsIllegalArgument { client.listDevices("https://edge.example.test?a=1", accessJwt = "a.b.c") }
+        assertThrowsIllegalArgument { client.listDevices("https://edge.example.test#frag", accessJwt = "a.b.c") }
+        assertThrowsIllegalArgument { client.listDevices("https://edge.example.test/subpath", accessJwt = "a.b.c") }
         assertThrowsIllegalArgument { client.listDevices("https://edge.example.test") }
         assertThrowsIllegalArgument { client.revokeDevice("https://edge.example.test", "bad-id", accessJwt = "a.b.c") }
         assertThrowsIllegalArgument {
+            client.revokeDevice("https://edge.example.test", sampleDeviceId, "a".repeat(129), accessJwt = "a.b.c")
+        }
+        assertThrowsIllegalArgument {
             client.revokeDevice("https://edge.example.test", sampleDeviceId, "bad\nreason", accessJwt = "a.b.c")
+        }
+        assertThrowsIllegalArgument {
+            client.enroll(
+                "https://edge.example.test",
+                "a.b.c",
+                EdgeDirectoryEnrollRequest("bad-id", "ES256", "pub", 1L, "0123456789abcdef0123456789abcdef", "sig"),
+            )
+        }
+        assertThrowsIllegalArgument {
+            client.enroll(
+                "https://edge.example.test",
+                "a.b.c",
+                EdgeDirectoryEnrollRequest(sampleDeviceId, "RSA", "pub", 1L, "0123456789abcdef0123456789abcdef", "sig"),
+            )
+        }
+        assertThrowsIllegalArgument {
+            client.enroll(
+                "https://edge.example.test",
+                "a.b.c",
+                EdgeDirectoryEnrollRequest(sampleDeviceId, "ES256", "pub", 1L, "short", "sig"),
+            )
+        }
+        assertThrowsIllegalArgument {
+            client.enroll(
+                "https://edge.example.test",
+                "a.b.c",
+                EdgeDirectoryEnrollRequest(sampleDeviceId, "ES256", "pub", 1L, "0123456789abcdef0123456789abcdef", "sig", "bad\nlabel"),
+            )
         }
         assertThrowsIllegalArgument {
             client.enroll(
@@ -160,6 +197,25 @@ class EdgeAccountDirectoryClientTest {
                 "bad\r\njwt",
                 EdgeDirectoryEnrollRequest(sampleDeviceId, "ES256", "pub", 1L, "0123456789abcdef0123456789abcdef", "sig"),
             )
+        }
+    }
+
+    @Test
+    fun returnsInvalidJsonResponseOnMalformed2xxAndEnforcesBoundedRead() {
+        val client = EdgeAccountDirectoryClient(
+            transport = EdgeDirectoryHttpTransport { _, _, _, _ -> EdgeDirectoryHttpRawResponse(200, "<html>proxy</html>") },
+        )
+        val listOutcome = client.listDevices("https://edge.example.test", accessJwt = "a.b.c")
+        assertFalse(listOutcome.ok)
+        assertEquals(200, listOutcome.statusCode)
+        assertEquals("invalid_json_response", listOutcome.error)
+
+        val oversized = ByteArray(EdgeEnrollmentHttpClient.MAX_RESPONSE_BODY_BYTES + 16) { 'A'.code.toByte() }
+        try {
+            EdgeEnrollmentHttpClient.readBoundedUtf8(ByteArrayInputStream(oversized))
+            fail("Expected IOException on oversized response body")
+        } catch (_: IOException) {
+            // expected
         }
     }
 

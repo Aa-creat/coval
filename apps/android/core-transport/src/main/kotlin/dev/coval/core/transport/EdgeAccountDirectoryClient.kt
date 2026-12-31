@@ -115,7 +115,8 @@ class EdgeAccountDirectoryClient(
     ): EdgeDirectoryEnrollOutcome {
         val endpoint = buildEndpointUrl(baseUrl, ENROLL_PATH)
         val cleanJwt = validateAccessJwt(accessJwt)
-        val bodyBytes = json.encodeToString(EdgeDirectoryEnrollRequest.serializer(), request)
+        val normalizedRequest = validateEnrollRequest(request)
+        val bodyBytes = json.encodeToString(EdgeDirectoryEnrollRequest.serializer(), normalizedRequest)
             .toByteArray(Charsets.UTF_8)
         val headers = mapOf(
             ACCESS_JWT_HEADER to cleanJwt,
@@ -130,7 +131,7 @@ class EdgeAccountDirectoryClient(
             deviceId = dto?.deviceId,
             alg = dto?.alg,
             enrolledAtMs = dto?.enrolledAtMs,
-            error = if (ok) null else dto?.error ?: "http_${resp.statusCode}",
+            error = if (ok) null else resolveError(resp.statusCode, dto != null, dto?.error),
         )
     }
 
@@ -151,7 +152,7 @@ class EdgeAccountDirectoryClient(
             ok = ok,
             subject = dto?.subject,
             devices = dto?.devices.orEmpty(),
-            error = if (ok) null else dto?.error ?: "http_${resp.statusCode}",
+            error = if (ok) null else resolveError(resp.statusCode, dto != null, dto?.error),
         )
     }
 
@@ -180,7 +181,7 @@ class EdgeAccountDirectoryClient(
             statusCode = resp.statusCode,
             ok = ok,
             record = dto?.record,
-            error = if (ok) null else dto?.error ?: "http_${resp.statusCode}",
+            error = if (ok) null else resolveError(resp.statusCode, dto != null, dto?.error),
         )
     }
 
@@ -214,8 +215,11 @@ class EdgeAccountDirectoryClient(
         const val ENROLL_PATH = "/v1/enroll"
         const val DEVICES_PATH = "/v1/devices"
         const val REVOKE_PATH = "/v1/devices/revoke"
-        const val MAX_REASON_LENGTH = 256
+        const val MAX_REASON_LENGTH = 128
+        const val MAX_LABEL_LENGTH = 64
+        private const val MAX_ERROR_LENGTH = 128
         private const val JSON_CONTENT_TYPE = "application/json; charset=utf-8"
+        private val SUPPORTED_ENROLL_ALGS = setOf("ES256", "ML-DSA-65")
 
         private val json = Json {
             ignoreUnknownKeys = true
@@ -223,12 +227,40 @@ class EdgeAccountDirectoryClient(
         }
 
         internal fun buildEndpointUrl(baseUrl: String, path: String): String {
-            val trimmed = baseUrl.trim()
-            val uri = runCatching { URI(trimmed) }.getOrNull()
-            require(uri != null && uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()) {
-                "Edge baseUrl must be a valid https:// URL."
+            val root = EdgeEnrollmentHttpClient.validateBaseUrl(baseUrl, allowLoopbackHttp = false)
+            val uri = URI(root)
+            require(uri.rawPath == "/") {
+                "Edge baseUrl must be a root HTTPS origin without a path prefix."
             }
-            return trimmed.trimEnd('/') + path
+            return root + path.removePrefix("/")
+        }
+
+        internal fun validateEnrollRequest(request: EdgeDirectoryEnrollRequest): EdgeDirectoryEnrollRequest {
+            val normDeviceId = validateHex64(request.deviceId)
+            require(request.alg in SUPPORTED_ENROLL_ALGS) {
+                "Unsupported enrollment algorithm: ${request.alg}"
+            }
+            val normNonce = request.nonceHex.trim().lowercase()
+            require(normNonce.length in 32..64 && normNonce.all { it in '0'..'9' || it in 'a'..'f' }) {
+                "nonceHex must be 32..64 lowercase hex characters."
+            }
+            require(request.devicePubKeyB64.isNotBlank() && request.devicePubKeyB64.none { it.code < 0x20 || it.code == 0x7F }) {
+                "devicePubKeyB64 must be non-blank without control characters."
+            }
+            require(request.popSignatureB64Url.isNotBlank() && request.popSignatureB64Url.none { it.code < 0x20 || it.code == 0x7F }) {
+                "popSignatureB64Url must be non-blank without control characters."
+            }
+            val cleanLabel = request.label?.let { label ->
+                require(label.length <= MAX_LABEL_LENGTH && label.none { it.code < 0x20 || it.code == 0x7F }) {
+                    "Device label exceeds $MAX_LABEL_LENGTH characters or contains control characters."
+                }
+                label.trim().ifEmpty { null }
+            }
+            return request.copy(
+                deviceId = normDeviceId,
+                nonceHex = normNonce,
+                label = cleanLabel,
+            )
         }
 
         internal fun validateAccessJwt(accessJwt: String): String {
@@ -260,6 +292,17 @@ class EdgeAccountDirectoryClient(
             return trimmed.ifEmpty { null }
         }
 
+        private fun resolveError(statusCode: Int, parsedDto: Boolean, rawError: String?): String {
+            val cleaned = rawError?.trim()
+                ?.filter { it.code >= 0x20 && it.code != 0x7F }
+                ?.take(MAX_ERROR_LENGTH)
+                ?.trim()
+                ?.ifEmpty { null }
+            if (cleaned != null) return cleaned
+            if (statusCode in 200..299 && !parsedDto) return "invalid_json_response"
+            return "http_$statusCode"
+        }
+
         private fun ensureAuthProvided(accessJwt: String?, popSigner: EdgeRequestPopSigner?) {
             require(!accessJwt.isNullOrBlank() || popSigner != null) {
                 "Either accessJwt or popSigner must be provided."
@@ -285,7 +328,9 @@ class EdgeAccountDirectoryClient(
                 }
                 val code = conn.responseCode
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                val text = stream?.use {
+                    EdgeEnrollmentHttpClient.readBoundedUtf8(it, EdgeEnrollmentHttpClient.MAX_RESPONSE_BODY_BYTES)
+                }.orEmpty()
                 EdgeDirectoryHttpRawResponse(code, text)
             } finally {
                 conn.disconnect()

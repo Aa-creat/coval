@@ -81,7 +81,7 @@
 ## 5. 最近会话摘要（详细归档见 [docs/PROJECT_HISTORY.md](docs/PROJECT_HISTORY.md)）
 
 - **2026-12-31（`#116` / `#173` / `#133` Android 账户设备目录与注册客户端 — `feat/android-edge-account-directory-client`）**：
-  - 新增 [EdgeAccountDirectoryClient.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/EdgeAccountDirectoryClient.kt)（严格 HTTPS 与控制字符校验、可插拔 `EdgeHttpTransport`），对称对接 `POST /v1/enroll`、`GET /v1/devices` 与 `POST /v1/devices/revoke`（支持 Cloudflare Access JWT 与单设备 `coval-edge-req-v1` PoP 鉴权及 `ES256`/`ML-DSA-65`）。
+  - 新增 [EdgeAccountDirectoryClient.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/EdgeAccountDirectoryClient.kt)（严格 HTTPS 与控制字符校验、可插拔 `EdgeDirectoryHttpTransport`），对称对接 `POST /v1/enroll`、`GET /v1/devices` 与 `POST /v1/devices/revoke`（支持 Cloudflare Access JWT 与单设备 `coval-edge-req-v1` PoP 鉴权及 `ES256`/`ML-DSA-65`）。
   - 新增 [EdgeAccountDirectoryClientTest.kt](apps/android/core-transport/src/test/kotlin/dev/coval/core/transport/EdgeAccountDirectoryClientTest.kt) 覆盖注册、ES256 PoP 端到端验签查询与吊销及非法输入拦截。
 
 - **2026-12-31（`#116` / `#126` / `#133` 双端 `EdgeSignalBoxClient` 与 Android `EdgeRelayWebSocketClient` 接入单设备 PoP 鉴权 — `feat/edge-signalbox-and-relay-pop-auth`）**：
