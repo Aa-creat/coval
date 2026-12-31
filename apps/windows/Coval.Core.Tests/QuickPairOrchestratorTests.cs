@@ -193,4 +193,102 @@ public sealed class QuickPairOrchestratorTests
         await Assert.ThrowsAsync<ArgumentException>(() =>
             orch.InitiateAndPollAsync(BaseUrl, LocalId, LocalId));
     }
+
+    [Fact]
+    public async Task InitiateAndPollAsync_PollExhaustion_ExpiredStatus_AlgMismatch_AndMissingKey_NeverPersistTrust()
+    {
+        bool trustedCalled = false;
+
+        var timeoutHandler = new QueueHttpHandler(
+            _ => JsonResponse(HttpStatusCode.Created, $"{{\"ok\":true,\"requestId\":\"{ReqId}\"}}"),
+            _ => JsonResponse(HttpStatusCode.OK, "{\"ok\":true,\"status\":\"pending\"}"),
+            _ => JsonResponse(HttpStatusCode.OK, "{\"ok\":true,\"status\":\"pending\"}"),
+            _ => JsonResponse(HttpStatusCode.OK, "{\"ok\":true,\"status\":\"cancelled\"}"));
+        using var httpTimeout = new HttpClient(timeoutHandler);
+        using var clientTimeout = new EdgeQuickPairClient(httpTimeout, defaultPopSigner: StubPopSigner);
+        var orchTimeout = new QuickPairOrchestrator(clientTimeout, new FakeKeyExchange(), (_, _) => Task.CompletedTask, () => ReqId);
+
+        QuickPairOrchestrationResult exhausted = await orchTimeout.InitiateAndPollAsync(
+            BaseUrl, LocalId, PeerId, pollInterval: TimeSpan.Zero, maxPollAttempts: 2,
+            onTrustEstablished: (_, _, _) => trustedCalled = true);
+        Assert.Equal(QuickPairOrchestrationState.Expired, exhausted.State);
+        Assert.Equal("poll_timeout", exhausted.Error);
+        Assert.Contains("POST /v1/pair/cancel", timeoutHandler.SeenPaths);
+        Assert.False(trustedCalled);
+
+        var expiredStatusHandler = new QueueHttpHandler(
+            _ => JsonResponse(HttpStatusCode.Created, $"{{\"ok\":true,\"requestId\":\"{ReqId}\"}}"),
+            _ => JsonResponse(HttpStatusCode.OK, "{\"ok\":true,\"status\":\"expired\"}"));
+        using var httpExpired = new HttpClient(expiredStatusHandler);
+        using var clientExpired = new EdgeQuickPairClient(httpExpired, defaultPopSigner: StubPopSigner);
+        var orchExpired = new QuickPairOrchestrator(clientExpired, new FakeKeyExchange(), (_, _) => Task.CompletedTask, () => ReqId);
+
+        QuickPairOrchestrationResult expiredRes = await orchExpired.InitiateAndPollAsync(
+            BaseUrl, LocalId, PeerId, pollInterval: TimeSpan.Zero, onTrustEstablished: (_, _, _) => trustedCalled = true);
+        Assert.Equal(QuickPairOrchestrationState.Expired, expiredRes.State);
+        Assert.False(trustedCalled);
+
+        var missingKeyHandler = new QueueHttpHandler(
+            _ => JsonResponse(HttpStatusCode.Created, $"{{\"ok\":true,\"requestId\":\"{ReqId}\"}}"),
+            _ => JsonResponse(HttpStatusCode.OK, $"{{\"ok\":true,\"status\":\"accepted\",\"request\":{{\"requestId\":\"{ReqId}\",\"callerDeviceId\":\"{LocalId}\",\"targetDeviceId\":\"{PeerId}\",\"alg\":\"X25519\",\"status\":\"accepted\",\"createdAtMs\":1,\"expiresAtMs\":2}}}}"));
+        using var httpMissing = new HttpClient(missingKeyHandler);
+        using var clientMissing = new EdgeQuickPairClient(httpMissing, defaultPopSigner: StubPopSigner);
+        var orchMissing = new QuickPairOrchestrator(clientMissing, new FakeKeyExchange(), (_, _) => Task.CompletedTask, () => ReqId);
+
+        QuickPairOrchestrationResult missingRes = await orchMissing.InitiateAndPollAsync(
+            BaseUrl, LocalId, PeerId, pollInterval: TimeSpan.Zero, onTrustEstablished: (_, _, _) => trustedCalled = true);
+        Assert.Equal(QuickPairOrchestrationState.Failed, missingRes.State);
+        Assert.Equal("missing_responder_ephemeral_key", missingRes.Error);
+        Assert.False(trustedCalled);
+
+        var algMismatchHandler = new QueueHttpHandler(
+            _ => JsonResponse(HttpStatusCode.Created, $"{{\"ok\":true,\"requestId\":\"{ReqId}\"}}"),
+            _ => JsonResponse(HttpStatusCode.OK, $"{{\"ok\":true,\"status\":\"accepted\",\"request\":{{\"requestId\":\"{ReqId}\",\"callerDeviceId\":\"{LocalId}\",\"targetDeviceId\":\"{PeerId}\",\"alg\":\"X25519\",\"status\":\"accepted\",\"responderEphemeralPubKeyB64\":\"{ResponderPub}\",\"createdAtMs\":1,\"expiresAtMs\":2}}}}"));
+        using var httpMismatch = new HttpClient(algMismatchHandler);
+        using var clientMismatch = new EdgeQuickPairClient(httpMismatch, defaultPopSigner: StubPopSigner);
+        var orchMismatch = new QuickPairOrchestrator(clientMismatch, new FakeKeyExchange(), (_, _) => Task.CompletedTask, () => ReqId);
+
+        QuickPairOrchestrationResult mismatchRes = await orchMismatch.InitiateAndPollAsync(
+            BaseUrl, LocalId, PeerId, alg: EdgeQuickPairClient.AlgX25519MlKem768, pollInterval: TimeSpan.Zero,
+            onTrustEstablished: (_, _, _) => trustedCalled = true);
+        Assert.Equal(QuickPairOrchestrationState.Failed, mismatchRes.State);
+        Assert.Equal("alg_mismatch", mismatchRes.Error);
+        Assert.False(trustedCalled);
+    }
+
+    [Fact]
+    public async Task InitiateAndPollAsync_HttpTimeout_ReturnsFailedInsteadOfCancelled()
+    {
+        var timeoutHandler = new QueueHttpHandler(
+            _ => JsonResponse(HttpStatusCode.Created, $"{{\"ok\":true,\"requestId\":\"{ReqId}\"}}"),
+            _ => throw new TaskCanceledException("Simulated HttpClient timeout"));
+        using var http = new HttpClient(timeoutHandler);
+        using var client = new EdgeQuickPairClient(http, defaultPopSigner: StubPopSigner);
+        var orch = new QuickPairOrchestrator(client, new FakeKeyExchange(), (_, _) => Task.CompletedTask, () => ReqId);
+
+        QuickPairOrchestrationResult res = await orch.InitiateAndPollAsync(
+            BaseUrl, LocalId, PeerId, pollInterval: TimeSpan.Zero, maxPollAttempts: 2);
+        Assert.Equal(QuickPairOrchestrationState.Failed, res.State);
+        Assert.Equal("request_timeout", res.Error);
+        Assert.DoesNotContain("POST /v1/pair/cancel", timeoutHandler.SeenPaths);
+    }
+
+    [Fact]
+    public async Task AcceptPendingAsync_RejectsSelfPairAndWrongTarget()
+    {
+        var handler = new QueueHttpHandler();
+        using var http = new HttpClient(handler);
+        using var client = new EdgeQuickPairClient(http, defaultPopSigner: StubPopSigner);
+        var orch = new QuickPairOrchestrator(client, new FakeKeyExchange());
+
+        var selfItem = new EdgeQuickPairItem(
+            ReqId, LocalId, LocalId, EdgeQuickPairClient.AlgX25519, "pending", 1, 2,
+            CallerEphemeralPubKeyB64: CallerPub);
+        await Assert.ThrowsAsync<ArgumentException>(() => orch.AcceptPendingAsync(BaseUrl, LocalId, selfItem));
+
+        var wrongTargetItem = new EdgeQuickPairItem(
+            ReqId, PeerId, new string('c', 64), EdgeQuickPairClient.AlgX25519, "pending", 1, 2,
+            CallerEphemeralPubKeyB64: CallerPub);
+        await Assert.ThrowsAsync<ArgumentException>(() => orch.AcceptPendingAsync(BaseUrl, LocalId, wrongTargetItem));
+    }
 }

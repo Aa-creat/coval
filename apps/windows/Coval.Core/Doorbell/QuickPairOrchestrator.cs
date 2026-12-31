@@ -136,7 +136,7 @@ public sealed class QuickPairOrchestrator
             {
                 status = await _client.GetStatusAsync(baseUrl, requestId, popSigner, ct).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 await TryCancelBestEffortAsync(baseUrl, requestId, popSigner).ConfigureAwait(false);
                 return new QuickPairOrchestrationResult(
@@ -144,6 +144,15 @@ public sealed class QuickPairOrchestrator
                     RequestId: requestId,
                     PeerDeviceId: targetId,
                     Alg: alg);
+            }
+            catch (OperationCanceledException)
+            {
+                return new QuickPairOrchestrationResult(
+                    QuickPairOrchestrationState.Failed,
+                    RequestId: requestId,
+                    PeerDeviceId: targetId,
+                    Alg: alg,
+                    Error: "request_timeout");
             }
 
             if (status.StatusCode == 404)
@@ -169,6 +178,18 @@ public sealed class QuickPairOrchestrator
             string currentState = status.Status ?? status.Request?.Status ?? string.Empty;
             if (string.Equals(currentState, "accepted", StringComparison.Ordinal))
             {
+                string? reportedAlg = status.Request?.Alg;
+                if (!string.IsNullOrWhiteSpace(reportedAlg) &&
+                    !string.Equals(reportedAlg, alg, StringComparison.Ordinal))
+                {
+                    return new QuickPairOrchestrationResult(
+                        QuickPairOrchestrationState.Failed,
+                        RequestId: requestId,
+                        PeerDeviceId: targetId,
+                        Alg: alg,
+                        Error: "alg_mismatch");
+                }
+
                 string? responderPub = status.Request?.ResponderEphemeralPubKeyB64;
                 if (string.IsNullOrWhiteSpace(responderPub))
                 {
@@ -213,6 +234,16 @@ public sealed class QuickPairOrchestrator
                     RequestId: requestId,
                     PeerDeviceId: targetId,
                     Alg: alg);
+            }
+
+            if (string.Equals(currentState, "expired", StringComparison.Ordinal))
+            {
+                return new QuickPairOrchestrationResult(
+                    QuickPairOrchestrationState.Expired,
+                    RequestId: requestId,
+                    PeerDeviceId: targetId,
+                    Alg: alg,
+                    Error: status.Error ?? "pair_request_expired");
             }
 
             if (attempt + 1 < maxPollAttempts)
@@ -316,7 +347,8 @@ public sealed class QuickPairOrchestrator
     {
         try
         {
-            await _client.RejectOrCancelAsync(baseUrl, requestId, "cancel", popSigner, CancellationToken.None)
+            using var cancelCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await _client.RejectOrCancelAsync(baseUrl, requestId, "cancel", popSigner, cancelCts.Token)
                 .ConfigureAwait(false);
         }
         catch
