@@ -24,6 +24,7 @@ public sealed class PeerSessionManager
     private readonly DeviceIdentity _identity;
     private readonly TrustStore _trustStore;
     private readonly BlackBoxLogger? _logger;
+    private readonly FeatureFlags _localFeatures;
     private long _connSeq;
     private long _msgSeq;
 
@@ -32,13 +33,23 @@ public sealed class PeerSessionManager
     public string Platform { get; }
     public int PowerScore { get; }
 
+    public static FeatureFlags DefaultTier1Features { get; } = new(
+        CloudFilesVfs: true,
+        Thumbnails: true,
+        ClipboardAutoPush: true,
+        NotificationsInlineReply: true,
+        SctpScreenCast: true,
+        VirtualWebcam: true,
+        Tier2MultiWindow: false);
+
     public PeerSessionManager(
         DeviceIdentity identity,
         TrustStore trustStore,
         string deviceName,
         int powerScore = 100,
         BlackBoxLogger? logger = null,
-        string platform = "windows")
+        string platform = "windows",
+        FeatureFlags? localFeatures = null)
     {
         _identity = identity;
         _trustStore = trustStore;
@@ -46,6 +57,7 @@ public sealed class PeerSessionManager
         Platform = string.IsNullOrWhiteSpace(platform) ? "windows" : platform;
         PowerScore = powerScore;
         _logger = logger;
+        _localFeatures = localFeatures ?? DefaultTier1Features;
     }
 
     public CapabilityManifest CreateLocalManifest() =>
@@ -56,14 +68,7 @@ public sealed class PeerSessionManager
             ProtocolVersion: CurrentProtocolVersion,
             ActiveTier: 1,
             PowerScore: PowerScore,
-            Features: new FeatureFlags(
-                CloudFilesVfs: false,
-                Thumbnails: false,
-                ClipboardAutoPush: false,
-                NotificationsInlineReply: false,
-                SctpScreenCast: false,
-                VirtualWebcam: false,
-                Tier2MultiWindow: false));
+            Features: _localFeatures);
 
     public ControlEnvelope CreateEnvelope<T>(
         string type,
@@ -119,10 +124,26 @@ public sealed class PeerSessionManager
         {
             throw new InvalidDataException("HELLO_ACK deviceId does not match mTLS SPKI fingerprint.");
         }
+        ValidateHelloAckVersion(ack);
 
         var descriptor = new ConnectionDescriptor(_identity.DeviceId, transport.RemoteDeviceId, ack.BootId, ack.ConnSeq);
         return await RegisterOrArbitrateAsync(transport, descriptor, ack.EffectiveVersion, ack.CapabilityManifest, monoMs, cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    public static void ValidateHelloAckVersion(HelloAckPayload ack)
+    {
+        if (!SasAndQrCrypto.NegotiateVersion(
+            CurrentProtocolVersion,
+            MinSupportedProtocolVersion,
+            ack.ProtocolVersion,
+            ack.MinSupportedVersion,
+            out int expectedEffective) ||
+            ack.EffectiveVersion != expectedEffective)
+        {
+            throw new InvalidOperationException(
+                $"Incompatible or mismatched HELLO_ACK protocol version (effective={ack.EffectiveVersion}, remote={ack.ProtocolVersion}..{ack.MinSupportedVersion}).");
+        }
     }
 
     public async Task<ActivePeerSession> HandshakeAsResponderAsync(
