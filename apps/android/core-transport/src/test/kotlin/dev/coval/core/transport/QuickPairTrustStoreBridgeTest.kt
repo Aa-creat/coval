@@ -164,6 +164,24 @@ class QuickPairTrustStoreBridgeTest {
     }
 
     @Test
+    fun commitEstablishedTrust_skipsSaveRevokedWhenPeerNotRevoked() {
+        val store = QuickPairTrustStore()
+        val persistence = RecordingPersistence(failOnRevoked = true)
+        val service = createService(
+            EdgeDirectoryHttpTransport { _, _, _, _ ->
+                EdgeDirectoryHttpRawResponse(200, """{"ok":true,"devices":[]}""")
+            },
+        )
+        val bridge = QuickPairTrustStoreBridge(service, store, persistence, monoNowMs = { 250L })
+
+        bridge.commitEstablishedTrust(unpairedId, "Desktop", pairSecret)
+        assertEquals(listOf("trusted"), persistence.ops)
+        assertTrue(store.isTrusted(unpairedId))
+        assertEquals(pairSecret, store.getPairSecretHex(unpairedId))
+        assertNull(persistence.lastRevoked)
+    }
+
+    @Test
     fun commitEstablishedTrust_doesNotMutateMemoryIfPersistenceThrows() {
         val store = QuickPairTrustStore()
         val failing = RecordingPersistence(failOnTrusted = true)

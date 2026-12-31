@@ -18,9 +18,9 @@ interface QuickPairTrustStorePersistence {
  * (#173, #116, #133):
  * - Directory sync never auto-pairs unpaired devices, and immediately revokes + persists remotely
  *   revoked peers (`revoked` before `trusted` so partial writes fail closed).
- * - Explicit Quick Pair trust commit checks local revocation fail-closed, stages and persists
- *   snapshots before mutating live in-memory trust state, and records the peer and derived
- *   `pairSecretHex`.
+ * - Explicit Quick Pair trust commit checks local revocation fail-closed inside [mutationGate],
+ *   stages and persists snapshots before mutating live in-memory trust state, and records the peer
+ *   and derived `pairSecretHex`.
  * - Remote revocation only purges local trust after server confirmation, persisting `revoked`
  *   before `trusted`.
  */
@@ -30,6 +30,8 @@ class QuickPairTrustStoreBridge(
     private val persistence: QuickPairTrustStorePersistence? = null,
     private val monoNowMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
+    private val mutationGate = Any()
+
     fun refreshDirectoryAndSyncTrust(
         baseUrl: String,
         localDeviceId: String,
@@ -124,19 +126,25 @@ class QuickPairTrustStoreBridge(
         pairSecretHex: String,
         allowRePairPreviouslyRevoked: Boolean = false,
     ) {
-        val normalizedPeer = ensureNotBlockedByLocalRevocation(peerDeviceId, allowRePairPreviouslyRevoked)
         val normalizedSecret = requireHex64(pairSecretHex, "pairSecretHex")
-        val nowMs = monoNowMs()
-        applyStagedMutation(revokedFirst = false) { store ->
-            if (allowRePairPreviouslyRevoked) {
-                store.clearRevoked(normalizedPeer)
-            }
-            store.trust(
-                deviceId = normalizedPeer,
-                displayName = displayName,
-                monoMs = nowMs,
-                pairSecretHex = normalizedSecret,
+        synchronized(mutationGate) {
+            val normalizedPeer = ensureNotBlockedByLocalRevocation(
+                peerDeviceId,
+                allowRePairPreviouslyRevoked,
             )
+            val wasRevoked = trustStore.isRevoked(normalizedPeer)
+            val nowMs = monoNowMs()
+            applyStagedMutation(revokedFirst = false, persistRevoked = wasRevoked) { store ->
+                if (allowRePairPreviouslyRevoked) {
+                    store.clearRevoked(normalizedPeer)
+                }
+                store.trust(
+                    deviceId = normalizedPeer,
+                    displayName = displayName,
+                    monoMs = nowMs,
+                    pairSecretHex = normalizedSecret,
+                )
+            }
         }
     }
 
@@ -152,32 +160,34 @@ class QuickPairTrustStoreBridge(
         persistRevoked: Boolean = true,
         mutate: (QuickPairTrustStore) -> Unit,
     ) {
-        val staged = QuickPairTrustStore()
-        staged.loadSnapshot(
-            trustedText = trustStore.exportTrustedSerialized(),
-            revokedText = trustStore.exportRevokedSerialized(),
-            loadedAtMonoMs = monoNowMs(),
-        )
-        mutate(staged)
+        synchronized(mutationGate) {
+            val staged = QuickPairTrustStore()
+            staged.loadSnapshot(
+                trustedText = trustStore.exportTrustedSerialized(),
+                revokedText = trustStore.exportRevokedSerialized(),
+                loadedAtMonoMs = monoNowMs(),
+            )
+            mutate(staged)
 
-        val sink = persistence
-        if (sink != null) {
-            val serializedTrusted = staged.exportTrustedSerialized()
-            val serializedRevoked = staged.exportRevokedSerialized()
-            if (revokedFirst) {
-                if (persistRevoked) {
-                    sink.saveRevoked(serializedRevoked)
-                }
-                sink.saveTrusted(serializedTrusted)
-            } else {
-                sink.saveTrusted(serializedTrusted)
-                if (persistRevoked) {
-                    sink.saveRevoked(serializedRevoked)
+            val sink = persistence
+            if (sink != null) {
+                val serializedTrusted = staged.exportTrustedSerialized()
+                val serializedRevoked = staged.exportRevokedSerialized()
+                if (revokedFirst) {
+                    if (persistRevoked) {
+                        sink.saveRevoked(serializedRevoked)
+                    }
+                    sink.saveTrusted(serializedTrusted)
+                } else {
+                    sink.saveTrusted(serializedTrusted)
+                    if (persistRevoked) {
+                        sink.saveRevoked(serializedRevoked)
+                    }
                 }
             }
-        }
 
-        mutate(trustStore)
+            mutate(trustStore)
+        }
     }
 
     private fun requireHex64(value: String, paramName: String): String {
