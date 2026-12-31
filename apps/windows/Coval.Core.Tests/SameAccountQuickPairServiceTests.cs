@@ -90,7 +90,7 @@ public sealed class SameAccountQuickPairServiceTests
         Assert.Equal([RevokedId], purged);
         Assert.Equal([UnpairedId], snap.Reconciliation!.QuickPairCandidateDeviceIds);
         Assert.Single(dirHandler.Requests);
-        Assert.True(dirHandler.Requests[0].Headers.Contains("X-Coval-Sig"));
+        Assert.True(dirHandler.Requests[0].Headers.Contains("X-Coval-Signature"));
     }
 
     [Fact]
@@ -140,7 +140,7 @@ public sealed class SameAccountQuickPairServiceTests
         Assert.Equal(QuickPairOrchestrationState.Accepted, initRes.State);
         Assert.Equal(UnpairedId, trustedPeer);
         Assert.Equal(DerivedSecret, trustedSecret);
-        Assert.All(qpHandler.Requests, req => Assert.True(req.Headers.Contains("X-Coval-Sig")));
+        Assert.All(qpHandler.Requests, req => Assert.True(req.Headers.Contains("X-Coval-Signature")));
 
         var incoming = new EdgeQuickPairItem(
             ReqId, UnpairedId, LocalId, EdgeQuickPairClient.AlgX25519, "pending", 1, 2,
