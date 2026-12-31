@@ -32,7 +32,8 @@ class EdgeRelayWebSocketClient(
     private val clientPfxFile: File?,
     private val onPlaintextMessage: (String) -> Unit,
     private val onClosed: () -> Unit,
-    private val onError: (String) -> Unit = {}
+    private val onError: (String) -> Unit = {},
+    private val popSigner: ((method: String, path: String, body: ByteArray) -> EdgeDeviceRequestHeaders)? = null
 ) {
     companion object {
         const val MAX_FRAME_BYTES = 4 * 1024 * 1024
@@ -62,6 +63,13 @@ class EdgeRelayWebSocketClient(
             }
             val trimmed = token.trim(' ')
             return trimmed.ifEmpty { null }
+        }
+
+        internal fun sanitizeHeaderValue(value: String): String {
+            require(value.none { it.code < 0x20 || it.code == 0x7f }) {
+                "Header value cannot contain ASCII control characters."
+            }
+            return value
         }
 
         internal fun isValidIncomingFrameHeader(opcode: Int, fin: Boolean, len: Long): Boolean {
@@ -96,6 +104,23 @@ class EdgeRelayWebSocketClient(
 
     val isOpen: Boolean get() = !closed.get() && socket?.isClosed == false
 
+    internal fun buildUpgradeRequest(host: String, port: Int, path: String, secKey: String): String = buildString {
+        append("GET $path HTTP/1.1\r\n")
+        append("Host: $host${if (port != 443) ":$port" else ""}\r\n")
+        append("Upgrade: websocket\r\n")
+        append("Connection: Upgrade\r\n")
+        append("Sec-WebSocket-Key: $secKey\r\n")
+        append("Sec-WebSocket-Version: 13\r\n")
+        if (popSigner != null) {
+            popSigner.invoke("GET", path, ByteArray(0)).toHeaderMap().forEach { (k, v) ->
+                append("${sanitizeHeaderValue(k)}: ${sanitizeHeaderValue(v)}\r\n")
+            }
+        } else if (sanitizedBearer != null) {
+            append("Authorization: Bearer $sanitizedBearer\r\n")
+        }
+        append("\r\n")
+    }
+
     fun connectAndRunBlocking() {
         try {
             val normalized = EdgeDoorbellClient.requireHttpsBaseUrl(baseUrl)
@@ -125,18 +150,7 @@ class EdgeRelayWebSocketClient(
 
             val keyBytes = ByteArray(16).also { secureRandom.nextBytes(it) }
             val secKey = Base64.getEncoder().encodeToString(keyBytes)
-            val req = buildString {
-                append("GET $path HTTP/1.1\r\n")
-                append("Host: $host${if (port != 443) ":$port" else ""}\r\n")
-                append("Upgrade: websocket\r\n")
-                append("Connection: Upgrade\r\n")
-                append("Sec-WebSocket-Key: $secKey\r\n")
-                append("Sec-WebSocket-Version: 13\r\n")
-                if (sanitizedBearer != null) {
-                    append("Authorization: Bearer $sanitizedBearer\r\n")
-                }
-                append("\r\n")
-            }
+            val req = buildUpgradeRequest(host, port, path, secKey)
             out.write(req.toByteArray(Charsets.US_ASCII))
             out.flush()
 

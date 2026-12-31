@@ -126,6 +126,20 @@ object EdgeSignalBoxClient {
         return parsed?.blob?.takeIf { it.isNotBlank() }
     }
 
+    internal fun buildAuthHeaders(
+        method: String,
+        path: String,
+        body: ByteArray,
+        bearerToken: String?,
+        popSigner: ((method: String, path: String, body: ByteArray) -> EdgeDeviceRequestHeaders)?
+    ): Map<String, String> {
+        if (popSigner != null) {
+            return popSigner(method, path, body).toHeaderMap()
+        }
+        val trimmed = bearerToken?.trim().orEmpty()
+        return if (trimmed.isNotEmpty()) mapOf("Authorization" to "Bearer $trimmed") else emptyMap()
+    }
+
     fun postSignal(
         baseUrl: String,
         rendezvousId: String,
@@ -133,26 +147,28 @@ object EdgeSignalBoxClient {
         pairKey32: ByteArray,
         plaintextJson: String,
         bearerToken: String? = null,
-        clientPfxFile: File? = null
+        clientPfxFile: File? = null,
+        popSigner: ((method: String, path: String, body: ByteArray) -> EdgeDeviceRequestHeaders)? = null
     ): Boolean {
         val normalizedId = validateRendezvousId(rendezvousId)
         validateRole(role)
         val normalized = EdgeDoorbellClient.requireHttpsBaseUrl(baseUrl)
         val blob = encryptSignalBlobB64(pairKey32, plaintextJson, normalizedId, role)
-        val body = encodeSignalPostBody(role, blob)
-        val conn = (URL("${normalized}v1/signal/$normalizedId").openConnection() as HttpsURLConnection).apply {
+        val bodyBytes = encodeSignalPostBody(role, blob).toByteArray(Charsets.UTF_8)
+        val url = URL("${normalized}v1/signal/$normalizedId")
+        val conn = (url.openConnection() as HttpsURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
             connectTimeout = 8_000
             readTimeout = 8_000
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            if (!bearerToken.isNullOrBlank()) {
-                setRequestProperty("Authorization", "Bearer ${bearerToken.trim()}")
+            buildAuthHeaders("POST", url.path, bodyBytes, bearerToken, popSigner).forEach { (k, v) ->
+                setRequestProperty(k, v)
             }
             applyOptionalClientCert(this, clientPfxFile)
         }
         return try {
-            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            conn.outputStream.use { it.write(bodyBytes) }
             conn.responseCode in 200..299
         } finally {
             conn.disconnect()
@@ -165,17 +181,19 @@ object EdgeSignalBoxClient {
         role: String,
         pairKey32: ByteArray,
         bearerToken: String? = null,
-        clientPfxFile: File? = null
+        clientPfxFile: File? = null,
+        popSigner: ((method: String, path: String, body: ByteArray) -> EdgeDeviceRequestHeaders)? = null
     ): String? {
         val normalizedId = validateRendezvousId(rendezvousId)
         validateRole(role)
         val normalized = EdgeDoorbellClient.requireHttpsBaseUrl(baseUrl)
-        val conn = (URL("${normalized}v1/signal/$normalizedId?role=$role").openConnection() as HttpsURLConnection).apply {
+        val url = URL("${normalized}v1/signal/$normalizedId?role=$role")
+        val conn = (url.openConnection() as HttpsURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 8_000
             readTimeout = 8_000
-            if (!bearerToken.isNullOrBlank()) {
-                setRequestProperty("Authorization", "Bearer ${bearerToken.trim()}")
+            buildAuthHeaders("GET", url.path, ByteArray(0), bearerToken, popSigner).forEach { (k, v) ->
+                setRequestProperty(k, v)
             }
             applyOptionalClientCert(this, clientPfxFile)
         }

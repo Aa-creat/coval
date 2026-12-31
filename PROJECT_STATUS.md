@@ -80,6 +80,11 @@
 
 ## 5. 最近会话摘要（详细归档见 [docs/PROJECT_HISTORY.md](docs/PROJECT_HISTORY.md)）
 
+- **2026-12-31（`#116` / `#126` / `#133` 双端 `EdgeSignalBoxClient` 与 Android `EdgeRelayWebSocketClient` 接入单设备 PoP 鉴权 — `feat/edge-signalbox-and-relay-pop-auth`）**：
+  - **Windows & Android `EdgeSignalBoxClient` PoP 接线**：[EdgeSignalBoxClient.cs](apps/windows/Coval.Core/Doorbell/EdgeSignalBoxClient.cs) 与 [EdgeSignalBoxClient.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/EdgeSignalBoxClient.kt) 新增可选 `popSigner` 回调，支持 `POST/GET /v1/signal/{rendezvousId}` 按无查询串路径与实际传输 UTF-8 字节生成 5 个 `X-Coval-*` PoP 头（保持 `bearerToken` 向下兼容）。
+  - **Android `EdgeRelayWebSocketClient` WSS 握手 PoP 接线**：[EdgeRelayWebSocketClient.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/EdgeRelayWebSocketClient.kt) 新增可选 `popSigner` 与 `buildUpgradeRequest`/`sanitizeHeaderValue`，支持 `GET /v1/relay/{roomId}` WebSocket 握手携带 PoP 头并拦截控制字符注入。
+  - **测试覆盖**：扩展 [EdgeSignalBoxClientTests.cs](apps/windows/Coval.Core.Tests/EdgeSignalBoxClientTests.cs)、[EdgeSignalBoxClientTest.kt](apps/android/core-transport/src/test/kotlin/dev/coval/core/transport/EdgeSignalBoxClientTest.kt) 与 [EdgeRelayWebSocketClientTest.kt](apps/android/core-transport/src/test/kotlin/dev/coval/core/transport/EdgeRelayWebSocketClientTest.kt)。
+
 - **2026-12-30（`#115` §4.2-1 双端强制 TLS 1.3 + `ConnectAsync` 10s 超时门禁 & §4.6-5 权限页过时文案清理 — `fix/audit-p2-tls13-only-and-permissions-copy`）**：
   - **严格强制 TLS 1.3（移除 TLS 1.2 降级）**：Windows [LanTlsSessionTransport.cs](apps/windows/Coval.Core/Transport/LanTlsSessionTransport.cs)（客户端与服务端均收敛为 `SslProtocols.Tls13`，并为 `ConnectAsync` 补充 10s 关联超时门禁防止 `CancellationToken.None` 永久阻塞）与 Android [LanTlsClient.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/LanTlsClient.kt)、[LanTlsServer.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/LanTlsServer.kt)（显式要求并仅启用 `TLSv1.3`）全面对齐 `spec/protocol.md §1`。
   - **Android 权限页文案对齐**：[PermissionsSubPage.kt](apps/android/app/src/main/kotlin/dev/coval/app/ui/PermissionsSubPage.kt) 移除已下线的“虚拟麦克风”过时文案，准确标注为“麦克风权限（投屏伴音）”。
