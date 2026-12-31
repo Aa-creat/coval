@@ -183,9 +183,9 @@ export class WakeGateDO {
       return secureJson({ error: "fcm_delivery_failed" }, 502);
     }
 
+    await this.scheduleAlarmAtLeast(now + COOLDOWN_MS);
     this.recordNonce(body.nonceHex, now);
     this.lastWakeAtMs = now;
-    await this.scheduleAlarmAtLeast(now + COOLDOWN_MS);
     return secureJson({ status: "dispatched", fcmDispatched: true, cooldownSec: 900 }, 200);
   }
 
