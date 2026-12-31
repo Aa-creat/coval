@@ -85,6 +85,11 @@
   - **Android `EdgeRelayWebSocketClient` WSS 握手 PoP 接线**：[EdgeRelayWebSocketClient.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/EdgeRelayWebSocketClient.kt) 新增可选 `popSigner` 与 `buildUpgradeRequest`/`sanitizeHeaderName`/`sanitizeHeaderValue`，支持 `GET /v1/relay/{roomId}` WebSocket 握手携带 PoP 头并按 RFC 9110 拦截非法头名与非 ASCII/控制字符注入。
   - **测试覆盖**：扩展 [EdgeSignalBoxClientTests.cs](apps/windows/Coval.Core.Tests/EdgeSignalBoxClientTests.cs)、[EdgeSignalBoxClientTest.kt](apps/android/core-transport/src/test/kotlin/dev/coval/core/transport/EdgeSignalBoxClientTest.kt) 与 [EdgeRelayWebSocketClientTest.kt](apps/android/core-transport/src/test/kotlin/dev/coval/core/transport/EdgeRelayWebSocketClientTest.kt)。
 
+- **2026-12-31（`#116` / `#126` / `#133` 双端 `EdgeDoorbellClient` 接入单设备 PoP 请求签名 — `feat/edge-doorbell-client-pop-auth`）**：
+  - **Windows 零反射 PoP 鉴权接线**：[EdgeDoorbellClient.cs](apps/windows/Coval.Core/Doorbell/EdgeDoorbellClient.cs) 新增 `EdgeRequestPopSigner` 回调并接入 `CheckHealthDetailedAsync`、`FetchTurnIceUrlsAsync`、`IssueWakeTicketAsync` 与 `SendWakeAsync`（支持无 `EDGE_ISSUE_TOKEN` 仅凭设备 PoP 签发唤醒票据，并对 `POST` 请求按实际传输 UTF-8 字节签名、隔离 TURN 缓存键）。
+  - **Android 对称 PoP 鉴权接线**：[EdgeDoorbellClient.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/EdgeDoorbellClient.kt) 新增 `EdgeRequestPopSigner` 可选参数与 `buildAuthHeaders` 辅助函数，与 `EdgeDeviceAuthSigner` 对齐并保持 `bearerToken` 向下兼容。
+  - **测试覆盖**：扩展 [EdgeDoorbellClientTests.cs](apps/windows/Coval.Core.Tests/EdgeDoorbellClientTests.cs) 与 [EdgeDoorbellClientTest.kt](apps/android/core-transport/src/test/kotlin/dev/coval/core/transport/EdgeDoorbellClientTest.kt) 覆盖 ES256 PoP 端到端验签与 Bearer 回退。
+
 - **2026-12-31（`#126` Edge `WakeGateDO` 与 `SignalBoxDO` P0 生命周期与告警加固 — `fix/edge-wake-and-signalbox-p0`）**：
   - **`WakeGateDO` 误锁冷却与单调告警修复**：[wake-gate-do.ts](infra/coval-edge/src/wake-gate-do.ts) 在未配置 FCM 时前置校验并直接返回 `503 { error: "fcm_not_configured", fcmDispatched: false }`（不再记录 nonce 或误锁 15 分钟冷却）；新增 `scheduleAlarmAtLeast` 保证告警时间单调递增不被瞬态失败 60s 告警缩短，`alarm()` 清理内存后调用 `storage.deleteAll?.()` 彻底回收存储。
   - **`SignalBoxDO` 存储彻底回收**：[signal-box-do.ts](infra/coval-edge/src/signal-box-do.ts) 在最后一条信令被消费且无活跃 WebSocket 时及 `alarm()` 触发且无活跃连接时调用 `storage.deleteAll?.()`，确保 SQLite DO 零残留。
