@@ -42,7 +42,33 @@ class DiagnosticExportHelperTest {
             val dir = File(tempRoot, "coval_diagnostics")
             val retained = dir.listFiles()?.map { it.name }?.sorted().orEmpty()
             assertEquals(5, retained.size)
-            assertTrue(retained.last().endsWith("06.jsonl"))
+            assertTrue(retained.last().endsWith("06-000.jsonl"))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun writeSnapshotFileRetainsNewestSnapshotsOnSameTimestampCollisions() {
+        val tempRoot = Files.createTempDirectory("coval-diag-collision-").toFile()
+        try {
+            val sameEpoch = 1_767_168_000_000L
+            val createdNames = mutableListOf<String>()
+            for (i in 0 until 12) {
+                val res = DiagnosticExportHelper.writeSnapshotFile(
+                    tempRoot,
+                    "{\"collision\":$i}\n",
+                    nowEpochMs = sameEpoch
+                )
+                createdNames += res.file.name
+            }
+            val dir = File(tempRoot, "coval_diagnostics")
+            val retained = dir.listFiles()?.map { it.name }?.toSet().orEmpty()
+            val expectedNewest = createdNames.takeLast(5).toSet()
+            assertEquals(5, retained.size)
+            assertEquals(expectedNewest, retained)
+            assertTrue(retained.any { it.endsWith("-11.jsonl") })
+            assertTrue(retained.none { it == createdNames.first() })
         } finally {
             tempRoot.deleteRecursively()
         }
