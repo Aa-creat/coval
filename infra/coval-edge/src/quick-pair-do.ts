@@ -173,7 +173,7 @@ export class QuickPairDurableObject {
     if (!parsed.ok) return parsed.response;
     const requestId = typeof parsed.data.requestId === "string" ? parsed.data.requestId : "";
 
-    const res = this.store.rejectOrCancel(requestId, subjectHash, actorDeviceId, action, now);
+    const res = this.store.rejectOrCancel(subjectHash, requestId, actorDeviceId, action, now);
     await this.syncAlarm();
     if (!res.ok) return secureJson({ ok: false, error: res.error }, res.status);
     return secureJson({ ok: true, status: res.data.status, request: res.data }, 200);
@@ -190,7 +190,7 @@ export class QuickPairDurableObject {
       return secureJson({ ok: false, error: "missing_request_id" }, 400);
     }
 
-    const res = this.store.getStatus(requestId, subjectHash, actorDeviceId, now);
+    const res = this.store.getStatus(subjectHash, requestId, actorDeviceId, now);
     await this.syncAlarm();
     if (!res.ok) return secureJson({ ok: false, error: res.error }, res.status);
     return secureJson({ ok: true, status: res.data.status, request: res.data }, 200);
