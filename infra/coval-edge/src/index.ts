@@ -10,6 +10,7 @@ import { DeviceRegistryDO } from "./device-registry-do.ts";
 import { QuickPairDurableObject } from "./quick-pair-do.ts";
 import { isQuickPairPath } from "./quick-pair-handler.ts";
 import { SignalBoxDO } from "./signal-box-do.ts";
+import { enforceTicketIssueTargetBinding } from "./ticket-issue-guard.ts";
 import {
   handleTurnCredentialsRequest,
   resetTurnRateLimiterForTests,
@@ -245,6 +246,12 @@ export default {
       ) {
         return secureJson({ error: "invalid_ticket_request" }, 400);
       }
+
+      const targetBindingError = await enforceTicketIssueTargetBinding(
+        verifiedDevice,
+        body.targetDeviceId,
+      );
+      if (targetBindingError) return targetBindingError;
 
       let rawTtl = MAX_TTL_SEC;
       if (body.ttlSec !== undefined) {
