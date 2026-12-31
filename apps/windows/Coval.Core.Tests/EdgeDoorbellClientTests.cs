@@ -225,4 +225,55 @@ public sealed class EdgeDoorbellClientTests
         Assert.Equal(["/health", "/v1/turn-credentials", "/v1/ticket/issue", "/v1/wake"], verifiedPaths);
         EdgeDoorbellClient.ClearTurnCache();
     }
+
+    [Fact]
+    public async Task EdgeDoorbellClient_IsolatesTurnCache_AcrossPopIdentitiesAndInstances()
+    {
+        EdgeDoorbellClient.ClearTurnCache();
+        using ECDsa keyA = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using ECDsa keyB = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        long fixedNowMs = 1_735_600_000_000L;
+        int calls = 0;
+
+        using var http = new HttpClient(new StubHandler(_ =>
+        {
+            int n = ++calls;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent($$"""{"iceUrls":["turns:turn-{{n}}.example.com:5349"],"ttlSec":3600}""")
+            };
+        }));
+
+        var baseUri = new Uri("https://edge-pop-iso.example.com");
+        var clientA = new EdgeDoorbellClient(http, popSigner: (m, p, b) => EdgeDeviceAuthSigner.SignEs256(keyA, m, p, b, fixedNowMs));
+        var clientB = new EdgeDoorbellClient(http, popSigner: (m, p, b) => EdgeDeviceAuthSigner.SignEs256(keyB, m, p, b, fixedNowMs));
+
+        // Distinct instances without explicit popCacheIdentity must not collide
+        string[] a1 = await clientA.FetchTurnIceUrlsAsync(baseUri);
+        string[] b1 = await clientB.FetchTurnIceUrlsAsync(baseUri);
+        Assert.NotEqual(a1[0], b1[0]);
+        Assert.Equal(2, calls);
+
+        // Explicit popCacheIdentity isolates different devices and shares same device identity
+        var dev1First = new EdgeDoorbellClient(
+            http,
+            popSigner: (m, p, b) => EdgeDeviceAuthSigner.SignEs256(keyA, m, p, b, fixedNowMs),
+            popCacheIdentity: "dev-1");
+        var dev1Second = new EdgeDoorbellClient(
+            http,
+            popSigner: (m, p, b) => EdgeDeviceAuthSigner.SignEs256(keyA, m, p, b, fixedNowMs),
+            popCacheIdentity: "dev-1");
+        var dev2 = new EdgeDoorbellClient(
+            http,
+            popSigner: (m, p, b) => EdgeDeviceAuthSigner.SignEs256(keyB, m, p, b, fixedNowMs),
+            popCacheIdentity: "dev-2");
+
+        string[] d1a = await dev1First.FetchTurnIceUrlsAsync(baseUri);
+        string[] d1b = await dev1Second.FetchTurnIceUrlsAsync(baseUri);
+        string[] d2 = await dev2.FetchTurnIceUrlsAsync(baseUri);
+        Assert.Equal(d1a[0], d1b[0]);
+        Assert.NotEqual(d1a[0], d2[0]);
+        Assert.Equal(4, calls);
+        EdgeDoorbellClient.ClearTurnCache();
+    }
 }

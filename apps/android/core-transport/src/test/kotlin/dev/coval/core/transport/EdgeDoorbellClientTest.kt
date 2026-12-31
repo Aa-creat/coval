@@ -74,9 +74,19 @@ class EdgeDoorbellClientTest {
         assertNotEquals(k1, k2)
         assertNotEquals(k1, kNone)
 
-        val kPop = EdgeDoorbellClient.buildTurnCacheKey("https://edge.example.com/", null, null, usePopAuth = true)
-        val kAnon = EdgeDoorbellClient.buildTurnCacheKey("https://edge.example.com/", null, null, usePopAuth = false)
-        assertNotEquals(kPop, kAnon)
+        val dummyHeaders = EdgeDeviceRequestHeaders("a".repeat(64), EdgeEnrollmentCodec.ALG_ES256, 1L, "b".repeat(32), "sig")
+        val signerA: EdgeRequestPopSigner = { _, _, _ -> dummyHeaders }
+        val signerB: EdgeRequestPopSigner = { _, _, _ -> dummyHeaders }
+        val kPopA = EdgeDoorbellClient.buildTurnCacheKey("https://edge.example.com/", null, null, popSigner = signerA)
+        val kPopB = EdgeDoorbellClient.buildTurnCacheKey("https://edge.example.com/", null, null, popSigner = signerB)
+        val kPopDev1a = EdgeDoorbellClient.buildTurnCacheKey("https://edge.example.com/", null, null, popSigner = signerA, popCacheIdentity = "dev-1")
+        val kPopDev1b = EdgeDoorbellClient.buildTurnCacheKey("https://edge.example.com/", null, null, popSigner = signerB, popCacheIdentity = "dev-1")
+        val kPopDev2 = EdgeDoorbellClient.buildTurnCacheKey("https://edge.example.com/", null, null, popSigner = signerA, popCacheIdentity = "dev-2")
+        val kAnon = EdgeDoorbellClient.buildTurnCacheKey("https://edge.example.com/", null, null)
+        assertNotEquals(kPopA, kAnon)
+        assertNotEquals(kPopA, kPopB)
+        assertEquals(kPopDev1a, kPopDev1b)
+        assertNotEquals(kPopDev1a, kPopDev2)
     }
 
     @Test

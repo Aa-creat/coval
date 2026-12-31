@@ -57,22 +57,30 @@ public sealed class EdgeDoorbellClient : IDisposable
     private const int MaxTurnCacheEntries = 64;
     private sealed record CachedTurnEntry(string[] IceUrls, long ExpiresAtMonoMs);
     private static readonly ConcurrentDictionary<string, CachedTurnEntry> TurnCache = new(StringComparer.Ordinal);
+    private static long _nextPopScopeId;
 
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
     private readonly X509Certificate2? _ownedCert;
     private readonly EdgeRequestPopSigner? _popSigner;
+    private readonly string? _popCacheScope;
 
     public EdgeDoorbellClient(
         HttpClient? httpClient = null,
         bool ownsHttp = false,
         X509Certificate2? ownedCert = null,
-        EdgeRequestPopSigner? popSigner = null)
+        EdgeRequestPopSigner? popSigner = null,
+        string? popCacheIdentity = null)
     {
         _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
         _ownsHttp = httpClient is null || ownsHttp;
         _ownedCert = ownedCert;
         _popSigner = popSigner;
+        _popCacheScope = popSigner is null
+            ? null
+            : !string.IsNullOrWhiteSpace(popCacheIdentity)
+                ? $"pop:{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(popCacheIdentity.Trim())))}"
+                : $"pop:inst:{Interlocked.Increment(ref _nextPopScopeId)}";
     }
 
     public static void ClearTurnCache() => TurnCache.Clear();
@@ -109,10 +117,11 @@ public sealed class EdgeDoorbellClient : IDisposable
     public static EdgeDoorbellClient CreateWithOptionalPfx(
         string? pfxPath,
         string password = "",
-        EdgeRequestPopSigner? popSigner = null)
+        EdgeRequestPopSigner? popSigner = null,
+        string? popCacheIdentity = null)
     {
         (HttpClient http, X509Certificate2? cert) = CreateHttpClientAndCert(pfxPath, password);
-        return new EdgeDoorbellClient(http, ownsHttp: true, ownedCert: cert, popSigner: popSigner);
+        return new EdgeDoorbellClient(http, ownsHttp: true, ownedCert: cert, popSigner: popSigner, popCacheIdentity: popCacheIdentity);
     }
 
     public static HttpClient CreateHttpClientWithOptionalPfx(string? pfxPath, string password = "")
@@ -196,7 +205,7 @@ public sealed class EdgeDoorbellClient : IDisposable
     {
         EnsureHttps(baseUri);
         Uri normalizedBase = EnsureTrailingSlash(baseUri);
-        string cacheKey = BuildTurnCacheKey(normalizedBase, bearerToken, _ownedCert, _popSigner is not null);
+        string cacheKey = BuildTurnCacheKey(normalizedBase, bearerToken, _ownedCert, _popCacheScope);
         long nowMonoMs = Environment.TickCount64;
         if (TurnCache.TryGetValue(cacheKey, out CachedTurnEntry? cached))
         {
@@ -246,14 +255,13 @@ public sealed class EdgeDoorbellClient : IDisposable
         Uri normalizedBase,
         string? bearerToken,
         X509Certificate2? clientCert,
-        bool usePopAuth)
+        string? popCacheScope)
     {
         string trimmed = bearerToken?.Trim() ?? string.Empty;
-        string tokenId = usePopAuth
-            ? "pop"
-            : trimmed.Length == 0
+        string tokenId = popCacheScope
+            ?? (trimmed.Length == 0
                 ? "anon"
-                : Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(trimmed)));
+                : Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(trimmed))));
         string certId = clientCert is null
             ? "nocert"
             : clientCert.GetCertHashString(HashAlgorithmName.SHA256);

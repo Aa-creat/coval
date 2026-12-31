@@ -145,10 +145,11 @@ object EdgeDoorbellClient {
         baseUrl: String,
         bearerToken: String? = null,
         clientPfxFile: File? = null,
-        popSigner: EdgeRequestPopSigner? = null
+        popSigner: EdgeRequestPopSigner? = null,
+        popCacheIdentity: String? = null
     ): Array<String> {
         val normalized = requireHttpsBaseUrl(baseUrl)
-        val cacheKey = buildTurnCacheKey(normalized, bearerToken, clientPfxFile, popSigner != null)
+        val cacheKey = buildTurnCacheKey(normalized, bearerToken, clientPfxFile, popSigner, popCacheIdentity)
         val nowNanos = System.nanoTime()
         turnCache[cacheKey]?.let { cached ->
             if (cached.expiresAtNanos - nowNanos > 0L) {
@@ -201,11 +202,19 @@ object EdgeDoorbellClient {
         normalizedBaseUrl: String,
         bearerToken: String?,
         clientPfxFile: File?,
-        usePopAuth: Boolean = false
+        popSigner: EdgeRequestPopSigner? = null,
+        popCacheIdentity: String? = null
     ): String {
         val trimmed = bearerToken?.trim().orEmpty()
         val tokenId = when {
-            usePopAuth -> "pop"
+            popSigner != null -> {
+                val id = popCacheIdentity?.trim().orEmpty()
+                if (id.isNotEmpty()) {
+                    "pop:${bytesToHex(MessageDigest.getInstance("SHA-256").digest(id.toByteArray(Charsets.UTF_8)))}"
+                } else {
+                    "pop:signer:${System.identityHashCode(popSigner).toString(16)}"
+                }
+            }
             trimmed.isEmpty() -> "anon"
             else -> bytesToHex(MessageDigest.getInstance("SHA-256").digest(trimmed.toByteArray(Charsets.UTF_8)))
         }
