@@ -80,6 +80,10 @@
 
 ## 5. 最近会话摘要（详细归档见 [docs/PROJECT_HISTORY.md](docs/PROJECT_HISTORY.md)）
 
+- **2026-12-31（`#116` / `#173` / `#133` Windows 零反射账户设备目录与注册客户端 — `feat/windows-edge-account-directory-client`）**：
+  - 新增 [EdgeAccountDirectoryClient.cs](apps/windows/Coval.Core/Doorbell/EdgeAccountDirectoryClient.cs)（`JsonSerializerContext` 零反射，严格 HTTPS 与控制字符校验），完整对接 `POST /v1/enroll`（`Cf-Access-Jwt-Assertion` + `coval-enroll-v5` 载荷，支持 `ES256`/`ML-DSA-65`）、`GET /v1/devices` 与 `POST /v1/devices/revoke`（支持 Cloudflare Access JWT 与单设备 `coval-edge-req-v1` PoP 鉴权）。
+  - 新增 [EdgeAccountDirectoryClientTests.cs](apps/windows/Coval.Core.Tests/EdgeAccountDirectoryClientTests.cs) 覆盖注册、ES256 PoP 端到端验签查询与吊销、非法 URL 与控制字符拦截。
+
 - **2026-12-31（`#116` / `#126` / `#133` 双端 `EdgeSignalBoxClient` 与 Android `EdgeRelayWebSocketClient` 接入单设备 PoP 鉴权 — `feat/edge-signalbox-and-relay-pop-auth`）**：
   - **Windows & Android `EdgeSignalBoxClient` PoP 接线**：[EdgeSignalBoxClient.cs](apps/windows/Coval.Core/Doorbell/EdgeSignalBoxClient.cs) 与 [EdgeSignalBoxClient.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/EdgeSignalBoxClient.kt) 新增可选 `popSigner` 回调，支持 `POST/GET /v1/signal/{rendezvousId}` 按无查询串路径与实际传输 UTF-8 字节生成 5 个 `X-Coval-*` PoP 头（保持 `bearerToken` 向下兼容）。
   - **Android `EdgeRelayWebSocketClient` WSS 握手 PoP 接线**：[EdgeRelayWebSocketClient.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/EdgeRelayWebSocketClient.kt) 新增可选 `popSigner` 与 `buildUpgradeRequest`/`sanitizeHeaderName`/`sanitizeHeaderValue`，支持 `GET /v1/relay/{roomId}` WebSocket 握手携带 PoP 头并按 RFC 9110 拦截非法头名与非 ASCII/控制字符注入。
@@ -271,7 +275,6 @@
 
 - **Protocol & Edge Contract Alignment (`#173`, `#133`)**: Updated [edge-doorbell.md](spec/edge-doorbell.md) (§1.2 persistent minimal `AccountDirectoryDO` vs RAM-only data plane, §2.6 `GET /v1/devices` & `POST /v1/devices/revoke`, §2.7 RAM-only `/v1/pair/*` 180s quick-pairing signaling with PQC `alg` agility) and [protocol.md](spec/protocol.md) (§2.3–§2.4 single-step same-account consent, zero-auto-pair, fresh 32-byte `pairSecretHex` E2EE negotiation, and unilateral unpair with off-LAN re-pair state machine).
 
-## Edge RAM-Only Same-Account Quick-Pairing Store (`feat/edge-quick-pair-store`)
+## Automated Cloudflare Workers Deploy Workflow (`ci/edge-wrangler-deploy-workflow`)
 
-- **Quick-Pairing State Machine (`#173`, `#133`)**: Added RAM-only [quick-pair-store.ts](infra/coval-edge/src/quick-pair-store.ts) implementing same-account cross-network quick-pairing requests with 180s max TTL, single-step target consent, caller cancel / target reject, one-shot responder ephemeral key delivery with immediate RAM key wiping, cross-account/actor isolation, per-subject quota caps, and `X25519` / `X25519MLKEM768` algorithm agility.
-- **Unit Tests**: Added [quick-pair-store.test.ts](infra/coval-edge/src/quick-pair-store.test.ts) covering consent flow, one-shot key wipe, cross-account/wrong-actor 403 isolation, reject/cancel blocking, TTL expiry, and quota caps.
+- **Edge CI/CD (`#126` P1-8)**: Added [deploy-edge.yml](.github/workflows/deploy-edge.yml) triggered on `main` pushes touching `infra/coval-edge/**` and `workflow_dispatch` (with `dry_run` option), running `npm ci`, `npm run typecheck`, `npm test`, `npx --no-install wrangler deploy --dry-run`, and conditional `npx --no-install wrangler deploy` when `CLOUDFLARE_API_TOKEN` is configured.
