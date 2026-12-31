@@ -346,10 +346,8 @@ object AndroidMediaSessionHub {
         kind: String,
         code: Int = 0,
         down: Boolean = false,
-        dx: Float = 0f,
-        dy: Float = 0f,
-        x: Float = 0f,
-        y: Float = 0f,
+        dx: Float = 0f, dy: Float = 0f,
+        x: Float = 0f, y: Float = 0f,
         coordSpace: String? = null
     ): String {
         val payload = JSONObject().apply {
