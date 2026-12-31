@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -18,7 +19,8 @@ internal sealed record EdgeDirectoryEnrollResponseDto(
     [property: JsonPropertyName("deviceId")] string? DeviceId = null,
     [property: JsonPropertyName("alg")] string? Alg = null,
     [property: JsonPropertyName("enrolledAtMs")] long? EnrolledAtMs = null,
-    [property: JsonPropertyName("error")] string? Error = null);
+    [property: JsonPropertyName("error")] string? Error = null,
+    [property: JsonPropertyName("retryAfterSec")] int? RetryAfterSec = null);
 
 public sealed record EdgeEnrolledDeviceRecord(
     [property: JsonPropertyName("deviceId")] string DeviceId,
@@ -37,7 +39,8 @@ public sealed record EdgeDeviceListResponseDto(
     [property: JsonPropertyName("ok")] bool Ok,
     [property: JsonPropertyName("subject")] string? Subject = null,
     [property: JsonPropertyName("devices")] EdgeEnrolledDeviceRecord[]? Devices = null,
-    [property: JsonPropertyName("error")] string? Error = null);
+    [property: JsonPropertyName("error")] string? Error = null,
+    [property: JsonPropertyName("retryAfterSec")] int? RetryAfterSec = null);
 
 public sealed record EdgeRevokeDeviceRequest(
     [property: JsonPropertyName("deviceId")] string DeviceId,
@@ -46,7 +49,8 @@ public sealed record EdgeRevokeDeviceRequest(
 public sealed record EdgeRevokeDeviceResponseDto(
     [property: JsonPropertyName("ok")] bool Ok,
     [property: JsonPropertyName("record")] EdgeEnrolledDeviceRecord? Record = null,
-    [property: JsonPropertyName("error")] string? Error = null);
+    [property: JsonPropertyName("error")] string? Error = null,
+    [property: JsonPropertyName("retryAfterSec")] int? RetryAfterSec = null);
 
 public sealed record EdgeEnrollOutcome(
     int StatusCode,
@@ -54,20 +58,23 @@ public sealed record EdgeEnrollOutcome(
     string? DeviceId = null,
     string? Alg = null,
     long? EnrolledAtMs = null,
-    string? Error = null);
+    string? Error = null,
+    int? RetryAfterSec = null);
 
 public sealed record EdgeDeviceListOutcome(
     int StatusCode,
     bool Ok,
     string? Subject,
     EdgeEnrolledDeviceRecord[] Devices,
-    string? Error = null);
+    string? Error = null,
+    int? RetryAfterSec = null);
 
 public sealed record EdgeRevokeOutcome(
     int StatusCode,
     bool Ok,
     EdgeEnrolledDeviceRecord? Record = null,
-    string? Error = null);
+    string? Error = null,
+    int? RetryAfterSec = null);
 
 [JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(EdgeEnrollRequest))]
@@ -88,7 +95,8 @@ public sealed class EdgeAccountDirectoryClient : IDisposable
     public const string EnrollPath = "/v1/enroll";
     public const string DevicesPath = "/v1/devices";
     public const string RevokePath = "/v1/devices/revoke";
-    public const int MaxReasonLength = 256;
+    public const int MaxReasonLength = 128;
+    private const int MaxErrorLength = 128;
 
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
@@ -99,7 +107,7 @@ public sealed class EdgeAccountDirectoryClient : IDisposable
         bool ownsHttp = false,
         EdgeRequestPopSigner? defaultPopSigner = null)
     {
-        _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        _http = httpClient ?? EdgeEnrollmentHttpClient.CreateDefaultHttpClient();
         _ownsHttp = httpClient is null || ownsHttp;
         _defaultPopSigner = defaultPopSigner;
     }
@@ -111,11 +119,15 @@ public sealed class EdgeAccountDirectoryClient : IDisposable
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        string endpoint = BuildEndpointUrl(baseUrl, EnrollPath);
+        Uri endpoint = BuildEndpointUrl(baseUrl, EnrollPath);
         string cleanJwt = ValidateAccessJwt(accessJwt);
+        string normalizedDeviceId = ValidateHex64(request.DeviceId, nameof(request));
+        EdgeEnrollRequest normalizedReq = normalizedDeviceId == request.DeviceId
+            ? request
+            : request with { DeviceId = normalizedDeviceId };
 
         byte[] bodyBytes = JsonSerializer.SerializeToUtf8Bytes(
-            request,
+            normalizedReq,
             EdgeAccountDirectoryJsonContext.Default.EdgeEnrollRequest);
 
         using var msg = new HttpRequestMessage(HttpMethod.Post, endpoint);
@@ -126,18 +138,24 @@ public sealed class EdgeAccountDirectoryClient : IDisposable
             CharSet = "utf-8",
         };
 
-        using HttpResponseMessage resp = await _http.SendAsync(msg, ct).ConfigureAwait(false);
-        string raw = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        using HttpResponseMessage resp = await _http
+            .SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, ct)
+            .ConfigureAwait(false);
+        string raw = await EdgeEnrollmentHttpClient
+            .ReadBoundedUtf8Async(resp.Content, EdgeEnrollmentHttpClient.MaxResponseBodyBytes, ct)
+            .ConfigureAwait(false);
         var dto = TryDeserialize(raw, EdgeAccountDirectoryJsonContext.Default.EdgeDirectoryEnrollResponseDto);
         int code = (int)resp.StatusCode;
         bool ok = resp.IsSuccessStatusCode && (dto?.Ok ?? false);
+        int? retryAfter = ResolveRetryAfter(dto?.RetryAfterSec, resp);
         return new EdgeEnrollOutcome(
             code,
             ok,
             dto?.DeviceId,
             dto?.Alg,
             dto?.EnrolledAtMs,
-            ok ? null : dto?.Error ?? $"http_{code}");
+            ok ? null : ResolveError(resp.IsSuccessStatusCode, code, dto is not null, dto?.Error),
+            retryAfter);
     }
 
     public async Task<EdgeDeviceListOutcome> ListDevicesAsync(
@@ -146,24 +164,30 @@ public sealed class EdgeAccountDirectoryClient : IDisposable
         EdgeRequestPopSigner? popSigner = null,
         CancellationToken ct = default)
     {
-        string endpoint = BuildEndpointUrl(baseUrl, DevicesPath);
+        Uri endpoint = BuildEndpointUrl(baseUrl, DevicesPath);
         EdgeRequestPopSigner? effectiveSigner = popSigner ?? _defaultPopSigner;
         EnsureAuthProvided(accessJwt, effectiveSigner);
 
         using var msg = new HttpRequestMessage(HttpMethod.Get, endpoint);
         ApplyAuthHeaders(msg, "GET", DevicesPath, ReadOnlySpan<byte>.Empty, accessJwt, effectiveSigner);
 
-        using HttpResponseMessage resp = await _http.SendAsync(msg, ct).ConfigureAwait(false);
-        string raw = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        using HttpResponseMessage resp = await _http
+            .SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, ct)
+            .ConfigureAwait(false);
+        string raw = await EdgeEnrollmentHttpClient
+            .ReadBoundedUtf8Async(resp.Content, EdgeEnrollmentHttpClient.MaxResponseBodyBytes, ct)
+            .ConfigureAwait(false);
         var dto = TryDeserialize(raw, EdgeAccountDirectoryJsonContext.Default.EdgeDeviceListResponseDto);
         int code = (int)resp.StatusCode;
         bool ok = resp.IsSuccessStatusCode && (dto?.Ok ?? false);
+        int? retryAfter = ResolveRetryAfter(dto?.RetryAfterSec, resp);
         return new EdgeDeviceListOutcome(
             code,
             ok,
             dto?.Subject,
             dto?.Devices ?? [],
-            ok ? null : dto?.Error ?? $"http_{code}");
+            ok ? null : ResolveError(resp.IsSuccessStatusCode, code, dto is not null, dto?.Error),
+            retryAfter);
     }
 
     public async Task<EdgeRevokeOutcome> RevokeDeviceAsync(
@@ -174,7 +198,7 @@ public sealed class EdgeAccountDirectoryClient : IDisposable
         EdgeRequestPopSigner? popSigner = null,
         CancellationToken ct = default)
     {
-        string endpoint = BuildEndpointUrl(baseUrl, RevokePath);
+        Uri endpoint = BuildEndpointUrl(baseUrl, RevokePath);
         string normalizedDeviceId = ValidateHex64(deviceId, nameof(deviceId));
         string? cleanReason = ValidateReason(reason);
         EdgeRequestPopSigner? effectiveSigner = popSigner ?? _defaultPopSigner;
@@ -193,29 +217,69 @@ public sealed class EdgeAccountDirectoryClient : IDisposable
             CharSet = "utf-8",
         };
 
-        using HttpResponseMessage resp = await _http.SendAsync(msg, ct).ConfigureAwait(false);
-        string raw = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        using HttpResponseMessage resp = await _http
+            .SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, ct)
+            .ConfigureAwait(false);
+        string raw = await EdgeEnrollmentHttpClient
+            .ReadBoundedUtf8Async(resp.Content, EdgeEnrollmentHttpClient.MaxResponseBodyBytes, ct)
+            .ConfigureAwait(false);
         var dto = TryDeserialize(raw, EdgeAccountDirectoryJsonContext.Default.EdgeRevokeDeviceResponseDto);
         int code = (int)resp.StatusCode;
         bool ok = resp.IsSuccessStatusCode && (dto?.Ok ?? false);
+        int? retryAfter = ResolveRetryAfter(dto?.RetryAfterSec, resp);
         return new EdgeRevokeOutcome(
             code,
             ok,
             dto?.Record,
-            ok ? null : dto?.Error ?? $"http_{code}");
+            ok ? null : ResolveError(resp.IsSuccessStatusCode, code, dto is not null, dto?.Error),
+            retryAfter);
     }
 
-    private static string BuildEndpointUrl(string baseUrl, string path)
+    private static Uri BuildEndpointUrl(string baseUrl, string path)
     {
-        if (string.IsNullOrWhiteSpace(baseUrl) ||
-            !Uri.TryCreate(baseUrl.Trim(), UriKind.Absolute, out Uri? uri) ||
-            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        Uri root = EdgeEnrollmentHttpClient.ValidateBaseUrl(baseUrl);
+        if (!string.Equals(root.AbsolutePath, "/", StringComparison.Ordinal))
         {
-            throw new ArgumentException("Edge baseUrl must be a valid https:// URL.", nameof(baseUrl));
+            throw new ArgumentException("Edge baseUrl must be a root HTTPS origin without a path prefix.", nameof(baseUrl));
         }
+        return new Uri(root, path.TrimStart('/'));
+    }
 
-        string trimmed = baseUrl.Trim().TrimEnd('/');
-        return trimmed + path;
+    private static int? ResolveRetryAfter(int? dtoRetryAfterSec, HttpResponseMessage resp)
+    {
+        if (dtoRetryAfterSec is >= 0) return dtoRetryAfterSec;
+        if (resp.Headers.TryGetValues("Retry-After", out IEnumerable<string>? values))
+        {
+            string? first = values.FirstOrDefault()?.Trim();
+            if (!string.IsNullOrEmpty(first)
+                && int.TryParse(first, NumberStyles.Integer, CultureInfo.InvariantCulture, out int sec)
+                && sec >= 0)
+            {
+                return sec;
+            }
+        }
+        return null;
+    }
+
+    private static string ResolveError(bool isSuccessStatus, int statusCode, bool parsedDto, string? rawError)
+    {
+        string? cleaned = SanitizeError(rawError);
+        if (cleaned is not null) return cleaned;
+        if (isSuccessStatus && !parsedDto) return "invalid_json_response";
+        return $"http_{statusCode}";
+    }
+
+    private static string? SanitizeError(string? rawError)
+    {
+        if (string.IsNullOrWhiteSpace(rawError)) return null;
+        var sb = new StringBuilder(Math.Min(rawError.Length, MaxErrorLength));
+        foreach (char c in rawError.Trim())
+        {
+            if (sb.Length >= MaxErrorLength) break;
+            if (c >= 0x20 && c != 0x7F) sb.Append(c);
+        }
+        string cleaned = sb.ToString().Trim();
+        return cleaned.Length == 0 ? null : cleaned;
     }
 
     private static string ValidateAccessJwt(string accessJwt)

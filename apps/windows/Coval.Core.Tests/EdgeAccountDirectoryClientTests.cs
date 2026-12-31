@@ -71,7 +71,6 @@ public sealed class EdgeAccountDirectoryClientTests
     {
         using ECDsa ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         byte[] spki = ecdsa.ExportSubjectPublicKeyInfo();
-        string deviceId = Convert.ToHexString(SHA256.HashData(spki)).ToLowerInvariant();
         EdgeDeviceAuthVerifyResult? verifyResult = null;
 
         using var http = new HttpClient(new StubHttpHandler((req, body) =>
@@ -119,7 +118,6 @@ public sealed class EdgeAccountDirectoryClientTests
     {
         using ECDsa ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         byte[] spki = ecdsa.ExportSubjectPublicKeyInfo();
-        string deviceId = Convert.ToHexString(SHA256.HashData(spki)).ToLowerInvariant();
         EdgeDeviceAuthVerifyResult? verifyResult = null;
         string? capturedBody = null;
 
@@ -165,7 +163,7 @@ public sealed class EdgeAccountDirectoryClientTests
     }
 
     [Fact]
-    public async Task RejectsNonHttpsAndInvalidInputs()
+    public async Task RejectsNonHttpsNonOriginAndInvalidInputs()
     {
         using var http = new HttpClient(new StubHttpHandler((_, _) => new HttpResponseMessage(HttpStatusCode.OK)));
         using var client = new EdgeAccountDirectoryClient(http);
@@ -173,15 +171,72 @@ public sealed class EdgeAccountDirectoryClientTests
         await Assert.ThrowsAsync<ArgumentException>(() =>
             client.ListDevicesAsync("http://edge.example.test", accessJwt: "a.b.c"));
         await Assert.ThrowsAsync<ArgumentException>(() =>
+            client.ListDevicesAsync("https://user:pass@edge.example.test", accessJwt: "a.b.c"));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            client.ListDevicesAsync("https://edge.example.test?a=1", accessJwt: "a.b.c"));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            client.ListDevicesAsync("https://edge.example.test#frag", accessJwt: "a.b.c"));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            client.ListDevicesAsync("https://edge.example.test/prefix", accessJwt: "a.b.c"));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
             client.ListDevicesAsync("https://edge.example.test"));
         await Assert.ThrowsAsync<ArgumentException>(() =>
             client.RevokeDeviceAsync("https://edge.example.test", "not-hex", accessJwt: "a.b.c"));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            client.RevokeDeviceAsync("https://edge.example.test", SampleDeviceId, new string('a', 129), accessJwt: "a.b.c"));
         await Assert.ThrowsAsync<ArgumentException>(() =>
             client.RevokeDeviceAsync("https://edge.example.test", SampleDeviceId, "bad\nreason", accessJwt: "a.b.c"));
         await Assert.ThrowsAsync<ArgumentException>(() =>
             client.EnrollAsync(
                 "https://edge.example.test",
+                "a.b.c",
+                new EdgeEnrollRequest("not-hex", "ES256", "pub", 1L, "0123456789abcdef0123456789abcdef", "sig")));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            client.EnrollAsync(
+                "https://edge.example.test",
                 "bad\r\njwt",
                 new EdgeEnrollRequest(SampleDeviceId, "ES256", "pub", 1L, "0123456789abcdef0123456789abcdef", "sig")));
+    }
+
+    [Fact]
+    public async Task HandlesRateLimitRetryAfter_SanitizesError_AndRejectsOversizedBody()
+    {
+        using var http429 = new HttpClient(new StubHttpHandler((_, _) =>
+        {
+            var resp = new HttpResponseMessage((HttpStatusCode)429)
+            {
+                Content = new StringContent(
+                    "{\"ok\":false,\"error\":\"rate_limited\r\n" + new string('x', 200) + "\"}",
+                    Encoding.UTF8,
+                    "application/json"),
+            };
+            resp.Headers.TryAddWithoutValidation("Retry-After", "45");
+            return resp;
+        }));
+        using var client429 = new EdgeAccountDirectoryClient(http429);
+        var rateLimited = await client429.ListDevicesAsync("https://edge.example.test", accessJwt: "a.b.c");
+        Assert.False(rateLimited.Ok);
+        Assert.Equal(429, rateLimited.StatusCode);
+        Assert.Equal(45, rateLimited.RetryAfterSec);
+        Assert.NotNull(rateLimited.Error);
+        Assert.True(rateLimited.Error!.Length <= 128);
+        Assert.DoesNotContain('\n', rateLimited.Error);
+
+        using var httpBadJson = new HttpClient(new StubHttpHandler((_, _) => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("<html>proxy</html>", Encoding.UTF8, "text/html"),
+        }));
+        using var clientBadJson = new EdgeAccountDirectoryClient(httpBadJson);
+        var malformed = await clientBadJson.ListDevicesAsync("https://edge.example.test", accessJwt: "a.b.c");
+        Assert.False(malformed.Ok);
+        Assert.Equal("invalid_json_response", malformed.Error);
+
+        using var httpOversized = new HttpClient(new StubHttpHandler((_, _) => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(new string('A', EdgeEnrollmentHttpClient.MaxResponseBodyBytes + 64), Encoding.UTF8, "application/json"),
+        }));
+        using var clientOversized = new EdgeAccountDirectoryClient(httpOversized);
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            clientOversized.ListDevicesAsync("https://edge.example.test", accessJwt: "a.b.c"));
     }
 }
