@@ -103,6 +103,11 @@ class IdentityRotationCodecTest {
         val futureRes = IdentityRotationCodec.verify(futurePayload, oldSpki, 1_000_000L, maxSkewMs = 300_000L)
         assertFalse(futureRes.isValid)
         assertEquals("clock_skew_exceeded", futureRes.errorCode)
+
+        val valid = IdentityRotationCodec.createSignedEs256Rotation(oldKp, newKp, 1_000_000L, validNonce)
+        val negativeSkewRes = IdentityRotationCodec.verify(valid, oldSpki, 1_000_000L, maxSkewMs = -1L)
+        assertFalse(negativeSkewRes.isValid)
+        assertEquals("invalid_skew_window", negativeSkewRes.errorCode)
     }
 
     @Test
@@ -114,6 +119,12 @@ class IdentityRotationCodecTest {
 
         val valid = IdentityRotationCodec.createSignedEs256Rotation(oldKp, newKp, nowMs, validNonce)
         assertEquals("same_device_id", IdentityRotationCodec.verify(valid.copy(newDeviceId = valid.oldDeviceId), oldSpki, nowMs).errorCode)
+        assertEquals("unsupported_alg", IdentityRotationCodec.verify(valid.copy(oldAlg = "RS256"), oldSpki, nowMs).errorCode)
+        assertEquals("unsupported_alg", IdentityRotationCodec.verify(valid.copy(newAlg = "RS256"), oldSpki, nowMs).errorCode)
+        assertEquals(
+            "new_spki_mismatch",
+            IdentityRotationCodec.verify(valid.copy(newSpkiBase64Url = IdentityRotationCodec.encodeBase64Url(oldSpki)), oldSpki, nowMs).errorCode,
+        )
         assertEquals("invalid_endorsement_sig", IdentityRotationCodec.verify(valid.copy(endorsementSigBase64Url = valid.endorsementSigBase64Url + "="), oldSpki, nowMs).errorCode)
         assertEquals("invalid_nonce", IdentityRotationCodec.verify(valid.copy(nonceHex = "short"), oldSpki, nowMs).errorCode)
         assertEquals("invalid_nonce", IdentityRotationCodec.verify(valid.copy(nonceHex = validNonce.uppercase()), oldSpki, nowMs).errorCode)

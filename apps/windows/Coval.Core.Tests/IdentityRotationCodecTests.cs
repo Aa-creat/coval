@@ -94,6 +94,11 @@ public sealed class IdentityRotationCodecTests
         IdentityRotationVerificationResult futureRes = IdentityRotationCodec.Verify(futurePayload, oldSpki, 1_000_000L, maxSkewMs: 300_000L);
         Assert.False(futureRes.IsValid);
         Assert.Equal("clock_skew_exceeded", futureRes.ErrorCode);
+
+        IdentityRotationPayload valid = IdentityRotationCodec.CreateSignedEs256Rotation(oldKey, newKey, 1_000_000L, ValidNonce);
+        IdentityRotationVerificationResult negativeSkewRes = IdentityRotationCodec.Verify(valid, oldSpki, 1_000_000L, maxSkewMs: -1L);
+        Assert.False(negativeSkewRes.IsValid);
+        Assert.Equal("invalid_skew_window", negativeSkewRes.ErrorCode);
     }
 
     [Fact]
@@ -111,6 +116,16 @@ public sealed class IdentityRotationCodecTests
 
         IdentityRotationVerificationResult sameId = IdentityRotationCodec.Verify(valid with { NewDeviceId = valid.OldDeviceId }, oldSpki, nowMs);
         Assert.Equal("same_device_id", sameId.ErrorCode);
+
+        IdentityRotationVerificationResult badOldAlg = IdentityRotationCodec.Verify(valid with { OldAlg = "RS256" }, oldSpki, nowMs);
+        Assert.Equal("unsupported_alg", badOldAlg.ErrorCode);
+
+        IdentityRotationVerificationResult badNewAlg = IdentityRotationCodec.Verify(valid with { NewAlg = "RS256" }, oldSpki, nowMs);
+        Assert.Equal("unsupported_alg", badNewAlg.ErrorCode);
+
+        IdentityRotationVerificationResult wrongNewSpki = IdentityRotationCodec.Verify(
+            valid with { NewSpkiBase64Url = IdentityRotationCodec.EncodeBase64Url(oldSpki) }, oldSpki, nowMs);
+        Assert.Equal("new_spki_mismatch", wrongNewSpki.ErrorCode);
 
         IdentityRotationVerificationResult badBase64 = IdentityRotationCodec.Verify(valid with { EndorsementSigBase64Url = valid.EndorsementSigBase64Url + "=" }, oldSpki, nowMs);
         Assert.Equal("invalid_endorsement_sig", badBase64.ErrorCode);
