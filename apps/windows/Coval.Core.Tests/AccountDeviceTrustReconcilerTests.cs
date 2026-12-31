@@ -69,6 +69,27 @@ public sealed class AccountDeviceTrustReconcilerTests
         Assert.True(entry.MustPurgeLocalTrust);
         Assert.Equal([PairedId], result.DeviceIdsToPurgeFromLocalTrust);
 
+        // Reverse order (revoked first, active second) must also fail closed.
+        var reversed = AccountDeviceTrustReconciler.Reconcile(
+            $"  {SelfId.ToUpperInvariant()}  ",
+            [
+                new AccountDirectoryDeviceSummary(PairedId, "ES256", IsRevoked: true, "Phone"),
+                new AccountDirectoryDeviceSummary(PairedId.ToUpperInvariant(), "ES256", IsRevoked: false, "Phone"),
+                new AccountDirectoryDeviceSummary("   ", "ES256", IsRevoked: false, "Blank"),
+                new AccountDirectoryDeviceSummary("not-a-valid-hex-id", "ES256", IsRevoked: false, "Invalid"),
+            ],
+            ["", "bad-trusted-id", $" {PairedId.ToUpperInvariant()} "]);
+
+        var revEntry = Assert.Single(reversed.Devices);
+        Assert.Equal(AccountDeviceTrustState.RevokedRemote, revEntry.State);
+        Assert.True(revEntry.MustPurgeLocalTrust);
+        Assert.Equal([PairedId], reversed.DeviceIdsToPurgeFromLocalTrust);
+
+        var empty = AccountDeviceTrustReconciler.Reconcile($" {SelfId.ToUpperInvariant()} ", [], []);
+        Assert.Empty(empty.Devices);
+        Assert.Empty(empty.DeviceIdsToPurgeFromLocalTrust);
+        Assert.Empty(empty.QuickPairCandidateDeviceIds);
+
         Assert.Throws<ArgumentException>(() => AccountDeviceTrustReconciler.Reconcile("bad-id", [], []));
     }
 }

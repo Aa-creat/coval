@@ -70,6 +70,28 @@ class AccountDeviceTrustReconcilerTest {
         assertTrue(entry.mustPurgeLocalTrust)
         assertEquals(listOf(pairedId), result.deviceIdsToPurgeFromLocalTrust)
 
+        // Reverse order (revoked first, active second) must also fail closed, and invalid/blank IDs are ignored.
+        val reversed = AccountDeviceTrustReconciler.reconcile(
+            localDeviceId = "  ${selfId.uppercase()}  ",
+            directoryDevices = listOf(
+                AccountDirectoryDeviceSummary(pairedId, "ES256", isRevoked = true, label = "Desktop"),
+                AccountDirectoryDeviceSummary(pairedId.uppercase(), "ES256", isRevoked = false, label = "Desktop"),
+                AccountDirectoryDeviceSummary("   ", "ES256", isRevoked = false, label = "Blank"),
+                AccountDirectoryDeviceSummary("invalid-hex", "ES256", isRevoked = false, label = "Invalid"),
+            ),
+            localTrustedDeviceIds = listOf("", "bad-trusted-id", " ${pairedId.uppercase()} "),
+        )
+
+        val revEntry = reversed.devices.single()
+        assertEquals(AccountDeviceTrustState.REVOKED_REMOTE, revEntry.state)
+        assertTrue(revEntry.mustPurgeLocalTrust)
+        assertEquals(listOf(pairedId), reversed.deviceIdsToPurgeFromLocalTrust)
+
+        val empty = AccountDeviceTrustReconciler.reconcile(" ${selfId.uppercase()} ", emptyList(), emptyList())
+        assertTrue(empty.devices.isEmpty())
+        assertTrue(empty.deviceIdsToPurgeFromLocalTrust.isEmpty())
+        assertTrue(empty.quickPairCandidateDeviceIds.isEmpty())
+
         try {
             AccountDeviceTrustReconciler.reconcile("bad-id", emptyList(), emptyList())
             fail("Expected IllegalArgumentException")

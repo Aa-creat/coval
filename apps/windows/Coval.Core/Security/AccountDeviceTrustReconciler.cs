@@ -28,7 +28,7 @@ public sealed record AccountTrustReconciliationResult(
 
 /// <summary>
 /// Reconciles remote same-account directory devices against the local TrustStore
-/// (spec/protocol.md §2.3-§2.4, Issues #173 & #116):
+/// (spec/protocol.md §2.3-§2.4, Issues #173 &amp; #116):
 /// - Same-account membership NEVER implies auto-pairing.
 /// - Active devices missing from local TrustStore are classified as UnpairedSameAccount
 ///   and eligible for explicit single-step Quick Pair.
@@ -123,7 +123,7 @@ public static class AccountDeviceTrustReconciler
     private static string NormalizeHex64(string value, string paramName)
     {
         if (!TryNormalizeHex64(value, out string norm))
-            throw new ArgumentException("DeviceId must be 64 lowercase hex characters.", paramName);
+            throw new ArgumentException("DeviceId must be 64 hex characters.", paramName);
         return norm;
     }
 

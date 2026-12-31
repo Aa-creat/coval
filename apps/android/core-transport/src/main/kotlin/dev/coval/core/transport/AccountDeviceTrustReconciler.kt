@@ -113,7 +113,7 @@ object AccountDeviceTrustReconciler {
     }
 
     private fun normalizeHex64(value: String): String =
-        requireNotNull(tryNormalizeHex64(value)) { "deviceId must be 64 lowercase hex characters." }
+        requireNotNull(tryNormalizeHex64(value)) { "deviceId must be 64 hex characters." }
 
     private fun tryNormalizeHex64(value: String?): String? {
         if (value.isNullOrBlank()) return null
