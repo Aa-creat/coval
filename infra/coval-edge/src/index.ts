@@ -6,14 +6,24 @@ import {
   secureJson,
   verifyCallerProofHex,
 } from "./crypto.ts";
+import { DeviceRegistryDO } from "./device-registry-do.ts";
 import { SignalBoxDO } from "./signal-box-do.ts";
 import { WakeGateDO } from "./wake-gate-do.ts";
+import {
+  DEVICE_REGISTRY_SHARD,
+  hasDevicePopHeaders,
+  isDeviceRegistryPublicPath,
+  validateDevicePopHeaders,
+  verifyDevicePopAuth,
+} from "./worker-device-auth.ts";
 
-export { SignalBoxDO, WakeGateDO };
+export { DeviceRegistryDO, SignalBoxDO, WakeGateDO };
 
 export interface Env {
   K_GW_HEX?: string;
   EDGE_ISSUE_TOKEN?: string;
+  CF_ACCESS_TEAM_DOMAIN?: string;
+  CF_ACCESS_AUD?: string;
   CF_TURN_KEY_ID?: string;
   CF_TURN_API_TOKEN?: string;
   FCM_PROJECT_ID?: string;
@@ -21,6 +31,7 @@ export interface Env {
   FCM_SERVICE_ACCOUNT_JSON?: string;
   WAKE_GATE_DO: DurableObjectNamespace;
   SIGNAL_BOX_DO: DurableObjectNamespace;
+  DEVICE_REGISTRY_DO?: DurableObjectNamespace;
 }
 
 interface TicketIssueBody {
@@ -58,10 +69,7 @@ export function resetTurnRateLimiterForTests(): void {
 }
 
 function checkTurnRateLimit(request: Request, nowMs: number): number | null {
-  const ip =
-    request.headers.get("cf-connecting-ip") ??
-    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
-    "default";
+  const ip = request.headers.get("cf-connecting-ip")?.trim() || "default";
   const cutoff = nowMs - TURN_RATE_WINDOW_MS;
   let hits = turnRateBuckets.get(ip);
   if (hits) {
@@ -89,15 +97,55 @@ function checkTurnRateLimit(request: Request, nowMs: number): number | null {
   return null;
 }
 
-async function readBoundedText(request: Request, maxBytes: number): Promise<string | null> {
+const MAX_DEFAULT_POP_BODY_BYTES = 20 * 1024;
+const UTF8_DECODER = new TextDecoder();
+
+function maxBodyBytesForPath(pathname: string): number {
+  if (pathname === "/v1/ticket/issue") return MAX_TICKET_BODY_BYTES;
+  if (pathname === "/v1/wake") return MAX_WAKE_BODY_BYTES;
+  if (pathname.startsWith("/v1/signal/")) return MAX_SIGNAL_BODY_BYTES;
+  return MAX_DEFAULT_POP_BODY_BYTES;
+}
+
+async function readBoundedBytes(request: Request, maxBytes: number): Promise<Uint8Array | null> {
   const cl = request.headers.get("content-length");
   if (cl !== null) {
     const n = Number(cl);
-    if (!Number.isFinite(n) || n > maxBytes) return null;
+    if (!Number.isFinite(n) || n < 0 || n > maxBytes) return null;
   }
-  const buf = await request.arrayBuffer();
-  if (buf.byteLength > maxBytes) return null;
-  return new TextDecoder().decode(buf);
+  if (!request.body) return new Uint8Array(0);
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (chunks.length === 0) return new Uint8Array(0);
+  if (chunks.length === 1) return chunks[0];
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
+
+async function readBoundedText(request: Request, maxBytes: number): Promise<string | null> {
+  const bytes = await readBoundedBytes(request, maxBytes);
+  return bytes === null ? null : UTF8_DECODER.decode(bytes);
 }
 
 async function isAuthorizedBearer(request: Request, env: Env): Promise<boolean> {
@@ -110,12 +158,43 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
 
-    // Require Bearer token across all routes (defense-in-depth behind Cloudflare mTLS WAF).
-    if (!env.EDGE_ISSUE_TOKEN) {
-      return secureJson({ error: "service_unavailable" }, 503);
+    // Access-authenticated device enrollment & management routes (handled by DeviceRegistryDO).
+    if (isDeviceRegistryPublicPath(url.pathname)) {
+      if (!env.DEVICE_REGISTRY_DO) {
+        return secureJson({ error: "device_registry_not_configured" }, 503);
+      }
+      const stub = env.DEVICE_REGISTRY_DO.get(env.DEVICE_REGISTRY_DO.idFromName(DEVICE_REGISTRY_SHARD));
+      return stub.fetch(request);
     }
-    if (!(await isAuthorizedBearer(request, env))) {
-      return secureJson({ error: "unauthorized" }, 401);
+
+    // Dual-mode auth: per-device PoP (coval-edge-req-v1) or legacy Bearer token during migration.
+    let preReadBodyText: string | null = null;
+    if (hasDevicePopHeaders(request)) {
+      const headerCheck = validateDevicePopHeaders(request, env.DEVICE_REGISTRY_DO);
+      if (!headerCheck.ok) return headerCheck.response;
+      const hasBody = request.method !== "GET" && request.method !== "HEAD";
+      let bodyBytes: Uint8Array = new Uint8Array(0);
+      if (hasBody) {
+        const read = await readBoundedBytes(request, maxBodyBytesForPath(url.pathname));
+        if (read === null) return secureJson({ error: "payload_too_large" }, 413);
+        bodyBytes = read;
+        preReadBodyText = UTF8_DECODER.decode(read);
+      }
+      const authError = await verifyDevicePopAuth(
+        request,
+        url.pathname,
+        bodyBytes,
+        env.DEVICE_REGISTRY_DO,
+        headerCheck.parsed,
+      );
+      if (authError) return authError;
+    } else {
+      if (!env.EDGE_ISSUE_TOKEN) {
+        return secureJson({ error: "service_unavailable" }, 503);
+      }
+      if (!(await isAuthorizedBearer(request, env))) {
+        return secureJson({ error: "unauthorized" }, 401);
+      }
     }
 
     if (request.method === "GET" && url.pathname === "/health") {
@@ -170,7 +249,7 @@ export default {
 
     if (request.method === "POST" && url.pathname === "/v1/ticket/issue") {
       if (!env.K_GW_HEX) return secureJson({ error: "service_unavailable" }, 503);
-      const rawText = await readBoundedText(request, MAX_TICKET_BODY_BYTES);
+      const rawText = preReadBodyText ?? (await readBoundedText(request, MAX_TICKET_BODY_BYTES));
       if (rawText === null) return secureJson({ error: "payload_too_large" }, 413);
 
       let body: Partial<TicketIssueBody>;
@@ -214,7 +293,7 @@ export default {
 
     if (request.method === "POST" && url.pathname === "/v1/wake") {
       if (!env.K_GW_HEX) return secureJson({ error: "service_unavailable" }, 503);
-      const rawText = await readBoundedText(request, MAX_WAKE_BODY_BYTES);
+      const rawText = preReadBodyText ?? (await readBoundedText(request, MAX_WAKE_BODY_BYTES));
       if (rawText === null) return secureJson({ error: "payload_too_large" }, 413);
 
       let body: Partial<WakeRequestBody>;
@@ -312,7 +391,7 @@ export default {
       const id = env.SIGNAL_BOX_DO.idFromName(rendezvousId);
       const stub = env.SIGNAL_BOX_DO.get(id);
       if (request.method === "POST") {
-        const rawText = await readBoundedText(request, MAX_SIGNAL_BODY_BYTES);
+        const rawText = preReadBodyText ?? (await readBoundedText(request, MAX_SIGNAL_BODY_BYTES));
         if (rawText === null) return secureJson({ error: "payload_too_large" }, 413);
         return stub.fetch(
           new Request(request.url, {
