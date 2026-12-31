@@ -43,11 +43,13 @@ function createMemoryRegistryState(): DeviceRegistryStateLike {
   const store = new Map<string, unknown>();
   return {
     storage: {
-      get: async <T = unknown>(key: string) => store.get(key) as T | undefined,
-      put: async (key: string, value: unknown) => {
-        store.set(key, value);
+      async get<T>(key: string) {
+        const v = store.get(key);
+        return v === undefined ? undefined : (structuredClone(v) as T);
       },
-      delete: async (key: string) => store.delete(key),
+      async put(key: string, value: unknown) {
+        store.set(key, structuredClone(value));
+      },
     },
   };
 }
@@ -89,7 +91,11 @@ async function createAccessIssuer(nowMs: number) {
   return { fetcher, issueJwt };
 }
 
-async function createEnrolledDevice(env: Env, issuer: Awaited<ReturnType<typeof createAccessIssuer>>, nowMs: number) {
+async function createEnrolledDevice(
+  env: Env,
+  issuer: Awaited<ReturnType<typeof createAccessIssuer>>,
+  nowMs: number,
+) {
   const kp = (await crypto.subtle.generateKey(
     { name: "ECDSA", namedCurve: "P-256" },
     true,
@@ -115,25 +121,32 @@ async function createEnrolledDevice(env: Env, issuer: Awaited<ReturnType<typeof 
       headers: {
         "Content-Type": "application/json",
         "Cf-Access-Jwt-Assertion": jwt,
+        "CF-Connecting-IP": "203.0.113.20",
       },
       body: JSON.stringify({
         deviceId,
         alg: "ES256",
-        publicKeySpkiB64: toB64(spkiBytes),
-        displayName: "Pixel 9",
-        platform: "android",
+        devicePubKeyB64: toB64(spkiBytes),
         timestampMs: nowMs,
         nonceHex,
-        popSignatureB64: toB64(popSig),
+        popSignatureB64Url: toB64Url(popSig),
       }),
     }),
     env,
   );
-  assert.equal(enrollRes.status, 200);
+  assert.equal(enrollRes.status, 201);
 
   async function signPost(pathname: string, bodyText: string, tsMs: number, reqNonce: string) {
     const bodyHash = await sha256Hex(new TextEncoder().encode(bodyText));
-    const canonical = buildEdgeRequestCanonicalString("POST", pathname, tsMs, reqNonce, bodyHash);
+    const canonical = buildEdgeRequestCanonicalString(
+      "POST",
+      pathname,
+      deviceId,
+      "ES256",
+      tsMs,
+      reqNonce,
+      bodyHash,
+    );
     const sig = new Uint8Array(
       await crypto.subtle.sign(
         { name: "ECDSA", hash: "SHA-256" },
@@ -146,10 +159,10 @@ async function createEnrolledDevice(env: Env, issuer: Awaited<ReturnType<typeof 
       headers: {
         "Content-Type": "application/json",
         "X-Coval-Device-Id": deviceId,
-        "X-Coval-Alg": "ES256",
+        "X-Coval-Key-Alg": "ES256",
         "X-Coval-Timestamp": String(tsMs),
         "X-Coval-Nonce": reqNonce,
-        "X-Coval-Signature": toB64(sig),
+        "X-Coval-Signature": toB64Url(sig),
       },
       body: bodyText,
     });
@@ -184,10 +197,11 @@ describe("enforceTicketIssueTargetBinding (#126 P0 #4)", () => {
   it("enforces PoP targetDeviceId ownership end-to-end on POST /v1/ticket/issue", async () => {
     const nowMs = Date.now();
     const issuer = await createAccessIssuer(nowMs);
-    const regDo = new DeviceRegistryDO(createMemoryRegistryState(), {
-      CF_ACCESS_TEAM_DOMAIN: TEAM_DOMAIN,
-      CF_ACCESS_AUD: AUDIENCE,
-    }, { jwksCache: new JwksCache(issuer.fetcher), now: () => nowMs });
+    const regDo = new DeviceRegistryDO(
+      createMemoryRegistryState(),
+      { CF_ACCESS_TEAM_DOMAIN: TEAM_DOMAIN, CF_ACCESS_AUD: AUDIENCE },
+      { nowMs: () => nowMs, jwksCache: new JwksCache(), fetcher: issuer.fetcher },
+    );
     const env: Env = {
       K_GW_HEX,
       EDGE_ISSUE_TOKEN: LEGACY_TOKEN,
