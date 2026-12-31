@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "description": "Cross-platform golden vectors for QuickPairKeyDerivation and QuickPairAlgorithmPolicy (#173, #133)",
+  "classicalX25519": {
+    "requestId": "0123456789abcdef0123456789abcdef",
+    "callerDeviceId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "targetDeviceId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "alg": "X25519",
+    "callerEphemeralPubKeyB64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "responderEphemeralPubKeyB64": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+    "classicalSharedSecretHex": "1111111111111111111111111111111111111111111111111111111111111111",
+    "expectedTranscriptHex": "636f76616c2d717569636b2d706169722d76350a5832353531390a30313233343536373839616263646566303132333435363738396162636465660a616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161610a626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262620a414141414141414141414141414141414141414141414141414141414141414141414141414141414141410a42424242424242424242424242424242424242424242424242424242424242424242424242424242424242",
+    "expectedPairSecretHex": "fe09a62ead907978059fde2002004642d266131ab808b3a37c444c9834a3fd42"
+  },
+  "hybridX25519MlKem768": {
+    "requestId": "0123456789abcdef0123456789abcdef",
+    "callerDeviceId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "targetDeviceId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "alg": "X25519MLKEM768",
+    "callerEphemeralPubKeyB64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "responderEphemeralPubKeyB64": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+    "kemCiphertextB64": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+    "classicalSharedSecretHex": "1111111111111111111111111111111111111111111111111111111111111111",
+    "pqcSharedSecretHex": "2222222222222222222222222222222222222222222222222222222222222222",
+    "expectedTranscriptHex": "636f76616c2d717569636b2d706169722d76350a5832353531394d4c4b454d3736380a30313233343536373839616263646566303132333435363738396162636465660a616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161610a626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262620a414141414141414141414141414141414141414141414141414141414141414141414141414141414141410a424242424242424242424242424242424242424242424242424242424242424242424242424242424242420a43434343434343434343434343434343434343434343434343434343434343434343434343434343434343434343434343434343434343434343434343434343",
+    "expectedPairSecretHex": "626eeac382145517a91acc112523a1710eed8053b75eede5f4c8b08df7fc4d39"
+  },
+  "algorithmPolicyCases": [
+    {
+      "name": "mutual_pqc_prefers_hybrid",
+      "localSupportsPqc": true,
+      "peerSupportedAlgs": ["X25519", "X25519MLKEM768"],
+      "requirePqc": false,
+      "expectedOk": true,
+      "expectedAlg": "X25519MLKEM768",
+      "expectedError": null
+    },
+    {
+      "name": "require_pqc_rejects_classical_only_peer",
+      "localSupportsPqc": true,
+      "peerSupportedAlgs": ["X25519"],
+      "requirePqc": true,
+      "expectedOk": false,
+      "expectedAlg": null,
+      "expectedError": "pqc_required_but_unsupported"
+    },
+    {
+      "name": "classical_fallback_when_pqc_optional",
+      "localSupportsPqc": false,
+      "peerSupportedAlgs": ["X25519MLKEM768", "X25519"],
+      "requirePqc": false,
+      "expectedOk": true,
+      "expectedAlg": "X25519",
+      "expectedError": null
+    },
+    {
+      "name": "no_common_algorithm",
+      "localSupportsPqc": false,
+      "peerSupportedAlgs": ["X25519MLKEM768"],
+      "requirePqc": false,
+      "expectedOk": false,
+      "expectedAlg": null,
+      "expectedError": "no_common_algorithm"
+    }
+  ]
+}
