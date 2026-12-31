@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import dev.coval.app.service.AndroidSynergyHub
 import dev.coval.app.service.DeviceClipboardState
 import dev.coval.app.service.RemoteVfsEntry
+import dev.coval.app.vfs.CovalSafThumbnailHelper
 import dev.coval.app.vfs.CvdtDataClientPool
 import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
@@ -135,9 +136,7 @@ internal fun ClipboardHubSection(
 
 @Composable
 private fun ClipboardItemCard(rec: DeviceClipboardState, modifier: Modifier, onClick: () -> Unit) {
-    val bmp = remember(rec.deviceKey) {
-        rec.imageBytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }.getOrNull() }
-    }
+    val bmp = rememberAsyncClipboardBitmap(rec.imageBytes, targetWidth = 480)
     Surface(
         modifier = modifier.clickable(onClick = onClick),
         shape = RoundedCornerShape(18.dp),
@@ -376,9 +375,23 @@ internal fun FilesHubSection(
 
 private fun readRemoteImageForThumb(peerId: String, entry: RemoteVfsEntry): ByteArray? = runCatching {
     val limit = minOf(entry.sizeBytes.coerceAtLeast(1L), 12L * 1024L * 1024L).toInt()
+    val ext = entry.name.substringAfterLast('.', "").lowercase()
     val out = ByteArrayOutputStream(minOf(limit, 512 * 1024))
     var offset = 0L
     val useCvdt = CvdtDataClientPool.hasEndpoint(peerId)
+    if ((ext == "jpg" || ext == "jpeg") && limit > 65_536) {
+        val head = if (useCvdt) {
+            CvdtDataClientPool.readBlocking(peerId, entry.posixPath, 0L, 65_536, entry.sizeBytes, entry.modifiedMs, priority = 50)
+                .takeIf { it.ok && it.data.isNotEmpty() }?.data
+        } else {
+            AndroidSynergyHub.requestRemoteVfsReadBlocking(peerId, entry.posixPath, 0L, 65_536)
+                ?.takeIf { it.ok && it.data.isNotEmpty() }?.data
+        }
+        if (head == null) return@runCatching null
+        CovalSafThumbnailHelper.extractEmbeddedJpegFromExif(head)?.takeIf { it.isNotEmpty() }?.let { return@runCatching it }
+        out.write(head)
+        offset += head.size
+    }
     while (offset < limit) {
         val want = minOf(512 * 1024, (limit - offset).toInt())
         if (useCvdt) {
@@ -398,7 +411,18 @@ private fun readRemoteImageForThumb(peerId: String, entry: RemoteVfsEntry): Byte
     out.toByteArray()
 }.getOrNull()
 
-private fun decodeSampledBitmap(bytes: ByteArray, targetWidth: Int): android.graphics.Bitmap? = runCatching {
+@Composable
+internal fun rememberAsyncClipboardBitmap(bytes: ByteArray?, targetWidth: Int): ImageBitmap? {
+    var bmp by remember(bytes, targetWidth) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(bytes, targetWidth) {
+        bmp = if (bytes != null && bytes.isNotEmpty()) {
+            withContext(Dispatchers.IO) { decodeSampledBitmap(bytes, targetWidth)?.asImageBitmap() }
+        } else null
+    }
+    return bmp
+}
+
+internal fun decodeSampledBitmap(bytes: ByteArray, targetWidth: Int): android.graphics.Bitmap? = runCatching {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     var sample = 1

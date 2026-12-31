@@ -1,5 +1,7 @@
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using Coval.Core.Doorbell;
 using Coval.Core.Transport;
 using Coval.Transport.WebRtc;
@@ -125,5 +127,46 @@ public sealed class Phase3WanTransportTests
         using var session = new RtcPeerSession("peer-a", "sess-a");
         Assert.False(session.IsControlOpen);
         Assert.False(session.TrySendControlWithBackoff("hello"u8, new WanBackoffScheduler()));
+    }
+
+    [Fact]
+    public void RtcPeerSession_CopyNativeMessagePayload_Decodes_Binary_And_Utf8_Text_Frames()
+    {
+        byte[] bin = [0x01, 0x02, 0xFF, 0x10];
+        nint binPtr = Marshal.AllocHGlobal(bin.Length);
+        try
+        {
+            Marshal.Copy(bin, 0, binPtr, bin.Length);
+            byte[]? decodedBin = RtcPeerSession.CopyNativeMessagePayload(binPtr, bin.Length);
+            Assert.NotNull(decodedBin);
+            Assert.Equal(bin, decodedBin);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(binPtr);
+        }
+
+        const string json = """{"v":5,"type":"ping","text":"你好世界"}""";
+        byte[] expectedUtf8 = Encoding.UTF8.GetBytes(json);
+        nint textPtr = Marshal.StringToCoTaskMemUTF8(json);
+        try
+        {
+            byte[]? decodedText = RtcPeerSession.CopyNativeMessagePayload(textPtr, -1);
+            Assert.NotNull(decodedText);
+            Assert.Equal(expectedUtf8, decodedText);
+
+            byte[]? decodedNegLen = RtcPeerSession.CopyNativeMessagePayload(textPtr, -(expectedUtf8.Length + 1));
+            Assert.NotNull(decodedNegLen);
+            Assert.Equal(expectedUtf8, decodedNegLen);
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(textPtr);
+        }
+
+        Assert.Null(RtcPeerSession.CopyNativeMessagePayload(0, 10));
+        Assert.Null(RtcPeerSession.CopyNativeMessagePayload(1, 0));
+        Assert.Null(RtcPeerSession.CopyNativeMessagePayload(1, int.MinValue));
+        Assert.Null(RtcPeerSession.CopyNativeMessagePayload(1, RtcPeerSession.MaxNativeMessageBytes + 1));
     }
 }

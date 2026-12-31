@@ -115,4 +115,46 @@ class Phase3MediaTest {
             strictJson.decodeFromString<RtcSignalPayload>("""{"kind":"offer"}""")
         }
     }
+
+    @Test
+    fun inputEventCodecUnifiesNormU16LegacyAndMouseButtons() {
+        val normEvt = InputEventPayload(
+            kind = "mouse_abs",
+            x = 0.5f,
+            y = 0.25f,
+            coordSpace = InputEventCodec.COORD_SPACE_NORM
+        )
+        assertEquals(32768 to 16384, InputEventCodec.resolveAbsoluteU16(normEvt))
+
+        val u16Norm = InputEventCodec.resolveAbsoluteNorm(
+            x = 65535.0,
+            y = 0.0,
+            coordSpace = InputEventCodec.COORD_SPACE_U16
+        )
+        assertNotNull(u16Norm)
+        assertEquals(1f, u16Norm!!.first, 1e-5f)
+        assertEquals(0f, u16Norm.second, 1e-5f)
+
+        val legacyNorm = InputEventCodec.resolveAbsoluteNorm(
+            x = 0.0,
+            y = 0.0,
+            dx = 32767.5,
+            dy = 65535.0,
+            coordSpace = null
+        )
+        assertNotNull(legacyNorm)
+        assertEquals(0.5f, legacyNorm!!.first, 1e-3f)
+        assertEquals(1f, legacyNorm.second, 1e-5f)
+
+        assertEquals(InputEventCodec.MOUSE_BUTTON_LEFT, InputEventCodec.normalizeMouseButton(1))
+        assertEquals(InputEventCodec.MOUSE_BUTTON_RIGHT, InputEventCodec.normalizeMouseButton(2))
+        assertEquals(InputEventCodec.MOUSE_BUTTON_MIDDLE, InputEventCodec.normalizeMouseButton(3))
+        assertEquals(InputEventCodec.MOUSE_BUTTON_LEFT, InputEventCodec.normalizeMouseButton(0))
+
+        val encoded = Json.encodeToString(normEvt)
+        val decoded = Json.decodeFromString<InputEventPayload>(encoded)
+        assertEquals(InputEventCodec.COORD_SPACE_NORM, decoded.coordSpace)
+        assertEquals(0.5f, decoded.x, 1e-5f)
+        assertEquals(0.25f, decoded.y, 1e-5f)
+    }
 }

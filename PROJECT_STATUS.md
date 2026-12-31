@@ -233,6 +233,11 @@
 - **IME Broadcast Receiver Hardening (`#115` P1-6)**: Replaced bare API 31–32 `registerReceiver` with `ContextCompat.registerReceiver(..., ContextCompat.RECEIVER_NOT_EXPORTED)` in [BridgeInputMethodService.kt](apps/android/app/src/main/kotlin/dev/coval/app/ime/BridgeInputMethodService.kt).
 - **JNI Dual-Stack Bind Lookup (`#115` P1-3)**: Added `IN6_IS_ADDR_V4MAPPED` IPv4 extraction and `socklen_t addrlen` bounds validation to `ExtractIpLiteral` in [coval_rtc_jni.cpp](apps/android/core-media/src/main/cpp/coval_rtc_jni.cpp).
 
+## Edge DeviceRegistryDO Persistence & Route Controller (`feat/edge-device-registry-do`)
+
+- **Durable Object Device Registry (`#116`, `#126`, `#133`)**: Added [device-registry-do.ts](infra/coval-edge/src/device-registry-do.ts) wrapping `DeviceRegistryStore`, `handleAccessEnrollmentRequest`, and per-route `FixedWindowRateLimiter` with serialized snapshot persistence (`devices_v1`), transactional rollback on storage failure, Access JWT subject scoping (`GET /v1/devices`, `POST /v1/devices/revoke`), and internal device-PoP verification (`POST /v1/devices/verify`) supporting both ES256 and PQC `pqcVerifier` hooks.
+- **Unit Tests**: Added [device-registry-do.test.ts](infra/coval-edge/src/device-registry-do.test.ts) covering cold-restart persistence, nonce replay rejection, cross-subject revocation isolation, rate limiting (`429`), storage rollback, and unconfigured Access (`503`) handling.
+
 ## Windows Empty-Catch Diagnostic Logging Hardening (`fix/windows-remaining-empty-catch-logging`)
 
 - **Observable Error Logging (`#115`)**: Replaced 13 remaining silent `catch { }` blocks across [WindowsWifiDirectConnector.cs](apps/windows/Coval.Platform.Windows/WindowsWifiDirectConnector.cs) (6 blocks) and [SynergyOverlaysHelper.cs](apps/windows/Coval.App/SynergyOverlaysHelper.cs) (7 blocks) with structured `Trace.TraceWarning` diagnostics while keeping both files strictly under the 450-line limit.

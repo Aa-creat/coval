@@ -37,6 +37,24 @@ object MediaFgsTypePolicy {
         require(mask != 0) { "MediaCastForegroundService cannot start without at least one active authorized capability" }
         return mask
     }
+
+    fun computeAuthorizedTypeMask(
+        hasActiveMediaProjectionToken: Boolean,
+        wantsCamera: Boolean,
+        hasCameraPermission: Boolean,
+        wantsMic: Boolean,
+        hasRecordAudioPermission: Boolean
+    ): Int = computeDynamicTypeMask(
+        hasActiveMediaProjectionToken = hasActiveMediaProjectionToken,
+        isCameraStreamingAndGranted = wantsCamera && hasCameraPermission,
+        isMicStreamingAndGranted = wantsMic && hasRecordAudioPermission && hasActiveMediaProjectionToken
+    )
+
+    fun shouldStartAudioCapture(
+        hasRecordAudioPermission: Boolean,
+        hasMicExtra: Boolean,
+        hasProjection: Boolean
+    ): Boolean = hasRecordAudioPermission && hasMicExtra && hasProjection
 }
 
 class BootCompletedReceiver : BroadcastReceiver() {
@@ -111,12 +129,22 @@ class MediaCastForegroundService : Service() {
         val hasProjection = intent?.getBooleanExtra(EXTRA_HAS_PROJECTION, false) ?: false
         val hasCamera = intent?.getBooleanExtra(EXTRA_HAS_CAMERA, false) ?: false
         val hasMic = intent?.getBooleanExtra(EXTRA_HAS_MIC, false) ?: false
+        val hasCameraPerm = androidx.core.content.ContextCompat.checkSelfPermission(
+            this,
+            android.Manifest.permission.CAMERA
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val hasRecordPerm = androidx.core.content.ContextCompat.checkSelfPermission(
+            this,
+            android.Manifest.permission.RECORD_AUDIO
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
 
         val mask = runCatching {
-            MediaFgsTypePolicy.computeDynamicTypeMask(
+            MediaFgsTypePolicy.computeAuthorizedTypeMask(
                 hasActiveMediaProjectionToken = hasProjection || castEngine != null,
-                isCameraStreamingAndGranted = hasCamera || virtualCamStreamer != null,
-                isMicStreamingAndGranted = hasMic && (hasProjection || castEngine != null)
+                wantsCamera = hasCamera || virtualCamStreamer != null,
+                hasCameraPermission = hasCameraPerm,
+                wantsMic = hasMic,
+                hasRecordAudioPermission = hasRecordPerm
             )
         }.getOrElse {
             stopSelf()
@@ -300,7 +328,7 @@ class MediaCastForegroundService : Service() {
             android.Manifest.permission.RECORD_AUDIO
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
         val hasMic = intent?.getBooleanExtra(EXTRA_HAS_MIC, false) ?: false
-        val audioEngine = if (hasRecordPerm || hasMic) {
+        val audioEngine = if (MediaFgsTypePolicy.shouldStartAudioCapture(hasRecordPerm, hasMic, hasProjection = true)) {
             dev.coval.app.media.AndroidAudioCaptureEngine(
                 projection = projection,
                 onPacketReady = { pkt -> AndroidMediaSessionHub.sendAudioFragment(peerId, pkt) },
