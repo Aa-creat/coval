@@ -132,9 +132,11 @@ class X25519QuickPairKeyExchangeTest {
 
     @Test
     fun hybridX25519MlKem768_derivesIdenticalPairSecret_andFailsClosedWithoutPqcProvider() {
+        var hybridOfferPub: String
         X25519QuickPairKeyExchange(pqcKem = StubPqcKem()).use { initiator ->
             X25519QuickPairKeyExchange(pqcKem = StubPqcKem()).use { responder ->
                 val offer = initiator.createOffer(QuickPairKeyDerivation.ALG_X25519_ML_KEM_768)
+                hybridOfferPub = offer.callerEphemeralPubKeyB64
                 val answer = responder.respond(
                     requestId = requestId,
                     alg = QuickPairKeyDerivation.ALG_X25519_ML_KEM_768,
@@ -165,6 +167,20 @@ class X25519QuickPairKeyExchangeTest {
             }
             assertTrue(threwOffer)
 
+            var threwRespond = false
+            try {
+                noPqc.respond(
+                    requestId = requestId,
+                    alg = QuickPairKeyDerivation.ALG_X25519_ML_KEM_768,
+                    callerDeviceId = callerId,
+                    localDeviceId = responderId,
+                    callerEphemeralPubKeyB64 = hybridOfferPub,
+                )
+            } catch (_: UnsupportedOperationException) {
+                threwRespond = true
+            }
+            assertTrue(threwRespond)
+
             val classicalOffer = noPqc.createOffer(QuickPairKeyDerivation.ALG_X25519)
             val answer = noPqc.respond(
                 requestId = requestId,
@@ -180,13 +196,44 @@ class X25519QuickPairKeyExchangeTest {
     @Test
     fun close_preventsSubsequentOperations() {
         val kex = X25519QuickPairKeyExchange()
+        val offer = kex.createOffer(QuickPairKeyDerivation.ALG_X25519)
         kex.close()
-        var threw = false
+
+        var threwOffer = false
         try {
             kex.createOffer(QuickPairKeyDerivation.ALG_X25519)
         } catch (_: IllegalStateException) {
-            threw = true
+            threwOffer = true
         }
-        assertTrue(threw)
+        assertTrue(threwOffer)
+
+        var threwRespond = false
+        try {
+            kex.respond(
+                requestId = requestId,
+                alg = QuickPairKeyDerivation.ALG_X25519,
+                callerDeviceId = callerId,
+                localDeviceId = responderId,
+                callerEphemeralPubKeyB64 = offer.callerEphemeralPubKeyB64,
+            )
+        } catch (_: IllegalStateException) {
+            threwRespond = true
+        }
+        assertTrue(threwRespond)
+
+        var threwComplete = false
+        try {
+            kex.completeInitiator(
+                requestId = requestId,
+                alg = QuickPairKeyDerivation.ALG_X25519,
+                localDeviceId = callerId,
+                peerDeviceId = responderId,
+                responderEphemeralPubKeyB64 = offer.callerEphemeralPubKeyB64,
+                kemCiphertextB64 = null,
+            )
+        } catch (_: IllegalStateException) {
+            threwComplete = true
+        }
+        assertTrue(threwComplete)
     }
 }
