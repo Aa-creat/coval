@@ -193,4 +193,77 @@ public sealed class SameAccountQuickPairServiceTests
         Assert.True(succeeded.Ok);
         Assert.Equal([PairedId], purged);
     }
+
+    [Fact]
+    public async Task RefreshDirectoryAndReconcileAsync_RejectsInvalidLocalIdBeforeHttp_AndPreservesErrorWithoutPurge()
+    {
+        using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var dirHandler = new StubHttpHandler(_ =>
+        {
+            var resp = JsonResp(HttpStatusCode.TooManyRequests, "{\"ok\":false,\"error\":\"rate_limited\",\"retryAfterSec\":15}");
+            resp.Headers.Add("Retry-After", "15");
+            return resp;
+        });
+        using var dirHttp = new HttpClient(dirHandler);
+        using var dirClient = new EdgeAccountDirectoryClient(dirHttp);
+        var enrollment = new EdgeEnrollmentCoordinator(dirClient, () => 1_798_000_000_000L);
+
+        var qpHandler = new StubHttpHandler(_ => JsonResp(HttpStatusCode.OK, "{\"ok\":true}"));
+        using var qpHttp = new HttpClient(qpHandler);
+        using var qpClient = new EdgeQuickPairClient(qpHttp);
+        var orchestrator = new QuickPairOrchestrator(qpClient, new FakeKeyExchange());
+
+        var service = new SameAccountQuickPairService(enrollment, orchestrator);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => service.RefreshDirectoryAndReconcileAsync(
+            BaseUrl, "not-a-valid-hex-id", ecdsa, [PairedId]));
+        Assert.Empty(dirHandler.Requests);
+
+        var purged = new List<string>();
+        SameAccountDirectorySnapshot failed = await service.RefreshDirectoryAndReconcileAsync(
+            BaseUrl, LocalId, ecdsa, [PairedId], onPurgeLocalTrust: id => purged.Add(id));
+
+        Assert.False(failed.Ok);
+        Assert.Equal(429, failed.StatusCode);
+        Assert.Null(failed.Reconciliation);
+        Assert.Equal("rate_limited", failed.Error);
+        Assert.Equal(15, failed.RetryAfterSec);
+        Assert.Empty(purged);
+    }
+
+    [Fact]
+    public async Task ListAndRejectIncomingRequests_ForwardWithEs256PopHeaders()
+    {
+        using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var dirHandler = new StubHttpHandler(_ => JsonResp(HttpStatusCode.OK, "{\"ok\":true}"));
+        using var dirHttp = new HttpClient(dirHandler);
+        using var dirClient = new EdgeAccountDirectoryClient(dirHttp);
+        var enrollment = new EdgeEnrollmentCoordinator(dirClient, () => 1_798_000_000_000L);
+
+        var qpHandler = new StubHttpHandler(req => req.RequestUri!.AbsolutePath switch
+        {
+            "/v1/pair/pending" => JsonResp(
+                HttpStatusCode.OK,
+                $"{{\"ok\":true,\"requests\":[{{\"requestId\":\"{ReqId}\",\"callerDeviceId\":\"{UnpairedId}\",\"targetDeviceId\":\"{LocalId}\",\"alg\":\"X25519\",\"status\":\"pending\",\"callerEphemeralPubKeyB64\":\"{CallerPub}\",\"createdAtMs\":1,\"expiresAtMs\":2}}]}}"),
+            "/v1/pair/reject" => JsonResp(HttpStatusCode.OK, "{\"ok\":true,\"status\":\"rejected\"}"),
+            _ => throw new InvalidOperationException($"Unexpected path: {req.RequestUri.AbsolutePath}"),
+        });
+        using var qpHttp = new HttpClient(qpHandler);
+        using var qpClient = new EdgeQuickPairClient(qpHttp);
+        var orchestrator = new QuickPairOrchestrator(qpClient, new FakeKeyExchange());
+
+        var service = new SameAccountQuickPairService(enrollment, orchestrator);
+
+        EdgeQuickPairPendingOutcome pending = await service.ListIncomingRequestsAsync(BaseUrl, ecdsa);
+        Assert.True(pending.Ok);
+        Assert.Single(pending.Requests);
+        Assert.Equal(ReqId, pending.Requests[0].RequestId);
+
+        EdgeQuickPairStatusOutcome rejected = await service.RejectIncomingRequestAsync(BaseUrl, ecdsa, ReqId);
+        Assert.True(rejected.Ok);
+        Assert.Equal("rejected", rejected.Status);
+
+        Assert.Equal(2, qpHandler.Requests.Count);
+        Assert.All(qpHandler.Requests, req => Assert.True(req.Headers.Contains("X-Coval-Signature")));
+    }
 }

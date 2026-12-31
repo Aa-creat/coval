@@ -45,6 +45,7 @@ public sealed class SameAccountQuickPairService
     {
         ArgumentNullException.ThrowIfNull(deviceIdentityKey);
         ArgumentNullException.ThrowIfNull(localTrustedDeviceIds);
+        ValidateHex64(localDeviceId, nameof(localDeviceId));
 
         EdgeDeviceListOutcome listOutcome = await _enrollment.SyncDevicesAsync(
             baseUrl,
@@ -172,5 +173,20 @@ public sealed class SameAccountQuickPairService
             reason,
             onPurgeLocalTrust,
             ct);
+    }
+
+    private static void ValidateHex64(string value, string paramName)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            throw new ArgumentException($"{paramName} must be 64 hex characters.", paramName);
+        ReadOnlySpan<char> trimmed = value.AsSpan().Trim();
+        if (trimmed.Length != 64)
+            throw new ArgumentException($"{paramName} must be 64 hex characters.", paramName);
+        foreach (char c in trimmed)
+        {
+            bool isHex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!isHex)
+                throw new ArgumentException($"{paramName} must be 64 hex characters.", paramName);
+        }
     }
 }
