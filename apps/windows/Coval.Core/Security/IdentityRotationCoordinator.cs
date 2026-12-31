@@ -19,8 +19,8 @@ public sealed class IdentityRotationCoordinator
     private readonly long _maxSkewMs;
     private readonly int _maxReplayEntries;
     private readonly object _gate = new();
-    private readonly LinkedList<string> _replayOrder = new();
-    private readonly Dictionary<string, LinkedListNode<string>> _replayIndex = new(StringComparer.Ordinal);
+    private readonly LinkedList<(string Key, long ExpiresAtMs)> _replayOrder = new();
+    private readonly Dictionary<string, LinkedListNode<(string Key, long ExpiresAtMs)>> _replayIndex = new(StringComparer.Ordinal);
 
     public IdentityRotationCoordinator(
         TrustStore trustStore,
@@ -118,58 +118,49 @@ public sealed class IdentityRotationCoordinator
             return Fail("unsupported_alg");
 
         string replayKey = $"{oldId}|{payload.NonceHex}";
+        long expiresAtMs = payload.IssuedAtMs > long.MaxValue - _maxSkewMs
+            ? long.MaxValue
+            : payload.IssuedAtMs + _maxSkewMs;
 
         lock (_gate)
         {
             if (_replayIndex.ContainsKey(replayKey))
                 return Fail("replayed_rotation_nonce");
-            if (_trustStore.IsRevoked(oldId))
-                return Fail("old_device_revoked");
 
-            TrustedPeerRecord? oldRecord = null;
-            foreach (TrustedPeerRecord rec in _trustStore.ListTrusted())
-            {
-                if (string.Equals(rec.DeviceId, oldId, StringComparison.Ordinal))
-                {
-                    oldRecord = rec;
-                    break;
-                }
-            }
-            if (oldRecord is null)
-                return Fail("old_device_not_trusted");
+            TrustRotationResult rotation = _trustStore.RotateTrusted(oldId, newId, monoMs);
+            if (!rotation.Rotated)
+                return Fail(rotation.ErrorCode ?? "rotation_failed");
 
-            if (_trustStore.IsRevoked(newId))
-                return Fail("new_device_revoked");
-            if (_trustStore.IsTrusted(newId))
-                return Fail("new_device_already_trusted");
-
-            _trustStore.Trust(newId, oldRecord.DisplayName, monoMs, oldRecord.PairSecretHex);
-            _trustStore.Unpair(oldId);
-            RecordReplayKeyLocked(replayKey);
+            RecordReplayKeyLocked(replayKey, expiresAtMs, nowMs);
 
             return new IdentityRotationApplyResult(
                 Applied: true,
                 OldDeviceId: oldId,
                 NewDeviceId: newId,
                 NewAlg: newAlg,
-                PreservedPairSecret: !string.IsNullOrWhiteSpace(oldRecord.PairSecretHex));
+                PreservedPairSecret: !string.IsNullOrWhiteSpace(rotation.MigratedRecord?.PairSecretHex));
         }
     }
 
-    private void RecordReplayKeyLocked(string replayKey)
+    private void RecordReplayKeyLocked(string replayKey, long expiresAtMs, long nowMs)
     {
-        if (_replayIndex.TryGetValue(replayKey, out LinkedListNode<string>? existing))
+        LinkedListNode<(string Key, long ExpiresAtMs)>? current = _replayOrder.First;
+        while (current is not null)
         {
-            _replayOrder.Remove(existing);
-            _replayOrder.AddLast(existing);
-            return;
+            LinkedListNode<(string Key, long ExpiresAtMs)>? next = current.Next;
+            if (current.Value.ExpiresAtMs < nowMs)
+            {
+                _replayOrder.Remove(current);
+                _replayIndex.Remove(current.Value.Key);
+            }
+            current = next;
         }
-        if (_replayIndex.Count >= _maxReplayEntries && _replayOrder.First is LinkedListNode<string> oldest)
+        if (_replayIndex.Count >= _maxReplayEntries && _replayOrder.First is LinkedListNode<(string Key, long ExpiresAtMs)> oldest)
         {
             _replayOrder.RemoveFirst();
-            _replayIndex.Remove(oldest.Value);
+            _replayIndex.Remove(oldest.Value.Key);
         }
-        LinkedListNode<string> node = _replayOrder.AddLast(replayKey);
+        LinkedListNode<(string Key, long ExpiresAtMs)> node = _replayOrder.AddLast((replayKey, expiresAtMs));
         _replayIndex[replayKey] = node;
     }
 

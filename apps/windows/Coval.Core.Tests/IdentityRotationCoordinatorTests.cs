@@ -192,4 +192,65 @@ public sealed class IdentityRotationCoordinatorTests
         Assert.True(trustStore.IsTrusted(oldKey.DeviceId));
         Assert.False(trustStore.IsTrusted(newKey.DeviceId));
     }
+
+    [Fact]
+    public void ApplyRotation_PrunesExpiredReplayEntriesBeforeCapacityEviction()
+    {
+        using var k1 = EcdsaP256IdentityKeyProvider.CreateEphemeral();
+        using var k2 = EcdsaP256IdentityKeyProvider.CreateEphemeral();
+        using var k3 = EcdsaP256IdentityKeyProvider.CreateEphemeral();
+        using var k4 = EcdsaP256IdentityKeyProvider.CreateEphemeral();
+        using var k5 = EcdsaP256IdentityKeyProvider.CreateEphemeral();
+        var trustStore = new TrustStore();
+        trustStore.Trust(k1.DeviceId, "Device A", 100L, SamplePairSecret);
+
+        var coordinator = new IdentityRotationCoordinator(trustStore, maxSkewMs: 10_000L, maxReplayEntries: 2);
+        IdentityRotationPayload p1 = IdentityRotationCoordinator.CreateSignedRotation(k1, k2, NowMs, "11111111111111111111111111111111");
+        IdentityRotationPayload p2 = IdentityRotationCoordinator.CreateSignedRotation(k2, k3, NowMs + 8_000L, "22222222222222222222222222222222");
+        IdentityRotationPayload p3 = IdentityRotationCoordinator.CreateSignedRotation(k3, k4, NowMs + 15_000L, "33333333333333333333333333333333");
+        IdentityRotationPayload p4 = IdentityRotationCoordinator.CreateSignedRotation(k4, k5, NowMs + 16_000L, "44444444444444444444444444444444");
+
+        Assert.True(coordinator.ApplyRotation(p1, k1.ExportSubjectPublicKeyInfo(), NowMs, 200L).Applied);
+        Assert.True(coordinator.ApplyRotation(p2, k2.ExportSubjectPublicKeyInfo(), NowMs + 8_000L, 300L).Applied);
+
+        // At NowMs + 15_000, p1 (expires at NowMs + 10_000) is expired and pruned before evicting active p2.
+        Assert.True(coordinator.ApplyRotation(p3, k3.ExportSubjectPublicKeyInfo(), NowMs + 15_000L, 400L).Applied);
+
+        trustStore.Trust(k2.DeviceId, "Device A", 450L, SamplePairSecret);
+        IdentityRotationApplyResult replayP2 = coordinator.ApplyRotation(p2, k2.ExportSubjectPublicKeyInfo(), NowMs + 16_000L, 460L);
+        Assert.False(replayP2.Applied);
+        Assert.Equal("replayed_rotation_nonce", replayP2.ErrorCode);
+        trustStore.Unpair(k2.DeviceId);
+
+        // Applying p4 at NowMs + 16_000 while both p2 and p3 are active evicts oldest active (p2).
+        Assert.True(coordinator.ApplyRotation(p4, k4.ExportSubjectPublicKeyInfo(), NowMs + 16_000L, 500L).Applied);
+
+        trustStore.Trust(k3.DeviceId, "Device A", 550L, SamplePairSecret);
+        IdentityRotationApplyResult replayP3 = coordinator.ApplyRotation(p3, k3.ExportSubjectPublicKeyInfo(), NowMs + 16_000L, 560L);
+        Assert.False(replayP3.Applied);
+        Assert.Equal("replayed_rotation_nonce", replayP3.ErrorCode);
+    }
+
+    [Fact]
+    public void ApplyRotation_FailedVerificationDoesNotPolluteReplayCacheOrTrustStore()
+    {
+        using var oldKey = EcdsaP256IdentityKeyProvider.CreateEphemeral();
+        using var newKey = EcdsaP256IdentityKeyProvider.CreateEphemeral();
+        var trustStore = new TrustStore();
+        trustStore.Trust(oldKey.DeviceId, "Device A", 100L, SamplePairSecret);
+
+        var coordinator = new IdentityRotationCoordinator(trustStore);
+        IdentityRotationPayload valid = IdentityRotationCoordinator.CreateSignedRotation(oldKey, newKey, NowMs, SampleNonce);
+        IdentityRotationPayload tampered = valid with { EndorsementSigBase64Url = "AAAA" };
+
+        IdentityRotationApplyResult rejected = coordinator.ApplyRotation(tampered, oldKey.ExportSubjectPublicKeyInfo(), NowMs, 200L);
+        Assert.False(rejected.Applied);
+        Assert.True(trustStore.IsTrusted(oldKey.DeviceId));
+        Assert.False(trustStore.IsTrusted(newKey.DeviceId));
+
+        IdentityRotationApplyResult accepted = coordinator.ApplyRotation(valid, oldKey.ExportSubjectPublicKeyInfo(), NowMs + 1_000L, 300L);
+        Assert.True(accepted.Applied);
+        Assert.True(trustStore.IsTrusted(newKey.DeviceId));
+        Assert.False(trustStore.IsTrusted(oldKey.DeviceId));
+    }
 }
