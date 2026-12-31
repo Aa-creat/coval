@@ -21,11 +21,13 @@ public static class TrustStoreCodec
     {
         if (string.IsNullOrWhiteSpace(displayName))
             return "Unknown Device";
-        string cleaned = displayName
-            .Replace('|', ' ')
-            .Replace('\r', ' ')
-            .Replace('\n', ' ')
-            .Trim();
+        char[] buffer = new char[displayName.Length];
+        for (int i = 0; i < displayName.Length; i++)
+        {
+            char c = displayName[i];
+            buffer[i] = c == '|' || char.IsControl(c) ? ' ' : c;
+        }
+        string cleaned = new string(buffer).Trim();
         return cleaned.Length == 0 ? "Unknown Device" : cleaned;
     }
 
@@ -33,10 +35,10 @@ public static class TrustStoreCodec
     {
         ArgumentNullException.ThrowIfNull(trusted);
         var lines = new List<string>();
-        foreach (TrustedPeerRecord peer in trusted)
+        foreach (TrustedPeerRecord peer in trusted
+                     .Where(p => IsLowerHex64(p.DeviceId))
+                     .OrderBy(p => p.DeviceId, StringComparer.Ordinal))
         {
-            if (!IsLowerHex64(peer.DeviceId))
-                continue;
             string safeName = SanitizeDisplayName(peer.DisplayName);
             string? secretHex = peer.PairSecretHex?.Trim();
             lines.Add(IsLowerHex64(secretHex)
@@ -72,7 +74,12 @@ public static class TrustStoreCodec
     public static string SerializeRevoked(IEnumerable<string> revokedIds)
     {
         ArgumentNullException.ThrowIfNull(revokedIds);
-        return string.Join("\n", revokedIds.Where(IsLowerHex64));
+        return string.Join(
+            "\n",
+            revokedIds
+                .Where(IsLowerHex64)
+                .Distinct(StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal));
     }
 
     public static IReadOnlyList<string> DeserializeRevoked(string text)

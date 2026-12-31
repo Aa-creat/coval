@@ -13,92 +13,106 @@ namespace Coval.App;
 internal static class AppIdentityStorage
 {
     private static readonly byte[] DpapiMagic = "CVDP1"u8.ToArray();
-    private static volatile bool _trustStoreDecryptFailed;
-    private static volatile bool _revokedStoreReadFailed;
+    private static readonly object StoreLock = new();
+    private static bool _trustStoreDecryptFailed;
+    private static bool _revokedStoreReadFailed;
 
     public static DeviceIdentity LoadOrCreatePersistentIdentity(string dataDir) =>
         WindowsCngIdentityStore.LoadOrCreatePersistentIdentity(dataDir, Environment.MachineName);
 
     public static void LoadTrustStore(string dataDir, TrustStore trustStore)
     {
-        string revokedPath = Path.Combine(dataDir, "revoked-store.txt");
-        if (File.Exists(revokedPath))
+        lock (StoreLock)
         {
-            if (TryReadProtectedOrLegacyText(revokedPath, out string revokedText))
+            string revokedPath = Path.Combine(dataDir, "revoked-store.txt");
+            if (File.Exists(revokedPath))
             {
-                _revokedStoreReadFailed = false;
-                trustStore.LoadRevoked(TrustStoreCodec.DeserializeRevoked(revokedText));
+                if (TryReadProtectedOrLegacyText(revokedPath, out string revokedText, out bool revokedWasLegacy))
+                {
+                    _revokedStoreReadFailed = false;
+                    trustStore.LoadRevoked(TrustStoreCodec.DeserializeRevoked(revokedText));
+                    if (revokedWasLegacy)
+                        TryMigrateLegacyToDpapi(revokedPath, revokedText);
+                }
+                else
+                {
+                    _revokedStoreReadFailed = true;
+                }
             }
             else
             {
-                _revokedStoreReadFailed = true;
+                _revokedStoreReadFailed = false;
             }
-        }
-        else
-        {
-            _revokedStoreReadFailed = false;
-        }
 
-        string storePath = Path.Combine(dataDir, "trust-store.txt");
-        if (!File.Exists(storePath))
-        {
-            _trustStoreDecryptFailed = false;
-            return;
-        }
-
-        if (!TryReadProtectedOrLegacyText(storePath, out string text))
-        {
-            _trustStoreDecryptFailed = true;
-            return;
-        }
-
-        _trustStoreDecryptFailed = false;
-        long nowMono = Environment.TickCount64;
-        foreach (TrustedPeerRecord rec in TrustStoreCodec.DeserializeTrusted(text, nowMono))
-        {
-            if (!trustStore.IsRevoked(rec.DeviceId))
+            string storePath = Path.Combine(dataDir, "trust-store.txt");
+            if (!File.Exists(storePath))
             {
-                trustStore.Trust(rec.DeviceId, rec.DisplayName, rec.PairedAtMonoMs, rec.PairSecretHex);
+                _trustStoreDecryptFailed = false;
+                return;
+            }
+
+            if (!TryReadProtectedOrLegacyText(storePath, out string text, out bool trustWasLegacy))
+            {
+                _trustStoreDecryptFailed = true;
+                return;
+            }
+
+            _trustStoreDecryptFailed = false;
+            if (trustWasLegacy)
+                TryMigrateLegacyToDpapi(storePath, text);
+
+            long nowMono = Environment.TickCount64;
+            foreach (TrustedPeerRecord rec in TrustStoreCodec.DeserializeTrusted(text, nowMono))
+            {
+                if (!trustStore.IsRevoked(rec.DeviceId))
+                {
+                    trustStore.Trust(rec.DeviceId, rec.DisplayName, rec.PairedAtMonoMs, rec.PairSecretHex);
+                }
             }
         }
     }
 
     public static void SaveTrustStore(string dataDir, TrustStore trustStore)
     {
-        string storePath = Path.Combine(dataDir, "trust-store.txt");
-        if (_trustStoreDecryptFailed && File.Exists(storePath))
-            throw new InvalidOperationException("Refusing to overwrite trust-store.txt after DPAPI decryption failure.");
+        lock (StoreLock)
+        {
+            string storePath = Path.Combine(dataDir, "trust-store.txt");
+            if (_trustStoreDecryptFailed && File.Exists(storePath))
+                throw new InvalidOperationException("Refusing to overwrite trust-store.txt after DPAPI decryption failure.");
 
-        string revokedPath = Path.Combine(dataDir, "revoked-store.txt");
-        if (_revokedStoreReadFailed && File.Exists(revokedPath))
-            throw new InvalidOperationException("Refusing to overwrite revoked-store.txt after prior read/decryption failure.");
+            string revokedPath = Path.Combine(dataDir, "revoked-store.txt");
+            if (_revokedStoreReadFailed && File.Exists(revokedPath))
+                throw new InvalidOperationException("Refusing to overwrite revoked-store.txt after prior read/decryption failure.");
 
-        string body = TrustStoreCodec.SerializeTrusted(trustStore.ListTrusted());
-        byte[] trustPlain = Encoding.UTF8.GetBytes(body);
-        try
-        {
-            WriteDpapiProtectedAtomic(storePath, trustPlain);
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(trustPlain);
-        }
+            // Write revoked-store first (fail-closed) so a partial failure never persists trust updates without revocations.
+            string revokedBody = TrustStoreCodec.SerializeRevoked(trustStore.ListRevoked());
+            byte[] revokedPlain = Encoding.UTF8.GetBytes(revokedBody);
+            try
+            {
+                WriteDpapiProtectedAtomic(revokedPath, revokedPlain);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(revokedPlain);
+            }
 
-        string revokedBody = TrustStoreCodec.SerializeRevoked(trustStore.ListRevoked());
-        byte[] revokedPlain = Encoding.UTF8.GetBytes(revokedBody);
-        try
-        {
-            WriteDpapiProtectedAtomic(revokedPath, revokedPlain);
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(revokedPlain);
+            string body = TrustStoreCodec.SerializeTrusted(trustStore.ListTrusted());
+            byte[] trustPlain = Encoding.UTF8.GetBytes(body);
+            try
+            {
+                WriteDpapiProtectedAtomic(storePath, trustPlain);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(trustPlain);
+            }
         }
     }
 
-    private static bool TryReadProtectedOrLegacyText(string path, out string text)
+    private static bool TryReadProtectedOrLegacyText(string path, out string text, out bool isLegacyPlaintext)
     {
         text = string.Empty;
+        isLegacyPlaintext = false;
         byte[] raw;
         try
         {
@@ -113,8 +127,13 @@ internal static class AppIdentityStorage
             return false;
         }
 
-        if (raw.Length > DpapiMagic.Length && raw.AsSpan(0, DpapiMagic.Length).SequenceEqual(DpapiMagic))
+        if (raw.Length >= DpapiMagic.Length && raw.AsSpan(0, DpapiMagic.Length).SequenceEqual(DpapiMagic))
         {
+            if (raw.Length == DpapiMagic.Length)
+            {
+                Trace.TraceWarning("AppIdentityStorage: truncated CVDP1 store file with empty ciphertext.");
+                return false;
+            }
             if (!EdgeSettingsStore.TryUnprotectBytes(raw[DpapiMagic.Length..], out byte[] plain))
             {
                 Trace.TraceWarning("AppIdentityStorage: DPAPI decryption failed for store file.");
@@ -131,8 +150,36 @@ internal static class AppIdentityStorage
             }
         }
 
-        text = Encoding.UTF8.GetString(raw);
-        return true;
+        try
+        {
+            text = Encoding.UTF8.GetString(raw);
+            isLegacyPlaintext = true;
+            return true;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(raw);
+        }
+    }
+
+    private static void TryMigrateLegacyToDpapi(string path, string text)
+    {
+        byte[] plain = Encoding.UTF8.GetBytes(text);
+        try
+        {
+            WriteDpapiProtectedAtomic(path, plain);
+        }
+        catch (Exception ex)
+        {
+            Trace.TraceWarning(
+                "AppIdentityStorage: legacy plaintext migration failed ({0}, HResult=0x{1:X8}).",
+                ex.GetType().Name,
+                ex.HResult);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(plain);
+        }
     }
 
     private static void WriteDpapiProtectedAtomic(string path, byte[] plain)
