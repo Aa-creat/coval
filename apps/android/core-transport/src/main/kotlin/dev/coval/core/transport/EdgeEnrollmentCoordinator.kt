@@ -2,6 +2,7 @@ package dev.coval.core.transport
 
 import java.security.KeyPair
 import java.security.PrivateKey
+import java.util.Locale
 
 /**
  * Symmetric coordinator tying [EdgeAccountDirectoryClient], [EdgeEnrollmentCodec], and
@@ -128,7 +129,7 @@ class EdgeEnrollmentCoordinator(
         )
         if (outcome.ok) {
             val rawId = outcome.record?.deviceId?.takeIf { it.isNotBlank() } ?: targetDeviceId
-            val normalizedId = rawId.trim().lowercase()
+            val normalizedId = rawId.trim().lowercase(Locale.ROOT)
             onLocalRevoked?.invoke(normalizedId)
         }
         return outcome

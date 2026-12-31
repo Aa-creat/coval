@@ -111,6 +111,7 @@ class EdgeEnrollmentCoordinatorTest {
         assertEquals(1, outcome.devices.size)
         val call = transport.calls.single()
         assertEquals("GET", call.method)
+        assertTrue(call.url.endsWith(EdgeAccountDirectoryClient.DEVICES_PATH))
         assertFalse(call.headers.containsKey(EdgeAccountDirectoryClient.ACCESS_JWT_HEADER))
 
         val popHeaders = EdgeDeviceRequestHeaders(
@@ -166,6 +167,7 @@ class EdgeEnrollmentCoordinatorTest {
 
         val firstCall = transport.calls[0]
         assertEquals("POST", firstCall.method)
+        assertTrue(firstCall.url.endsWith(EdgeAccountDirectoryClient.REVOKE_PATH))
         assertFalse(firstCall.headers.containsKey(EdgeAccountDirectoryClient.ACCESS_JWT_HEADER))
         val bodyBytes = firstCall.bodyBytes!!
         val bodyJson = Json.parseToJsonElement(bodyBytes.toString(Charsets.UTF_8)).jsonObject
