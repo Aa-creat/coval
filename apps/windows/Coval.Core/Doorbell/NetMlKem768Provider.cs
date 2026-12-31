@@ -23,7 +23,7 @@ public sealed class NetMlKem768Provider : IQuickPairPqcKem
     public QuickPairPqcKeyPair GenerateKeyPair()
     {
         EnsureSupported();
-        using var kem = MLKem.GenerateKeyPair(MLKemAlgorithm.MLKem768);
+        using var kem = MLKem.GenerateKey(MLKemAlgorithm.MLKem768);
         byte[] publicKey = kem.ExportEncapsulationKey();
         byte[] privateKey = kem.ExportDecapsulationKey();
         return new QuickPairPqcKeyPair(publicKey, privateKey);
@@ -61,7 +61,9 @@ public sealed class NetMlKem768Provider : IQuickPairPqcKem
 
         EnsureSupported();
         using var kem = MLKem.ImportDecapsulationKey(MLKemAlgorithm.MLKem768, privateKey);
-        return kem.Decapsulate(ciphertext);
+        byte[] sharedSecret = new byte[SharedSecretSizeBytes];
+        kem.Decapsulate(ciphertext, sharedSecret);
+        return sharedSecret;
     }
 
     private static void EnsureSupported()
