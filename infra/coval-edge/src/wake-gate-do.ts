@@ -1,9 +1,7 @@
 import { secureJson } from "./crypto.ts";
+import { FcmAccessTokenProvider, type FcmAuthEnv } from "./fcm-auth.ts";
 
-export interface WakeGateEnv {
-  FCM_PROJECT_ID?: string;
-  FCM_ACCESS_TOKEN?: string;
-}
+export interface WakeGateEnv extends FcmAuthEnv {}
 
 export interface VerifiedWakeDispatchBody {
   fcmToken: string;
@@ -12,10 +10,8 @@ export interface VerifiedWakeDispatchBody {
 }
 
 export interface WakeGateStorageLike {
-  get<T = unknown>(key: string): Promise<T | undefined>;
-  put(key: string, value: unknown): Promise<void>;
-  deleteAll(): Promise<void>;
   setAlarm(scheduledTime: number): Promise<void>;
+  deleteAlarm?: () => Promise<void>;
 }
 
 export interface WakeGateStateLike {
@@ -25,13 +21,15 @@ export interface WakeGateStateLike {
 const COOLDOWN_MS = 900_000; // 15 minutes
 const SKEW_WINDOW_MS = 60_000;
 const MAX_RECENT_NONCES = 1024;
-const KEY_LAST_WAKE = "lastWakeAtMs";
-const KEY_NONCES = "recentNonces";
 
 export class WakeGateDO {
   private readonly state: WakeGateStateLike;
   private readonly env: WakeGateEnv;
+  private readonly tokenProvider = new FcmAccessTokenProvider();
   private inFlight = false;
+  // Strictly RAM-only state per spec/edge-doorbell.md §1.2 (never persists to DO storage).
+  private lastWakeAtMs = 0;
+  private readonly recentNonces = new Map<string, number>();
 
   constructor(state: WakeGateStateLike, env: WakeGateEnv) {
     this.state = state;
@@ -54,8 +52,54 @@ export class WakeGateDO {
     }
   }
 
-  private async handleWake(request: Request): Promise<Response> {
+  private pruneExpiredNonces(now: number): void {
+    for (const [nonce, exp] of this.recentNonces) {
+      if (exp <= now) {
+        this.recentNonces.delete(nonce);
+      }
+    }
+  }
 
+  private recordNonce(nonceHex: string, now: number): void {
+    if (this.recentNonces.size >= MAX_RECENT_NONCES) {
+      const oldest = this.recentNonces.keys().next().value;
+      if (oldest !== undefined) {
+        this.recentNonces.delete(oldest);
+      }
+    }
+    this.recentNonces.set(nonceHex, now + SKEW_WINDOW_MS);
+  }
+
+  private async dispatchFcm(
+    projectId: string,
+    accessToken: string,
+    body: VerifiedWakeDispatchBody,
+    now: number,
+  ): Promise<Response> {
+    return fetch(
+      `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/messages:send`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          message: {
+            token: body.fcmToken,
+            android: { priority: "HIGH" },
+            data: {
+              type: "coval_wake_v5",
+              e2eeDoorbellB64: body.e2eeDoorbellB64,
+              tsMs: String(now),
+            },
+          },
+        }),
+      },
+    );
+  }
+
+  private async handleWake(request: Request): Promise<Response> {
     let body: Partial<VerifiedWakeDispatchBody>;
     try {
       body = (await request.json()) as Partial<VerifiedWakeDispatchBody>;
@@ -72,19 +116,14 @@ export class WakeGateDO {
     }
 
     const now = Date.now();
-    const storedNonces = (await this.state.storage.get<Record<string, number>>(KEY_NONCES)) ?? {};
-    const prunedNonces: Record<string, number> = {};
-    for (const [n, exp] of Object.entries(storedNonces)) {
-      if (exp > now) prunedNonces[n] = exp;
-    }
+    this.pruneExpiredNonces(now);
 
-    if (prunedNonces[body.nonceHex] !== undefined) {
+    if (this.recentNonces.has(body.nonceHex)) {
       return secureJson({ error: "nonce_replayed" }, 409);
     }
 
-    const lastWakeAtMs = (await this.state.storage.get<number>(KEY_LAST_WAKE)) ?? 0;
-    if (lastWakeAtMs > 0 && now - lastWakeAtMs < COOLDOWN_MS) {
-      const retryAfterSec = Math.ceil((COOLDOWN_MS - (now - lastWakeAtMs)) / 1000);
+    if (this.lastWakeAtMs > 0 && now - this.lastWakeAtMs < COOLDOWN_MS) {
+      const retryAfterSec = Math.ceil((COOLDOWN_MS - (now - this.lastWakeAtMs)) / 1000);
       return secureJson(
         { error: "wake_cooldown_active", retryAfterSec },
         429,
@@ -92,40 +131,36 @@ export class WakeGateDO {
       );
     }
 
-    const keys = Object.keys(prunedNonces);
-    if (keys.length >= MAX_RECENT_NONCES) {
-      delete prunedNonces[keys[0]];
-    }
-    prunedNonces[body.nonceHex] = now + SKEW_WINDOW_MS;
-    await this.state.storage.put(KEY_NONCES, prunedNonces);
+    this.recordNonce(body.nonceHex, now);
 
-    if (!this.env.FCM_PROJECT_ID || !this.env.FCM_ACCESS_TOKEN) {
-      await this.state.storage.put(KEY_LAST_WAKE, now);
+    const projectId = this.tokenProvider.resolveProjectId(this.env);
+    const hasFcmConfig = Boolean(projectId && (this.env.FCM_SERVICE_ACCOUNT_JSON || this.env.FCM_ACCESS_TOKEN));
+    if (!hasFcmConfig || !projectId) {
+      this.lastWakeAtMs = now;
       await this.state.storage.setAlarm(now + COOLDOWN_MS);
       return secureJson({ status: "accepted", fcmDispatched: false, cooldownSec: 900 }, 202);
     }
 
-    const fcmRes = await fetch(
-      `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(this.env.FCM_PROJECT_ID)}/messages:send`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${this.env.FCM_ACCESS_TOKEN}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          message: {
-            token: body.fcmToken,
-            android: { priority: "HIGH" },
-            data: {
-              type: "coval_wake_v5",
-              e2eeDoorbellB64: body.e2eeDoorbellB64,
-              tsMs: String(now),
-            },
-          },
-        }),
-      },
-    );
+    let accessToken = await this.tokenProvider.getAccessToken(this.env, now);
+    if (!accessToken) {
+      await this.state.storage.setAlarm(now + SKEW_WINDOW_MS);
+      return secureJson({ error: "fcm_auth_failed" }, 502);
+    }
+
+    const verifiedBody: VerifiedWakeDispatchBody = {
+      fcmToken: body.fcmToken,
+      nonceHex: body.nonceHex,
+      e2eeDoorbellB64: body.e2eeDoorbellB64,
+    };
+
+    let fcmRes = await this.dispatchFcm(projectId, accessToken, verifiedBody, now);
+    if (fcmRes.status === 401 && this.tokenProvider.usesServiceAccount(this.env)) {
+      this.tokenProvider.invalidate();
+      accessToken = await this.tokenProvider.getAccessToken(this.env, Date.now());
+      if (accessToken) {
+        fcmRes = await this.dispatchFcm(projectId, accessToken, verifiedBody, now);
+      }
+    }
 
     if (!fcmRes.ok) {
       // Do NOT lock the 15-minute cooldown when upstream FCM transiently fails.
@@ -133,13 +168,14 @@ export class WakeGateDO {
       return secureJson({ error: "fcm_delivery_failed" }, 502);
     }
 
-    await this.state.storage.put(KEY_LAST_WAKE, now);
+    this.lastWakeAtMs = now;
     await this.state.storage.setAlarm(now + COOLDOWN_MS);
     return secureJson({ status: "dispatched", fcmDispatched: true, cooldownSec: 900 }, 200);
   }
 
   async alarm(): Promise<void> {
-    // Auto-purge ephemeral cooldown/nonce state once expired so nothing persists long-term.
-    await this.state.storage.deleteAll();
+    // Auto-purge ephemeral in-memory cooldown/nonce state once expired.
+    this.lastWakeAtMs = 0;
+    this.recentNonces.clear();
   }
 }

@@ -18,6 +18,7 @@ export interface Env {
   CF_TURN_API_TOKEN?: string;
   FCM_PROJECT_ID?: string;
   FCM_ACCESS_TOKEN?: string;
+  FCM_SERVICE_ACCOUNT_JSON?: string;
   WAKE_GATE_DO: DurableObjectNamespace;
   SIGNAL_BOX_DO: DurableObjectNamespace;
 }
@@ -46,6 +47,47 @@ const BASE64_RE = /^[A-Za-z0-9+/_-]+={0,2}$/;
 const MAX_TICKET_BODY_BYTES = 4 * 1024;
 const MAX_WAKE_BODY_BYTES = 8 * 1024;
 const MAX_SIGNAL_BODY_BYTES = 20 * 1024;
+const TURN_RATE_WINDOW_MS = 60_000;
+const TURN_RATE_MAX_REQUESTS = 20;
+const TURN_RATE_MAX_KEYS = 256;
+
+const turnRateBuckets = new Map<string, number[]>();
+
+export function resetTurnRateLimiterForTests(): void {
+  turnRateBuckets.clear();
+}
+
+function checkTurnRateLimit(request: Request, nowMs: number): number | null {
+  const ip =
+    request.headers.get("cf-connecting-ip") ??
+    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
+    "default";
+  const cutoff = nowMs - TURN_RATE_WINDOW_MS;
+  let hits = turnRateBuckets.get(ip);
+  if (hits) {
+    hits = hits.filter((ts) => ts > cutoff);
+    turnRateBuckets.delete(ip);
+    if (hits.length > 0) {
+      turnRateBuckets.set(ip, hits);
+    } else {
+      hits = undefined;
+    }
+  }
+  if (hits && hits.length >= TURN_RATE_MAX_REQUESTS) {
+    const oldest = hits[0];
+    return Math.max(1, Math.ceil((oldest + TURN_RATE_WINDOW_MS - nowMs) / 1000));
+  }
+  if (!hits && turnRateBuckets.size >= TURN_RATE_MAX_KEYS) {
+    const oldestKey = turnRateBuckets.keys().next().value;
+    if (oldestKey !== undefined) {
+      turnRateBuckets.delete(oldestKey);
+    }
+  }
+  const nextHits = hits ? [...hits, nowMs] : [nowMs];
+  turnRateBuckets.delete(ip);
+  turnRateBuckets.set(ip, nextHits);
+  return null;
+}
 
 async function readBoundedText(request: Request, maxBytes: number): Promise<string | null> {
   const cl = request.headers.get("content-length");
@@ -81,6 +123,14 @@ export default {
     }
 
     if ((request.method === "GET" || request.method === "POST") && url.pathname === "/v1/turn-credentials") {
+      const retryAfterSec = checkTurnRateLimit(request, Date.now());
+      if (retryAfterSec !== null) {
+        return secureJson(
+          { error: "rate_limited", retryAfterSec },
+          429,
+          { "Retry-After": String(retryAfterSec) },
+        );
+      }
       if (!env.CF_TURN_KEY_ID || !env.CF_TURN_API_TOKEN) {
         return secureJson({ error: "turn_not_configured" }, 503);
       }
