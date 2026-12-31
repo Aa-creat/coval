@@ -78,7 +78,7 @@ test("SignalBoxDO enforces strict 2-peer P2P relay room cap", async () => {
   assert.deepEqual(await thirdRes.json(), { error: "room_full" });
 });
 
-test("SignalBoxDO closes idle relay WebSockets when relay idle alarm fires and purges storage", async () => {
+test("SignalBoxDO closes idle relay WebSockets when relay idle alarm fires and re-arms on early alarm", async () => {
   const mock = createPersistentMockState();
   const closedEvents: Array<{ id: string; code: number; reason: string }> = [];
   const wsA = {
@@ -97,14 +97,17 @@ test("SignalBoxDO closes idle relay WebSockets when relay idle alarm fires and p
   try {
     const box = new SignalBoxDO(mock.state);
     await box.webSocketMessage(wsA, "ping-frame");
+    const expectedDeadline = fakeNow + 5 * 60_000;
     assert.equal(mock.alarms.length, 1);
-    assert.equal(mock.alarms[0], fakeNow + 5 * 60_000);
+    assert.equal(mock.alarms[0], expectedDeadline);
 
-    // Before idle deadline, alarm does not drop active relay sockets.
+    // Before idle deadline, alarm does not drop active relay sockets and re-arms the persisted deadline.
     fakeNow += 60_000;
     await box.alarm();
     assert.equal(closedEvents.length, 0);
     assert.equal(mock.getDeleteAllCalls(), 0);
+    assert.equal(mock.alarms.length, 2);
+    assert.equal(mock.alarms[1], expectedDeadline);
 
     // Once idle deadline is reached, alarm closes both sockets and purges storage.
     fakeNow += 5 * 60_000;
@@ -115,6 +118,37 @@ test("SignalBoxDO closes idle relay WebSockets when relay idle alarm fires and p
     ]);
     assert.equal(mock.getDeleteAllCalls(), 1);
     assert.equal(mock.kv.size, 0);
+  } finally {
+    Date.now = origNow;
+  }
+});
+
+test("SignalBoxDO preserves persisted relay idle alarm across hibernation eviction on POST signal write", async () => {
+  const mock = createPersistentMockState();
+  const wsA = { send: () => {}, close: () => {} } as unknown as WebSocket;
+  mock.sockets.push(wsA);
+
+  const origNow = Date.now;
+  let fakeNow = 1_735_700_100_000;
+  Date.now = () => fakeNow;
+  try {
+    const box1 = new SignalBoxDO(mock.state);
+    await box1.webSocketMessage(wsA, "keepalive");
+    const relayDeadline = fakeNow + 5 * 60_000;
+    assert.equal(mock.alarms[0], relayDeadline);
+
+    // Simulate hibernation eviction (fresh instance with relayExpiresAtMs === null in memory).
+    fakeNow += 10_000;
+    const box2 = new SignalBoxDO(mock.state);
+    const postRes = await box2.fetch(
+      new Request("https://edge.coval.dev/v1/signal/s1", {
+        method: "POST",
+        body: JSON.stringify({ role: "offer", blob: "renegotiation-offer" }),
+      }),
+    );
+    assert.equal(postRes.status, 200);
+    assert.equal(mock.alarms.length, 2);
+    assert.equal(mock.alarms[1], relayDeadline);
   } finally {
     Date.now = origNow;
   }

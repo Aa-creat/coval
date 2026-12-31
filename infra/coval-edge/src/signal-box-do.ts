@@ -80,6 +80,18 @@ export class SignalBoxDO {
     return typeof answer === "string" && answer.length > 0;
   }
 
+  private async readRelayExpiresAtMs(): Promise<number | null> {
+    if (this.relayExpiresAtMs !== null) {
+      return this.relayExpiresAtMs;
+    }
+    const stored = await this.state.storage.get?.<number>(STORAGE_RELAY_EXPIRES_KEY);
+    if (typeof stored === "number" && Number.isFinite(stored)) {
+      this.relayExpiresAtMs = stored;
+      return stored;
+    }
+    return null;
+  }
+
   private async armRelayIdleAlarm(nowMs: number): Promise<void> {
     const expiresAtMs = nowMs + RELAY_IDLE_TTL_MS;
     this.relayExpiresAtMs = expiresAtMs;
@@ -133,9 +145,10 @@ export class SignalBoxDO {
 
       await this.writeSignalBlob(body.role, body.blob);
 
-      // Refresh the 30s TTL alarm on offer/answer writes (never shortening an active relay idle alarm).
+      // Refresh the 30s TTL alarm on offer/answer writes without shortening a persisted relay idle alarm.
+      const persistedRelayExp = await this.readRelayExpiresAtMs();
       this.alarmArmed = true;
-      const targetAlarm = Math.max(Date.now() + SIGNAL_TTL_MS, this.relayExpiresAtMs ?? 0);
+      const targetAlarm = Math.max(Date.now() + SIGNAL_TTL_MS, persistedRelayExp ?? 0);
       await this.state.storage.setAlarm(targetAlarm);
 
       return secureJson({ status: "stored", role: body.role }, 200);
@@ -218,8 +231,9 @@ export class SignalBoxDO {
     await this.state.storage.delete?.(STORAGE_OFFER_KEY);
     await this.state.storage.delete?.(STORAGE_ANSWER_KEY);
 
-    const persistedRelayExp = this.relayExpiresAtMs ?? (await this.state.storage.get?.<number>(STORAGE_RELAY_EXPIRES_KEY)) ?? null;
-    if (persistedRelayExp !== null && Date.now() >= persistedRelayExp) {
+    const persistedRelayExp = await this.readRelayExpiresAtMs();
+    const nowMs = Date.now();
+    if (persistedRelayExp !== null && nowMs >= persistedRelayExp) {
       for (const ws of this.state.getWebSockets()) {
         try { ws.close(1001, "relay_idle_timeout"); } catch { }
       }
@@ -229,10 +243,22 @@ export class SignalBoxDO {
       return;
     }
 
-    this.alarmArmed = false;
     if (this.state.getWebSockets().length === 0) {
+      this.alarmArmed = false;
       this.relayExpiresAtMs = null;
       await this.state.storage.deleteAll?.();
+      return;
     }
+
+    // Active relay WebSockets remain before the idle deadline: re-arm the alarm
+    // so the idle timeout is never silently lost after an early alarm invocation.
+    const nextAlarm =
+      persistedRelayExp !== null && persistedRelayExp > nowMs
+        ? persistedRelayExp
+        : nowMs + RELAY_IDLE_TTL_MS;
+    this.relayExpiresAtMs = nextAlarm;
+    this.alarmArmed = true;
+    await this.state.storage.put?.(STORAGE_RELAY_EXPIRES_KEY, nextAlarm);
+    await this.state.storage.setAlarm(nextAlarm);
   }
 }
