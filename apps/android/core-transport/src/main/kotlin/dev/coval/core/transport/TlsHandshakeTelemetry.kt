@@ -41,6 +41,8 @@ object TlsHandshakeTelemetry {
     const val GROUP_ID_SECP384R1_MLKEM1024 = 0x11ED
     const val GROUP_ID_X25519_KYBER768_DRAFT00 = 0x6399
 
+    private data class ProbedGroup(val name: String? = null, val ianaId: Int? = null)
+
     fun classifyGroup(rawGroup: String?, ianaGroupId: Int? = null): TlsKeyExchangeClassification {
         val byId = when (ianaGroupId) {
             GROUP_ID_X25519_MLKEM768 -> TlsKeyExchangeClassification("X25519MLKEM768", isPqcHybrid = true, isKnown = true)
@@ -107,12 +109,12 @@ object TlsHandshakeTelemetry {
      * reflectively probing Conscrypt / Android 17+ `getNegotiatedGroup()` without breaking `minSdk = 31`.
      */
     fun fromSslSession(session: SSLSession, peerDeviceId: String? = null): TlsHandshakeSnapshot {
-        val group = probeSessionGroup(session)
+        val probed = probeSessionGroup(session)
         return fromNegotiated(
             protocol = session.protocol,
             cipherSuite = session.cipherSuite,
-            keyExchangeGroup = group,
-            ianaGroupId = null,
+            keyExchangeGroup = probed.name,
+            ianaGroupId = probed.ianaId,
             peerDeviceId = peerDeviceId,
         )
     }
@@ -136,12 +138,19 @@ object TlsHandshakeTelemetry {
             "pqc_hybrid=${snapshot.isPqcHybrid} peer=$peer"
     }
 
-    private fun probeSessionGroup(session: SSLSession): String? {
+    private fun toProbedGroup(raw: Any?): ProbedGroup? {
+        if (raw == null) return null
+        if (raw is Number) return ProbedGroup(ianaId = raw.toInt())
+        val str = raw.toString()
+        return if (str.isNotBlank()) ProbedGroup(name = str) else null
+    }
+
+    private fun probeSessionGroup(session: SSLSession): ProbedGroup {
         val methodNames = arrayOf("getNegotiatedGroup", "getKeyExchangeGroup")
         for (name in methodNames) {
             try {
-                val value = session.javaClass.getMethod(name).invoke(session)?.toString()
-                if (!value.isNullOrBlank()) return value
+                val probed = toProbedGroup(session.javaClass.getMethod(name).invoke(session))
+                if (probed != null) return probed
             } catch (_: Exception) {
                 // Method unavailable on older API levels / providers.
             }
@@ -149,18 +158,20 @@ object TlsHandshakeTelemetry {
         val attrKeys = arrayOf("negotiatedGroup", "keyExchangeGroup", "jdk.tls.namedGroup")
         for (key in attrKeys) {
             try {
-                val value = session.getValue(key)?.toString()
-                if (!value.isNullOrBlank()) return value
+                val probed = toProbedGroup(session.getValue(key))
+                if (probed != null) return probed
             } catch (_: Exception) {
                 // Ignore provider-specific attribute access failures.
             }
         }
-        return null
+        return ProbedGroup()
     }
 
     private fun formatPeerFingerprint(peerDeviceId: String?): String? {
         if (peerDeviceId.isNullOrBlank()) return null
-        val compact = peerDeviceId.trim().filter { it.isLetterOrDigit() }.uppercase()
+        val compact = peerDeviceId.trim()
+            .filter { it in '0'..'9' || it in 'A'..'Z' || it in 'a'..'z' }
+            .uppercase()
         if (compact.isEmpty()) return null
         return if (compact.length >= 8) {
             "${compact.substring(0, 4)}-${compact.substring(4, 8)}"

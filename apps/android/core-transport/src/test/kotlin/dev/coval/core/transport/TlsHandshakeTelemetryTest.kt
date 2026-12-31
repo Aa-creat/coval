@@ -14,18 +14,18 @@ import javax.security.cert.X509Certificate
 class TlsHandshakeTelemetryTest {
 
     @Suppress("DEPRECATION")
-    private class FakeSslSession(
+    private open class BaseSslSession(
         private val proto: String,
         private val suite: String,
-        private val groupAttr: String? = null,
-        private val reflectiveGroup: String? = null,
+        private val groupAttr: Any? = null,
+        private val throwOnGetValue: Boolean = false,
     ) : SSLSession {
-        @Suppress("unused")
-        fun getNegotiatedGroup(): String? = reflectiveGroup
-
         override fun getProtocol(): String = proto
         override fun getCipherSuite(): String = suite
-        override fun getValue(name: String?): Any? = if (name == "negotiatedGroup") groupAttr else null
+        override fun getValue(name: String?): Any? {
+            if (throwOnGetValue) throw IllegalStateException("provider error")
+            return if (name == "negotiatedGroup") groupAttr else null
+        }
         override fun getId(): ByteArray = ByteArray(0)
         override fun getSessionContext(): SSLSessionContext? = null
         override fun getCreationTime(): Long = 0L
@@ -44,6 +44,21 @@ class TlsHandshakeTelemetryTest {
         override fun getPeerPort(): Int = 443
         override fun getPacketBufferSize(): Int = 16384
         override fun getApplicationBufferSize(): Int = 16384
+    }
+
+    private class ReflectiveGroupSslSession(
+        proto: String,
+        suite: String,
+        groupAttr: Any? = null,
+        private val reflectiveGroup: Any? = null,
+        private val throwOnReflective: Boolean = false,
+        throwOnGetValue: Boolean = false,
+    ) : BaseSslSession(proto, suite, groupAttr, throwOnGetValue) {
+        @Suppress("unused")
+        fun getNegotiatedGroup(): Any? {
+            if (throwOnReflective) throw UnsupportedOperationException("unsupported")
+            return reflectiveGroup
+        }
     }
 
     @Test
@@ -69,18 +84,29 @@ class TlsHandshakeTelemetryTest {
     }
 
     @Test
-    fun `extracts reflective negotiatedGroup from SSLSession and formats sanitized BlackBox line`() {
-        val session = FakeSslSession(
+    fun `extracts reflective negotiatedGroup string and numeric IANA ID and formats ASCII fingerprint`() {
+        val session = ReflectiveGroupSslSession(
             proto = "TLSv1.3",
             suite = "TLS_AES_256_GCM_SHA384",
             reflectiveGroup = "X25519MLKEM768",
         )
-        val snap = TlsHandshakeTelemetry.fromSslSession(session, "deadbeef1234567890abcdef")
+        val snap = TlsHandshakeTelemetry.fromSslSession(session, "中文dead-beef-12345678")
         assertTrue(snap.isTls13)
         assertTrue(snap.isPqcHybrid)
         assertEquals("X25519MLKEM768", snap.keyExchangeGroup)
         assertEquals("DEAD-BEEF", snap.peerShortFingerprint)
         TlsHandshakeTelemetry.requireTls13(snap)
+
+        val numericSession = ReflectiveGroupSslSession(
+            proto = "TLSv1.3",
+            suite = "TLS_AES_256_GCM_SHA384",
+            reflectiveGroup = TlsHandshakeTelemetry.GROUP_ID_X25519_MLKEM768,
+        )
+        val numericSnap = TlsHandshakeTelemetry.fromSslSession(numericSession, "仅中文")
+        assertTrue(numericSnap.isTls13)
+        assertTrue(numericSnap.isPqcHybrid)
+        assertEquals("X25519MLKEM768", numericSnap.keyExchangeGroup)
+        assertNull(numericSnap.peerShortFingerprint)
 
         val line = TlsHandshakeTelemetry.formatBlackBoxLine(snap, "client\r\ninjected=1")
         assertFalse(line.contains('\r'))
@@ -90,6 +116,39 @@ class TlsHandshakeTelemetryTest {
                 "group=X25519MLKEM768 pqc_hybrid=true peer=DEAD-BEEF",
             line,
         )
+    }
+
+    @Test
+    fun `falls back to getValue when reflective method is missing or null and degrades on exceptions`() {
+        val noMethodSession = BaseSslSession(
+            proto = "TLSv1.3",
+            suite = "TLS_AES_256_GCM_SHA384",
+            groupAttr = "SecP256r1MLKEM768",
+        )
+        val fromAttr = TlsHandshakeTelemetry.fromSslSession(noMethodSession)
+        assertTrue(fromAttr.isPqcHybrid)
+        assertEquals("SecP256r1MLKEM768", fromAttr.keyExchangeGroup)
+
+        val nullMethodNumericAttr = ReflectiveGroupSslSession(
+            proto = "TLSv1.3",
+            suite = "TLS_AES_256_GCM_SHA384",
+            groupAttr = TlsHandshakeTelemetry.GROUP_ID_SECP256R1_MLKEM768,
+            reflectiveGroup = null,
+        )
+        val fromNumericAttr = TlsHandshakeTelemetry.fromSslSession(nullMethodNumericAttr)
+        assertTrue(fromNumericAttr.isPqcHybrid)
+        assertEquals("SecP256r1MLKEM768", fromNumericAttr.keyExchangeGroup)
+
+        val failingSession = ReflectiveGroupSslSession(
+            proto = "TLSv1.3",
+            suite = "TLS_AES_256_GCM_SHA384",
+            throwOnReflective = true,
+            throwOnGetValue = true,
+        )
+        val degraded = TlsHandshakeTelemetry.fromSslSession(failingSession)
+        assertTrue(degraded.isTls13)
+        assertFalse(degraded.isPqcHybrid)
+        assertEquals(TlsHandshakeTelemetry.UNKNOWN, degraded.keyExchangeGroup)
     }
 
     @Test
