@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Coval.Core.Transport;
@@ -198,7 +199,8 @@ public sealed class RtcPeerSession : IDisposable
         if (pc >= 0)
         {
             PeerTable.TryRemove(pc, out _);
-            try { RtcNative.RtcClosePeerConnection(pc); RtcNative.RtcDeletePeerConnection(pc); } catch { }
+            try { RtcNative.RtcClosePeerConnection(pc); RtcNative.RtcDeletePeerConnection(pc); }
+            catch (Exception ex) { LogNativeCallbackError("DisposePeerConnection", ex); }
         }
     }
 
@@ -287,7 +289,20 @@ public sealed class RtcPeerSession : IDisposable
         int dc = Interlocked.Exchange(ref dcField, -1);
         if (dc < 0) return;
         ChannelTable.TryRemove(dc, out _);
-        try { RtcNative.RtcClose(dc); RtcNative.RtcDeleteDataChannel(dc); } catch { }
+        try { RtcNative.RtcClose(dc); RtcNative.RtcDeleteDataChannel(dc); }
+        catch (Exception ex) { LogNativeCallbackError("CloseChannel", ex); }
+    }
+
+    private static void LogNativeCallbackError(string context, Exception ex)
+    {
+        try
+        {
+            Trace.TraceWarning($"[RtcPeerSession] {context}: {ex.GetType().Name}: {ex.Message}");
+        }
+        catch (Exception)
+        {
+            // Never allow managed exceptions to cross [UnmanagedCallersOnly] native boundaries.
+        }
     }
 
     private static bool ProbeNativeLibrary()
@@ -307,7 +322,7 @@ public sealed class RtcPeerSession : IDisposable
             string type = Marshal.PtrToStringUTF8(typePtr) ?? "";
             if (!string.IsNullOrEmpty(sdp)) sess.LocalDescriptionReady?.Invoke(sdp, type);
         }
-        catch { }
+        catch (Exception ex) { LogNativeCallbackError("OnLocalDescNative", ex); }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -320,13 +335,14 @@ public sealed class RtcPeerSession : IDisposable
             string mid = Marshal.PtrToStringUTF8(midPtr) ?? "";
             if (!string.IsNullOrEmpty(cand)) sess.LocalCandidateReady?.Invoke(cand, mid);
         }
-        catch { }
+        catch (Exception ex) { LogNativeCallbackError("OnLocalCandNative", ex); }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static void OnStateChangeNative(int pc, int state, nint userPtr)
     {
-        try { if (PeerTable.TryGetValue(pc, out RtcPeerSession? sess)) sess.StateChanged?.Invoke(state); } catch { }
+        try { if (PeerTable.TryGetValue(pc, out RtcPeerSession? sess)) sess.StateChanged?.Invoke(state); }
+        catch (Exception ex) { LogNativeCallbackError("OnStateChangeNative", ex); }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -343,7 +359,7 @@ public sealed class RtcPeerSession : IDisposable
             else if (label == "audio-main") Volatile.Write(ref sess._audioDcId, dc);
             sess.AttachDataChannel(dc);
         }
-        catch { }
+        catch (Exception ex) { LogNativeCallbackError("OnDataChannelNative", ex); }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -354,7 +370,7 @@ public sealed class RtcPeerSession : IDisposable
             if (!ChannelTable.TryGetValue(dc, out RtcPeerSession? sess)) return;
             sess.HandleChannelOpen(dc);
         }
-        catch { }
+        catch (Exception ex) { LogNativeCallbackError("OnDcOpenNative", ex); }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -367,7 +383,7 @@ public sealed class RtcPeerSession : IDisposable
             else if (dc == Volatile.Read(ref sess._videoDcId)) sess._videoOpen = false;
             else if (dc == Volatile.Read(ref sess._audioDcId)) sess._audioOpen = false;
         }
-        catch { }
+        catch (Exception ex) { LogNativeCallbackError("OnDcClosedNative", ex); }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -382,6 +398,6 @@ public sealed class RtcPeerSession : IDisposable
             if (copy is null || copy.Length == 0) return;
             sess.BinaryMessageReceived?.Invoke(ch, copy);
         }
-        catch { }
+        catch (Exception ex) { LogNativeCallbackError("OnDcMessageNative", ex); }
     }
 }
