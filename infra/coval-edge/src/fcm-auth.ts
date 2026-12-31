@@ -12,6 +12,11 @@ export interface ServiceAccountCredentials {
 }
 
 const DEFAULT_TOKEN_URI = "https://oauth2.googleapis.com/token";
+const ALLOWED_TOKEN_HOSTS = new Set([
+  "oauth2.googleapis.com",
+  "www.googleapis.com",
+  "accounts.google.com",
+]);
 const FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging";
 const TOKEN_REFRESH_MARGIN_MS = 60_000;
 const TEXT_ENCODER = new TextEncoder();
@@ -51,7 +56,13 @@ function normalizeHttpsTokenUri(rawUri: unknown): string | null {
   }
   try {
     const parsed = new URL(rawUri);
-    if (parsed.protocol !== "https:" || parsed.username !== "" || parsed.password !== "") {
+    if (
+      parsed.protocol !== "https:" ||
+      parsed.username !== "" ||
+      parsed.password !== "" ||
+      parsed.port !== "" ||
+      !ALLOWED_TOKEN_HOSTS.has(parsed.hostname.toLowerCase())
+    ) {
       return null;
     }
     return parsed.toString();
@@ -188,8 +199,9 @@ export class FcmAccessTokenProvider {
       this.cachedToken = data.access_token;
       this.expiresAtMs = nowMs + ttlSec * 1000;
       return this.cachedToken;
-    } catch {
-      console.error(JSON.stringify({ event: "fcm_oauth_exchange_error" }));
+    } catch (err) {
+      const errorName = err instanceof Error && err.name ? err.name : "unknown";
+      console.error(JSON.stringify({ event: "fcm_oauth_exchange_error", error_name: errorName }));
       return null;
     }
   }

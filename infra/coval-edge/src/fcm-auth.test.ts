@@ -48,40 +48,52 @@ function decodeBase64Url(input: string): Uint8Array {
   return out;
 }
 
-test("parseServiceAccountJson validates required fields and HTTPS-only token_uri", () => {
+test("parseServiceAccountJson validates required fields, HTTPS, host allowlist, and default port", () => {
   assert.equal(parseServiceAccountJson("not-json"), null);
   assert.equal(parseServiceAccountJson(JSON.stringify({ client_email: "a@b.c" })), null);
-  assert.equal(
-    parseServiceAccountJson(
-      JSON.stringify({
-        client_email: "a@b.c",
-        private_key: "key",
-        token_uri: "http://oauth2.googleapis.com/token",
-      }),
-    ),
-    null,
-  );
-  assert.equal(
-    parseServiceAccountJson(
-      JSON.stringify({
-        client_email: "a@b.c",
-        private_key: "key",
-        token_uri: "https://user:pass@oauth2.googleapis.com/token",
-      }),
-    ),
-    null,
-  );
 
-  const parsed = parseServiceAccountJson(
+  const rejectedUris: unknown[] = [
+    123,
+    "http://oauth2.googleapis.com/token",
+    "https://user:pass@oauth2.googleapis.com/token",
+    "https://evil.example/token",
+    "https://oauth2.googleapis.com:8443/token",
+    "https://oauth2.googleapis.com.evil.example/token",
+  ];
+  for (const tokenUri of rejectedUris) {
+    assert.equal(
+      parseServiceAccountJson(
+        JSON.stringify({
+          client_email: "a@b.c",
+          private_key: "key",
+          token_uri: tokenUri,
+        }),
+      ),
+      null,
+      `Expected token_uri=${String(tokenUri)} to be rejected`,
+    );
+  }
+
+  const parsedDefault = parseServiceAccountJson(
     JSON.stringify({
       client_email: "a@b.c",
       private_key: "key",
       project_id: "proj-1",
     }),
   );
-  assert.ok(parsed);
-  assert.equal(parsed.token_uri, "https://oauth2.googleapis.com/token");
-  assert.equal(parsed.project_id, "proj-1");
+  assert.ok(parsedDefault);
+  assert.equal(parsedDefault.token_uri, "https://oauth2.googleapis.com/token");
+  assert.equal(parsedDefault.project_id, "proj-1");
+
+  const parsedAllowed = parseServiceAccountJson(
+    JSON.stringify({
+      client_email: "a@b.c",
+      private_key: "key",
+      token_uri: "https://www.googleapis.com/oauth2/v4/token",
+    }),
+  );
+  assert.ok(parsedAllowed);
+  assert.equal(parsedAllowed.token_uri, "https://www.googleapis.com/oauth2/v4/token");
 });
 
 test("signServiceAccountJwt produces a valid RS256 JWT verifiable with WebCrypto", async () => {
@@ -116,7 +128,7 @@ test("signServiceAccountJwt produces a valid RS256 JWT verifiable with WebCrypto
   assert.equal(verified, true);
 });
 
-test("FcmAccessTokenProvider caches, refreshes near expiry, deduplicates inFlight, and fails closed", async () => {
+test("FcmAccessTokenProvider caches, refreshes near expiry, deduplicates inFlight, and fails closed with sanitized logs", async () => {
   const { sa } = await generateTestRsaServiceAccount("https://oauth2.googleapis.com/token");
   const env = { FCM_SERVICE_ACCOUNT_JSON: JSON.stringify(sa) };
   const provider = new FcmAccessTokenProvider();
@@ -157,9 +169,32 @@ test("FcmAccessTokenProvider caches, refreshes near expiry, deduplicates inFligh
     // invalidate() forces fresh exchange; upstream 500 returns null fail-closed.
     provider.invalidate();
     globalThis.fetch = (async () => new Response("error", { status: 500 })) as typeof fetch;
-    const failed = await provider.getAccessToken(env, t0 + 3_560_000);
-    assert.equal(failed, null);
+    assert.equal(await provider.getAccessToken(env, t0 + 3_560_000), null);
     assert.ok(logs.some((l) => l.includes("fcm_oauth_exchange_failed")));
+
+    // 200 response with missing/empty access_token logs fcm_oauth_exchange_invalid_body and returns null.
+    globalThis.fetch = (async () => new Response(JSON.stringify({ access_token: "" }), { status: 200 })) as typeof fetch;
+    assert.equal(await provider.getAccessToken(env, t0 + 3_565_000), null);
+    assert.ok(logs.some((l) => l.includes("fcm_oauth_exchange_invalid_body")));
+
+    // Network/JSON exception logs fcm_oauth_exchange_error with sanitized error_name only.
+    globalThis.fetch = (async () => {
+      throw new TypeError("sensitive-transport-detail");
+    }) as typeof fetch;
+    assert.equal(await provider.getAccessToken(env, t0 + 3_570_000), null);
+    const errLog = logs.find((l) => l.includes("fcm_oauth_exchange_error"));
+    assert.ok(errLog);
+    assert.deepEqual(JSON.parse(errLog), { event: "fcm_oauth_exchange_error", error_name: "TypeError" });
+
+    // No error log may ever leak private_key, access_token, JWT assertion, or raw exception message.
+    for (const entry of logs) {
+      assert.ok(!entry.includes(sa.private_key));
+      assert.ok(!entry.includes("BEGIN PRIVATE KEY"));
+      assert.ok(!entry.includes("tok-1"));
+      assert.ok(!entry.includes("tok-2"));
+      assert.ok(!entry.includes("eyJ"));
+      assert.ok(!entry.includes("sensitive-transport-detail"));
+    }
 
     // Static fallback works when service account is not configured.
     assert.equal(await provider.getAccessToken({ FCM_ACCESS_TOKEN: "legacy-token" }, t0), "legacy-token");
