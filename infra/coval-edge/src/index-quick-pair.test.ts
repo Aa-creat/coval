@@ -117,10 +117,21 @@ describe("index.ts /v1/pair/* Quick-Pair routing", () => {
     assert.equal(qp.seenRequests.length, 0);
   });
 
-  it("returns 503 when QUICK_PAIR_DO binding is missing", async () => {
-    const registry = createStubRegistryNamespace({
-      [DEVICE_A]: { deviceId: DEVICE_A, subject: "alice@example.com", alg: "ES256" },
-    });
+  it("returns 503 when QUICK_PAIR_DO binding is missing without invoking registry DO", async () => {
+    let registryCalls = 0;
+    const registry = {
+      idFromName(name: string) {
+        return name as unknown as DurableObjectId;
+      },
+      get() {
+        return {
+          async fetch() {
+            registryCalls++;
+            return new Response(JSON.stringify({ ok: true }), { status: 200 });
+          },
+        } as unknown as DurableObjectStub;
+      },
+    } as unknown as DurableObjectNamespace;
     const env = makeEnv({ DEVICE_REGISTRY_DO: registry });
     const res = await worker.fetch(
       new Request("https://edge.example.com/v1/pair/pending", {
@@ -132,6 +143,7 @@ describe("index.ts /v1/pair/* Quick-Pair routing", () => {
     assert.equal(res.status, 503);
     const body = (await res.json()) as { error: string };
     assert.equal(body.error, "quick_pair_not_configured");
+    assert.equal(registryCalls, 0);
   });
 
   it("routes full create -> pending -> accept -> status lifecycle and strips spoofed X-Coval-Subject", async () => {

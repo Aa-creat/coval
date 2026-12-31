@@ -148,6 +148,10 @@ export default {
       return stub.fetch(request);
     }
 
+    if (isQuickPairPath(url.pathname) && !env.QUICK_PAIR_DO) {
+      return secureJson({ error: "quick_pair_not_configured" }, 503);
+    }
+
     // Dual-mode auth: per-device PoP (coval-edge-req-v1) or legacy Bearer token during migration.
     // /v1/pair/* strictly requires per-device PoP so verified subject & deviceId bind every call.
     let preReadBodyText: string | null = null;

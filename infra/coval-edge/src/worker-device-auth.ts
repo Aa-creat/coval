@@ -132,15 +132,18 @@ export async function verifyDevicePopAuthWithIdentity(
     let subject = "";
     let alg: string | undefined = parsed.alg;
     try {
-      const okBody = (await verifyRes.json()) as Record<string, unknown>;
-      if (typeof okBody.deviceId === "string" && okBody.deviceId.trim().length > 0) {
-        deviceId = okBody.deviceId.trim().toLowerCase();
-      }
-      if (typeof okBody.subject === "string") {
-        subject = okBody.subject.trim();
-      }
-      if (typeof okBody.alg === "string" && okBody.alg.trim().length > 0) {
-        alg = okBody.alg.trim();
+      const okBody: unknown = await verifyRes.json();
+      if (okBody && typeof okBody === "object" && !Array.isArray(okBody)) {
+        const record = okBody as Record<string, unknown>;
+        if (typeof record.deviceId === "string" && record.deviceId.trim().length > 0) {
+          deviceId = record.deviceId.trim().toLowerCase();
+        }
+        if (typeof record.subject === "string") {
+          subject = record.subject.trim();
+        }
+        if (typeof record.alg === "string" && record.alg.trim().length > 0) {
+          alg = record.alg.trim();
+        }
       }
     } catch {
       // Preserve fallback deviceId if verify endpoint returned empty body.
