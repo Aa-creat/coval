@@ -33,7 +33,7 @@ describe("device-registry-http helpers", () => {
     assert.equal(extractClientKey(withoutIp), "anonymous");
   });
 
-  it("enforces content-type, size limits, UTF-8, and JSON object rules in readBoundedJsonObject", async () => {
+  it("enforces content-type, size limits, UTF-8, empty body, and JSON object rules in readBoundedJsonObject", async () => {
     const wrongType = new Request("https://edge.example/test", {
       method: "POST",
       headers: { "content-type": "text/plain" },
@@ -43,6 +43,16 @@ describe("device-registry-http helpers", () => {
       ok: false,
       status: 415,
       error: "unsupported_media_type",
+    });
+
+    const emptyBody = new Request("https://edge.example/test", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+    });
+    assert.deepEqual(await readBoundedJsonObject(emptyBody, 1024), {
+      ok: false,
+      status: 400,
+      error: "empty_body",
     });
 
     const declaredTooLarge = new Request("https://edge.example/test", {
@@ -78,6 +88,17 @@ describe("device-registry-http helpers", () => {
       error: "invalid_utf8",
     });
 
+    const invalidJson = new Request("https://edge.example/test", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{bad",
+    });
+    assert.deepEqual(await readBoundedJsonObject(invalidJson, 1024), {
+      ok: false,
+      status: 400,
+      error: "invalid_json",
+    });
+
     const jsonArray = new Request("https://edge.example/test", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -100,7 +121,7 @@ describe("device-registry-http helpers", () => {
     });
   });
 
-  it("validates verify device payloads including bodyB64 decoding", () => {
+  it("validates verify device payloads including Infinity, empty bodyB64, and non-string bodyB64", () => {
     const base = {
       method: "POST",
       path: "/v1/wake",
@@ -117,13 +138,27 @@ describe("device-registry-http helpers", () => {
       assert.equal(okEmpty.payload.body.byteLength, 0);
     }
 
+    const okBlankBody = parseVerifyDevicePayload({ ...base, bodyB64: "" });
+    assert.equal(okBlankBody.ok, true);
+    if (okBlankBody.ok) {
+      assert.equal(okBlankBody.payload.body.byteLength, 0);
+    }
+
     const okWithBody = parseVerifyDevicePayload({ ...base, bodyB64: "aGVsbG8=" });
     assert.equal(okWithBody.ok, true);
     if (okWithBody.ok) {
       assert.equal(new TextDecoder().decode(okWithBody.payload.body), "hello");
     }
 
-    assert.deepEqual(parseVerifyDevicePayload({ ...base, timestampMs: Number.NaN }), {
+    for (const badTs of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      assert.deepEqual(parseVerifyDevicePayload({ ...base, timestampMs: badTs }), {
+        ok: false,
+        status: 400,
+        error: "missing_or_invalid_fields",
+      });
+    }
+
+    assert.deepEqual(parseVerifyDevicePayload({ ...base, bodyB64: 123 }), {
       ok: false,
       status: 400,
       error: "missing_or_invalid_fields",
@@ -136,11 +171,16 @@ describe("device-registry-http helpers", () => {
     });
   });
 
-  it("validates revoke device payloads and rejects control characters or oversized reasons", () => {
+  it("validates revoke device payloads and rejects control chars, non-string, or oversized reasons", () => {
     assert.deepEqual(parseRevokeDevicePayload({}), {
       ok: false,
       status: 400,
       error: "missing_device_id",
+    });
+    assert.deepEqual(parseRevokeDevicePayload({ deviceId: "dev-1", reason: 42 }), {
+      ok: false,
+      status: 400,
+      error: "invalid_reason",
     });
     assert.deepEqual(parseRevokeDevicePayload({ deviceId: "dev-1", reason: "lost\nphone" }), {
       ok: false,
