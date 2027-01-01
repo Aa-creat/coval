@@ -33,7 +33,6 @@ data class PeerDataEndpoint(val peerId: String, val host: String, val port: Int,
  * and instant CANCEL_REQ preemption on seek/release.
  */
 object CvdtDataClientPool {
-    private const val MAX_CACHE_BLOCKS = 64 // 64 * 256 KiB = 16 MiB
     private const val MAX_STREAM_BUFFER_BYTES = 16 * 1024 * 1024
     private const val CONN_IDLE_TIMEOUT_MS = 60_000L
     internal val TRANSIENT_RETRY_BACKOFF_MS = longArrayOf(100L, 300L, 800L)
@@ -42,15 +41,11 @@ object CvdtDataClientPool {
     private val ioPool = Executors.newCachedThreadPool()
     private val endpoints = ConcurrentHashMap<String, PeerDataEndpoint>()
     private val peerConns = ConcurrentHashMap<String, MutableList<PooledConn>>()
-    private val inflightReads = ConcurrentHashMap<BlockCacheKey, CompletableFuture<CvdtReadResult>>()
+    private val inflightReads = ConcurrentHashMap<CvdtBlockCacheKey, CompletableFuture<CvdtReadResult>>()
     private val seqTrackers = ConcurrentHashMap<String, AtomicLong>()
     private val activePrefetchStreams = ConcurrentHashMap<String, ConcurrentHashMap<Int, PooledConn>>()
     private val nextStreamId = AtomicInteger(2) // Even IDs
-
-    private val cacheLock = Any()
-    private val lruCache = object : LinkedHashMap<BlockCacheKey, Pair<ByteArray, Boolean>>(MAX_CACHE_BLOCKS + 1, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<BlockCacheKey, Pair<ByteArray, Boolean>>?): Boolean = size > MAX_CACHE_BLOCKS
-    }
+    private val blockCache = CvdtBlockLruCache(CvdtBlockLruCache.DEFAULT_MAX_BLOCKS)
 
     fun registerEndpoint(peerId: String, host: String, port: Int, creds: CvdtSessionCredentials) {
         endpoints[peerId] = PeerDataEndpoint(peerId, host, port, creds)
@@ -67,6 +62,7 @@ object CvdtDataClientPool {
         peerConns.remove(peerId)?.let { list ->
             synchronized(list) { list.forEach { it.close() }; list.clear() }
         }
+        blockCache.invalidatePeer(peerId)
         val prefix = "$peerId:"
         seqTrackers.keys.removeIf { it.startsWith(prefix) }
         activePrefetchStreams.keys.removeIf { it.startsWith(prefix) }
@@ -88,7 +84,7 @@ object CvdtDataClientPool {
     ): CvdtReadResult {
         if (length <= 0 || offset < 0L) return CvdtReadResult(false, CovalFsError.EINVAL, ByteArray(0), true)
         val profile = DataTransportProfile.LAN_DEFAULT
-        if (offset == 0L && length <= CvdtProtocol.LIGHT_HEAD_READ_THRESHOLD_BYTES) {
+        if (CvdtReadPolicy.isLightHeadRead(offset, length, CvdtProtocol.LIGHT_HEAD_READ_THRESHOLD_BYTES)) {
             return executeRawReadWithRetry(peerId, posixPath, 0L, length, priority)
         }
 
@@ -98,7 +94,7 @@ object CvdtDataClientPool {
         if (seqTrackers.size > 2048) seqTrackers.clear()
         val tracker = seqTrackers.computeIfAbsent("$peerId:$posixPath") { AtomicLong(-100L) }
         val prevBlock = tracker.getAndSet(startBlock)
-        val isSequential = startBlock == prevBlock || startBlock == prevBlock + 1
+        val isSequential = CvdtReadPolicy.isSequentialBlock(prevBlock, startBlock)
         if (!isSequential) {
             cancelActiveReads(peerId, posixPath)
         }
@@ -108,18 +104,13 @@ object CvdtDataClientPool {
         for (b in startBlock..endBlock) {
             val blkRes = readBlockSingleflight(peerId, posixPath, b, blockSize, knownSize, knownMtimeMs, priority)
             if (!blkRes.ok) return blkRes
-            val blkStart = b * blockSize
-            val relStart = (offset - blkStart).coerceAtLeast(0L).toInt()
-            val avail = (blkRes.data.size - relStart).coerceAtLeast(0)
-            val need = minOf(avail, length - out.size())
+            val (relStart, need) = CvdtReadPolicy.computeBlockSlice(offset, b * blockSize, blkRes.data.size, length - out.size())
             if (need > 0) out.write(blkRes.data, relStart, need)
             if (blkRes.eof || blkRes.data.size < blockSize) { eof = true; break }
         }
 
-        if (isSequential && !eof && profile.prefetchBlocks > 0) {
-            for (p in 1..profile.prefetchBlocks) {
-                val nextBlk = endBlock + p
-                if (knownSize > 0L && nextBlk * blockSize >= knownSize) break
+        if (isSequential && !eof) {
+            for (nextBlk in CvdtReadPolicy.computePrefetchBlocks(endBlock, profile.prefetchBlocks, blockSize, knownSize)) {
                 ioPool.execute {
                     runCatching { readBlockSingleflight(peerId, posixPath, nextBlk, blockSize, knownSize, knownMtimeMs, priority = 100) }
                 }
@@ -193,22 +184,14 @@ object CvdtDataClientPool {
     }
 
     fun invalidatePath(peerId: String, posixPath: String) {
-        synchronized(cacheLock) {
-            val iter = lruCache.keys.iterator()
-            while (iter.hasNext()) {
-                val k = iter.next()
-                if (k.peerId == peerId && k.posixPath == posixPath) iter.remove()
-            }
-        }
+        blockCache.invalidatePath(peerId, posixPath)
     }
 
     private fun readBlockSingleflight(
         peerId: String, posixPath: String, blockIndex: Long, blockSize: Int, knownSize: Long, knownMtimeMs: Long, priority: Int
     ): CvdtReadResult {
-        val key = BlockCacheKey(peerId, posixPath, knownSize, knownMtimeMs, blockIndex)
-        synchronized(cacheLock) {
-            lruCache[key]?.let { (bytes, eof) -> return CvdtReadResult(true, CovalFsError.OK, bytes, eof) }
-        }
+        val key = CvdtBlockCacheKey(peerId, posixPath, knownSize, knownMtimeMs, blockIndex)
+        blockCache.get(key)?.let { cached -> return CvdtReadResult(true, CovalFsError.OK, cached.data, cached.eof) }
         val created = CompletableFuture<CvdtReadResult>()
         val existing = inflightReads.putIfAbsent(key, created)
         if (existing != null) {
@@ -217,7 +200,7 @@ object CvdtDataClientPool {
         }
         return try {
             val res = executeRawReadWithRetry(peerId, posixPath, blockIndex * blockSize, blockSize, priority)
-            if (res.ok) synchronized(cacheLock) { lruCache[key] = res.data to res.eof }
+            if (res.ok) blockCache.put(key, res.data, res.eof)
             created.complete(res)
             res
         } catch (_: Throwable) {
@@ -322,8 +305,6 @@ object CvdtDataClientPool {
     }
 
     private fun nextId(): Int = nextStreamId.addAndGet(2) and 0x7FFFFFFF
-
-    private data class BlockCacheKey(val peerId: String, val posixPath: String, val fileSize: Long, val mtimeMs: Long, val blockIndex: Long)
 
     private class PooledConn(private val tls: LanTlsClient) {
         private val writeLock = Any()
