@@ -96,6 +96,48 @@ public sealed class WinFspPathMapper
         return ClipboardGuard.NormalizeSafePosixPath(norm.Replace('\\', '/'));
     }
 
+    /// <summary>
+    /// Resolves a remote POSIX path back to its registered Windows display path (preserving
+    /// sanitized or hash-disambiguated names), falling back to NTFS-sanitized segment conversion when unmapped.
+    /// </summary>
+    public string ResolvePosixToWin(string posixPath)
+    {
+        string normPosix = VfsChangeTracker.NormalizePosix(posixPath);
+        if (normPosix == "/") return "\\";
+        lock (_lock)
+        {
+            if (_posixToWin.TryGetValue(normPosix, out var exact))
+            {
+                TouchLocked(exact);
+                return exact.Value.WinPath;
+            }
+            // Walk ancestor prefixes so children under a sanitized/disambiguated directory resolve cleanly.
+            int slash = normPosix.LastIndexOf('/');
+            while (slash > 0)
+            {
+                string prefix = normPosix[..slash];
+                if (_posixToWin.TryGetValue(prefix, out var parentNode))
+                {
+                    TouchLocked(parentNode);
+                    string suffix = SanitizeRelativePosixSegments(normPosix[(slash + 1)..]);
+                    return NormalizeWinPath(parentNode.Value.WinPath + "\\" + suffix);
+                }
+                slash = normPosix.LastIndexOf('/', slash - 1);
+            }
+        }
+        return NormalizeWinPath(SanitizeRelativePosixSegments(normPosix));
+    }
+
+    private static string SanitizeRelativePosixSegments(string relPosix)
+    {
+        string[] parts = relPosix.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < parts.Length; i++)
+        {
+            parts[i] = FileIdentityCodec.SanitizeNtfsDisplayName(parts[i]);
+        }
+        return string.Join('\\', parts);
+    }
+
     public void OnDelete(string winPath)
     {
         string norm = NormalizeWinPath(winPath);
@@ -112,10 +154,13 @@ public sealed class WinFspPathMapper
             var victims = _winToPosix.Keys
                 .Where(k => k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                 .ToList();
-            foreach (string k in victims)
+            foreach (string key in victims)
             {
-                RemoveByWinLocked(k);
-                removed++;
+                if (_winToPosix.TryGetValue(key, out var node))
+                {
+                    RemoveNodeLocked(node);
+                    removed++;
+                }
             }
         }
         return removed;

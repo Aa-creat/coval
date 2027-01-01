@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using Coval.Core.Protocol;
 using Coval.Core.Vfs;
@@ -13,7 +12,7 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
     private readonly string _peerId, _label;
     private readonly IRemoteFsClient _fs;
     private readonly WinFspPathMapper _mapper = new();
-    private readonly ConcurrentDictionary<string, CachedDir> _dirCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly WinFspDirCache<List<(string WinName, VfsEntryDto Entry)>> _dirCache = new(WinFspDirCache<List<(string WinName, VfsEntryDto Entry)>>.DefaultMaxEntries, DirCacheTtlMs);
     private readonly WinFspHandleTable _handles = new();
     private readonly WinFspWriteBuffer _writeBuf;
     private ulong _cachedTotalBytes, _cachedFreeBytes;
@@ -373,10 +372,10 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
         string norm = WinFspPathMapper.NormalizeWinPath(winPath);
         if (norm == "\\") { posixPath = "/"; isDir = true; size = 0; mtimeMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); return true; }
         string parentWin = WinFspPathMapper.GetParentWinPath(norm);
-        if (_dirCache.TryGetValue(parentWin, out var cached) && Environment.TickCount64 - cached.FetchedAtMonoMs < DirCacheTtlMs)
+        if (_dirCache.TryGet(parentWin, out var cachedEntries))
         {
             string leaf = norm[(norm.LastIndexOf('\\') + 1)..];
-            foreach (var item in cached.Entries)
+            foreach (var item in cachedEntries)
             {
                 if (string.Equals(item.WinName, leaf, StringComparison.OrdinalIgnoreCase))
                 {
@@ -401,18 +400,18 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
     private List<(string WinName, VfsEntryDto Entry)> GetOrFetchDirEntries(string winPath, string posixPath, bool forceRefresh = false)
     {
         string norm = WinFspPathMapper.NormalizeWinPath(winPath);
-        if (!forceRefresh && _dirCache.TryGetValue(norm, out var cached) && Environment.TickCount64 - cached.FetchedAtMonoMs < DirCacheTtlMs)
-            return cached.Entries;
+        if (!forceRefresh && _dirCache.TryGet(norm, out var cachedEntries))
+            return cachedEntries;
         VfsListResultPayload? res = _fs.ListAsync(_peerId, posixPath).GetAwaiter().GetResult();
         var mapped = res is not null && res.Ok ? _mapper.RegisterDirectoryEntries(norm, res.Entries) : [];
-        _dirCache[norm] = new CachedDir(mapped, Environment.TickCount64);
+        _dirCache.Set(norm, mapped);
         return mapped;
     }
 
     public void NotifyRemoteChange(string changedPosixPath)
     {
         string normPosix = VfsChangeTracker.NormalizePosix(changedPosixPath);
-        string winPath = WinFspPathMapper.NormalizeWinPath(normPosix.Replace('/', '\\'));
+        string winPath = _mapper.ResolvePosixToWin(normPosix);
         string parentWin = WinFspPathMapper.GetParentWinPath(winPath);
         InvalidateDirCache(parentWin); InvalidateDirCacheTree(winPath);
         _mapper.InvalidateDirectory(parentWin); _writeBuf.Discard(_peerId, normPosix);
@@ -420,21 +419,13 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
 
     public void NotifyRemoteDirectoryChanged(string changedDirPosixPath)
     {
-        string winDir = WinFspPathMapper.NormalizeWinPath(VfsChangeTracker.NormalizePosix(changedDirPosixPath).Replace('/', '\\'));
+        string winDir = _mapper.ResolvePosixToWin(changedDirPosixPath);
         InvalidateDirCacheTree(winDir); _mapper.InvalidateDirectory(winDir);
     }
 
-    private void InvalidateDirCache(string winPath) => _dirCache.TryRemove(WinFspPathMapper.NormalizeWinPath(winPath), out _);
+    private void InvalidateDirCache(string winPath) => _dirCache.Invalidate(WinFspPathMapper.NormalizeWinPath(winPath));
 
-    private void InvalidateDirCacheTree(string winDir)
-    {
-        string norm = WinFspPathMapper.NormalizeWinPath(winDir);
-        if (norm == "\\") { _dirCache.Clear(); return; }
-        _dirCache.TryRemove(norm, out _);
-        string prefix = norm + "\\";
-        foreach (string k in _dirCache.Keys)
-            if (k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) _dirCache.TryRemove(k, out _);
-    }
+    private void InvalidateDirCacheTree(string winDir) => _dirCache.InvalidateTree(WinFspPathMapper.NormalizeWinPath(winDir));
 
     public void Dispose()
     {
@@ -443,6 +434,4 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
         if (_ifacePtr != IntPtr.Zero) { Marshal.FreeHGlobal(_ifacePtr); _ifacePtr = IntPtr.Zero; }
         _handles.Clear(); _dirCache.Clear(); _mapper.Clear();
     }
-
-    private sealed record CachedDir(List<(string WinName, VfsEntryDto Entry)> Entries, long FetchedAtMonoMs);
 }
