@@ -63,14 +63,14 @@ class AndroidPeerServer(
             if (sendDisconnectFrame) {
                 runCatching {
                     val reason = if (frameType == "unpair") "user_unpair" else "user_disconnect"
+                    val nowMs = SystemClock.elapsedRealtime()
                     client.sendControlJson(
-                        JSONObject().apply {
-                            put("v", 5)
-                            put("id", "disc-${SystemClock.elapsedRealtime()}")
-                            put("monoMs", SystemClock.elapsedRealtime())
-                            put("type", frameType)
-                            put("payload", JSONObject().put("reason", reason))
-                        }.toString()
+                        PeerControlEnvelopeBuilder.buildDisconnectEnvelopeJson(
+                            id = "disc-$nowMs",
+                            monoMs = nowMs,
+                            frameType = frameType,
+                            reason = reason,
+                        )
                     )
                 }
             }
@@ -173,37 +173,18 @@ class AndroidPeerServer(
                 val peerName = remoteManifest.optString("deviceName", "附近设备")
                 remotePlatform = remoteManifest.optString("platform", "unknown")
 
-                val localManifest = JSONObject().apply {
-                    put("deviceId", localDeviceId)
-                    put("deviceName", dev.coval.app.security.AndroidDeviceInfo.getDeviceName(context))
-                    put("platform", dev.coval.app.security.AndroidDeviceInfo.getPlatformTag(context))
-                    put("protocolVersion", 5)
-                    put("activeTier", 1)
-                    put("powerScore", 60)
-                    put("features", JSONObject().apply {
-                        put("cloudFilesVfs", false)
-                        put("thumbnails", false)
-                        put("clipboardAutoPush", dev.coval.app.ime.CovalGboardBridgeService.isBridgeReady())
-                        put("notificationsInlineReply", false)
-                        put("sctpScreenCast", false)
-                        put("virtualWebcam", false)
-                        put("tier2MultiWindow", false)
-                    })
-                }
-                val ackPayload = JSONObject().apply {
-                    put("protocolVersion", 5)
-                    put("minSupportedVersion", 5)
-                    put("effectiveVersion", 5)
-                    put("deviceId", localDeviceId)
-                    put("bootId", bootId)
-                    put("connSeq", connSeq.incrementAndGet())
-                    put("powerScore", 60)
-                    put("capabilityManifest", localManifest)
-                }
-                conn.sendControlJson(envelope("hello_ack", ackPayload, replyTo = helloEnv.optString("id")))
+                val ackPayloadJson = PeerControlEnvelopeBuilder.buildHelloAckPayloadJson(
+                    deviceId = localDeviceId,
+                    deviceName = dev.coval.app.security.AndroidDeviceInfo.getDeviceName(context),
+                    platform = dev.coval.app.security.AndroidDeviceInfo.getPlatformTag(context),
+                    bootId = bootId,
+                    connSeq = connSeq.incrementAndGet(),
+                    clipboardAutoPush = dev.coval.app.ime.CovalGboardBridgeService.isBridgeReady(),
+                )
+                conn.sendControlJson(envelopeRaw("hello_ack", ackPayloadJson, replyTo = helloEnv.optString("id")))
 
                 val isTrusted = AndroidTrustStore.isTrusted(context, peerId)
-                val isMobilePeer = remotePlatform == "android" || remotePlatform == "tablet"
+                val isMobilePeer = PeerControlEnvelopeBuilder.isMobilePlatform(remotePlatform)
                 if (isTrusted) {
                     dev.coval.app.network.WanAutoDialCoordinator.closeRelay(peerId)
                     UsbHandshakeRunner.clearUserDisconnected(peerId)
@@ -235,7 +216,7 @@ class AndroidPeerServer(
 
                 val synergySender: (String) -> Unit = { json -> conn.sendControlJson(json) }
                 AndroidSynergyHub.init(context)
-                val salt = if (bootId <= remoteBootId) "$bootId:$remoteBootId" else "$remoteBootId:$bootId"
+                val salt = PeerControlEnvelopeBuilder.canonicalCvdtSalt(bootId, remoteBootId)
                 val cvdtCreds = CvdtProtocol.deriveSessionCredentials(localSpkiFp, live.peer.remoteSpkiFingerprint, salt)
                 var synergyRegistered = false
                 fun ensureTrustedSynergyRegistered() {
@@ -383,12 +364,14 @@ class AndroidPeerServer(
     }
 
     private fun envelope(type: String, payload: JSONObject, replyTo: String? = null): String =
-        JSONObject().apply {
-            put("v", 5)
-            put("id", "srv-%08d".format(msgSeq.incrementAndGet()))
-            if (!replyTo.isNullOrBlank()) put("replyTo", replyTo)
-            put("monoMs", SystemClock.elapsedRealtime())
-            put("type", type)
-            put("payload", payload)
-        }.toString()
+        envelopeRaw(type, payload.toString(), replyTo)
+
+    private fun envelopeRaw(type: String, payloadRawJson: String, replyTo: String? = null): String =
+        PeerControlEnvelopeBuilder.buildEnvelopeJson(
+            id = "srv-%08d".format(msgSeq.incrementAndGet()),
+            monoMs = SystemClock.elapsedRealtime(),
+            type = type,
+            payloadRawJson = payloadRawJson,
+            replyTo = replyTo,
+        )
 }

@@ -172,34 +172,15 @@ object UsbHandshakeRunner {
                 activeHostClients["$host:$port"] = live
                 connectedPeerId = peerId
 
-                val seq = connSeq.incrementAndGet()
-                val manifest = JSONObject().apply {
-                    put("deviceId", identity.deviceId)
-                    put("deviceName", dev.coval.app.security.AndroidDeviceInfo.getDeviceName())
-                    put("platform", dev.coval.app.security.AndroidDeviceInfo.getPlatformTag())
-                    put("protocolVersion", 5)
-                    put("activeTier", 1)
-                    put("powerScore", 60)
-                    put("features", JSONObject().apply {
-                        put("cloudFilesVfs", false)
-                        put("thumbnails", false)
-                        put("clipboardAutoPush", dev.coval.app.ime.CovalGboardBridgeService.isBridgeReady())
-                        put("notificationsInlineReply", false)
-                        put("sctpScreenCast", false)
-                        put("virtualWebcam", false)
-                        put("tier2MultiWindow", false)
-                    })
-                }
-                val helloPayload = JSONObject().apply {
-                    put("protocolVersion", 5)
-                    put("minSupportedVersion", 5)
-                    put("deviceId", identity.deviceId)
-                    put("bootId", bootId)
-                    put("connSeq", seq)
-                    put("powerScore", 60)
-                    put("capabilityManifest", manifest)
-                }
-                live.sendControlJson(envelope("hello", helloPayload))
+                val helloPayloadJson = PeerControlEnvelopeBuilder.buildHelloPayloadJson(
+                    deviceId = identity.deviceId,
+                    deviceName = dev.coval.app.security.AndroidDeviceInfo.getDeviceName(),
+                    platform = dev.coval.app.security.AndroidDeviceInfo.getPlatformTag(),
+                    bootId = bootId,
+                    connSeq = connSeq.incrementAndGet(),
+                    clipboardAutoPush = dev.coval.app.ime.CovalGboardBridgeService.isBridgeReady(),
+                )
+                live.sendControlJson(envelopeRaw("hello", helloPayloadJson))
 
                 val ackRaw = live.receiveControlJsonOrNull() ?: error("Peer closed before hello_ack")
                 val ackEnv = JSONObject(ackRaw)
@@ -266,7 +247,7 @@ object UsbHandshakeRunner {
                 val handshakeMs = SystemClock.elapsedRealtime() - startMono
 
                 val synergySender: (String) -> Unit = { json -> live.sendControlJson(json) }
-                val salt = if (bootId <= remoteBootId) "$bootId:$remoteBootId" else "$remoteBootId:$bootId"
+                val salt = PeerControlEnvelopeBuilder.canonicalCvdtSalt(bootId, remoteBootId)
                 val cvdtCreds = CvdtProtocol.deriveSessionCredentials(identity.spkiFingerprint, live.peer.remoteSpkiFingerprint, salt)
                 var synergyRegistered = false
                 fun ensureTrustedSynergyRegistered() {
@@ -289,7 +270,7 @@ object UsbHandshakeRunner {
                             peerId, hostName, platform, host, port,
                             requireNotNull(derivedSas), derivedPairSecretHex,
                             live, isInbound = false, onFinalized = {
-                                live.setReadTimeout(if (platform == "android" || platform == "tablet") LinkHeartbeat.MOBILE_READ_TIMEOUT_MS else IDLE_READ_TIMEOUT_MS)
+                                live.setReadTimeout(PeerControlEnvelopeBuilder.readTimeoutMs(platform, LinkHeartbeat.MOBILE_READ_TIMEOUT_MS, IDLE_READ_TIMEOUT_MS))
                                 ensureTrustedSynergyRegistered()
                             }
                         )
@@ -308,13 +289,13 @@ object UsbHandshakeRunner {
                 // keep-alive to Linux kernel TCP KeepAlive (285s / 20s / 3).
                 if (!isPeerTrusted) {
                     live.setReadTimeout(AndroidSasCoordinator.SAS_WAIT_TIMEOUT_MS)
-                } else if (platform == "android" || platform == "tablet") {
+                } else if (PeerControlEnvelopeBuilder.isMobilePlatform(platform)) {
                     live.applyKernelTcpKeepAlive(idleSec = 285, intervalSec = 20, count = 3)
                     live.setReadTimeout(LinkHeartbeat.MOBILE_READ_TIMEOUT_MS)
                 } else {
                     live.setReadTimeout(IDLE_READ_TIMEOUT_MS)
                 }
-                val hbStop = if (platform == "android" || platform == "tablet") LinkHeartbeat.start(live) else null
+                val hbStop = if (PeerControlEnvelopeBuilder.isMobilePlatform(platform)) LinkHeartbeat.start(live) else null
                 try {
                 while (activeClients[peerId] === live) {
                     val incomingRaw = live.receiveControlJsonOrNull() ?: error("Peer closed connection")
@@ -326,7 +307,7 @@ object UsbHandshakeRunner {
                             val remoteSas = env.optJSONObject("payload")?.optString("sasCode", "").orEmpty()
                             if (ctx == null || !AndroidSasCoordinator.onRemoteConfirm(ctx, peerId, remoteSas)) break
                             if (AndroidTrustStore.isTrusted(peerId)) {
-                                live.setReadTimeout(if (platform == "android" || platform == "tablet") LinkHeartbeat.MOBILE_READ_TIMEOUT_MS else IDLE_READ_TIMEOUT_MS)
+                                live.setReadTimeout(PeerControlEnvelopeBuilder.readTimeoutMs(platform, LinkHeartbeat.MOBILE_READ_TIMEOUT_MS, IDLE_READ_TIMEOUT_MS))
                                 ensureTrustedSynergyRegistered()
                             }
                         }
@@ -427,15 +408,18 @@ object UsbHandshakeRunner {
         payload: JSONObject,
         explicitId: String? = null,
         replyTo: String? = null
-    ): String {
-        val id = explicitId ?: "msg-%08d".format(msgSeq.incrementAndGet())
-        return JSONObject().apply {
-            put("v", 5)
-            put("id", id)
-            if (replyTo != null) put("replyTo", replyTo)
-            put("monoMs", SystemClock.elapsedRealtime())
-            put("type", type)
-            put("payload", payload)
-        }.toString()
-    }
+    ): String = envelopeRaw(type, payload.toString(), explicitId, replyTo)
+
+    private fun envelopeRaw(
+        type: String,
+        payloadRawJson: String,
+        explicitId: String? = null,
+        replyTo: String? = null
+    ): String = PeerControlEnvelopeBuilder.buildEnvelopeJson(
+        id = explicitId ?: "msg-%08d".format(msgSeq.incrementAndGet()),
+        monoMs = SystemClock.elapsedRealtime(),
+        type = type,
+        payloadRawJson = payloadRawJson,
+        replyTo = replyTo,
+    )
 }
