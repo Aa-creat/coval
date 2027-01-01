@@ -12,6 +12,7 @@ public sealed class ActivePeerSession
     public required int EffectiveVersion { get; init; }
     public required CapabilityManifest RemoteManifest { get; init; }
     public required bool IsTrusted { get; set; }
+    public NegotiatedCryptoSuite? NegotiatedCrypto { get; init; }
 }
 
 public sealed class PeerSessionManager
@@ -23,6 +24,7 @@ public sealed class PeerSessionManager
     private readonly Dictionary<string, ActivePeerSession> _sessions = new(StringComparer.Ordinal);
     private readonly DeviceIdentity _identity;
     private readonly TrustStore _trustStore;
+    private readonly PeerCryptoControlHandler _cryptoControl;
     private readonly BlackBoxLogger? _logger;
     private readonly FeatureFlags _localFeatures;
     private long _connSeq;
@@ -49,10 +51,12 @@ public sealed class PeerSessionManager
         int powerScore = 100,
         BlackBoxLogger? logger = null,
         string platform = "windows",
-        FeatureFlags? localFeatures = null)
+        FeatureFlags? localFeatures = null,
+        PeerCryptoControlHandler? cryptoControlHandler = null)
     {
         _identity = identity;
         _trustStore = trustStore;
+        _cryptoControl = cryptoControlHandler ?? new PeerCryptoControlHandler(trustStore);
         DeviceName = deviceName;
         Platform = string.IsNullOrWhiteSpace(platform) ? "windows" : platform;
         PowerScore = powerScore;
@@ -87,6 +91,39 @@ public sealed class PeerSessionManager
             Payload: QrPairUriCodec.ToJsonElement(payload, typeInfo));
     }
 
+    public IdentityRotateControlOutcome HandleIdentityRotateEnvelope(
+        ControlEnvelope envelope,
+        string authenticatedPeerDeviceId,
+        ReadOnlySpan<byte> peerCurrentSpkiDer,
+        long nowUnixMs,
+        long nowMonoMs)
+    {
+        IdentityRotateControlOutcome outcome = _cryptoControl.HandleIdentityRotateEnvelope(
+            envelope,
+            authenticatedPeerDeviceId,
+            peerCurrentSpkiDer,
+            nowUnixMs,
+            nowMonoMs,
+            (type, ackPayload, monoMs, replyTo) =>
+                CreateEnvelope(type, ackPayload, CovalJsonContext.Default.IdentityRotateAckPayload, monoMs, replyTo));
+
+        if (outcome.Result.Applied &&
+            !string.IsNullOrEmpty(outcome.Result.OldDeviceId) &&
+            !string.IsNullOrEmpty(outcome.Result.NewDeviceId))
+        {
+            lock (_gate)
+            {
+                if (_sessions.Remove(outcome.Result.OldDeviceId, out ActivePeerSession? existing))
+                {
+                    _sessions[outcome.Result.NewDeviceId] = existing;
+                }
+            }
+            _logger?.Log(nowMonoMs, "info", "security", "peer_identity_rotated", outcome.Result.NewDeviceId);
+        }
+
+        return outcome;
+    }
+
     public async Task<ActivePeerSession> HandshakeAsInitiatorAsync(
         LanTlsSessionTransport transport,
         long monoMs,
@@ -100,7 +137,8 @@ public sealed class PeerSessionManager
             BootId,
             seq,
             PowerScore,
-            CreateLocalManifest());
+            CreateLocalManifest(),
+            _cryptoControl.BuildLocalCapabilities());
 
         await transport.SendControlAsync(
             CreateEnvelope("hello", hello, CovalJsonContext.Default.HelloPayload, monoMs),
@@ -125,9 +163,17 @@ public sealed class PeerSessionManager
             throw new InvalidDataException("HELLO_ACK deviceId does not match mTLS SPKI fingerprint.");
         }
         ValidateHelloAckVersion(ack);
+        _cryptoControl.TryNegotiateHelloCapabilities(ack.CryptoCapabilities, out NegotiatedCryptoSuite? negotiatedCrypto, out _);
 
         var descriptor = new ConnectionDescriptor(_identity.DeviceId, transport.RemoteDeviceId, ack.BootId, ack.ConnSeq);
-        return await RegisterOrArbitrateAsync(transport, descriptor, ack.EffectiveVersion, ack.CapabilityManifest, monoMs, cancellationToken)
+        return await RegisterOrArbitrateAsync(
+                transport,
+                descriptor,
+                ack.EffectiveVersion,
+                ack.CapabilityManifest,
+                negotiatedCrypto,
+                monoMs,
+                cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -184,6 +230,8 @@ public sealed class PeerSessionManager
             throw new InvalidOperationException("Incompatible protocol version.");
         }
 
+        _cryptoControl.TryNegotiateHelloCapabilities(hello.CryptoCapabilities, out NegotiatedCryptoSuite? negotiatedCrypto, out _);
+
         ulong seq = (ulong)Interlocked.Increment(ref _connSeq);
         var ack = new HelloAckPayload(
             CurrentProtocolVersion,
@@ -193,14 +241,22 @@ public sealed class PeerSessionManager
             BootId,
             seq,
             PowerScore,
-            CreateLocalManifest());
+            CreateLocalManifest(),
+            _cryptoControl.BuildLocalCapabilities());
 
         await transport.SendControlAsync(
             CreateEnvelope("hello_ack", ack, CovalJsonContext.Default.HelloAckPayload, monoMs, first.Id),
             cancellationToken).ConfigureAwait(false);
 
         var descriptor = new ConnectionDescriptor(transport.RemoteDeviceId, _identity.DeviceId, hello.BootId, hello.ConnSeq);
-        return await RegisterOrArbitrateAsync(transport, descriptor, effectiveVersion, hello.CapabilityManifest, monoMs, cancellationToken)
+        return await RegisterOrArbitrateAsync(
+                transport,
+                descriptor,
+                effectiveVersion,
+                hello.CapabilityManifest,
+                negotiatedCrypto,
+                monoMs,
+                cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -256,6 +312,7 @@ public sealed class PeerSessionManager
         ConnectionDescriptor incomingDesc,
         int effectiveVersion,
         CapabilityManifest remoteManifest,
+        NegotiatedCryptoSuite? negotiatedCrypto,
         long monoMs,
         CancellationToken cancellationToken)
     {
@@ -270,7 +327,8 @@ public sealed class PeerSessionManager
             Descriptor = incomingDesc,
             EffectiveVersion = effectiveVersion,
             RemoteManifest = remoteManifest,
-            IsTrusted = _trustStore.IsTrusted(transport.RemoteDeviceId)
+            IsTrusted = _trustStore.IsTrusted(transport.RemoteDeviceId),
+            NegotiatedCrypto = negotiatedCrypto
         };
 
         lock (_gate)

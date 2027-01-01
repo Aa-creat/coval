@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using Coval.Core.Security;
 
 namespace Coval.Core.Protocol;
 
@@ -10,7 +11,8 @@ public sealed record HelloPayload(
     string BootId,
     ulong ConnSeq,
     int PowerScore,
-    CapabilityManifest CapabilityManifest);
+    CapabilityManifest CapabilityManifest,
+    CryptoCapabilities? CryptoCapabilities = null);
 
 public sealed record HelloAckPayload(
     int ProtocolVersion,
@@ -20,7 +22,15 @@ public sealed record HelloAckPayload(
     string BootId,
     ulong ConnSeq,
     int PowerScore,
-    CapabilityManifest CapabilityManifest);
+    CapabilityManifest CapabilityManifest,
+    CryptoCapabilities? CryptoCapabilities = null);
+
+public sealed record IdentityRotateAckPayload(
+    bool Accepted,
+    string? ErrorCode = null,
+    string? OldDeviceId = null,
+    string? NewDeviceId = null,
+    string? NewAlg = null);
 
 public sealed record SasCommitPayload(string CommitHex);
 

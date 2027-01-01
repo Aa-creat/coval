@@ -52,6 +52,7 @@ object PeerControlEnvelopeBuilder {
         bootId: String,
         connSeq: Long,
         clipboardAutoPush: Boolean,
+        cryptoCapabilitiesJson: String? = null,
     ): String = buildString(384) {
         append("{\"protocolVersion\":"); append(PROTOCOL_VERSION)
         append(",\"minSupportedVersion\":"); append(PROTOCOL_VERSION)
@@ -61,6 +62,10 @@ object PeerControlEnvelopeBuilder {
         append(",\"powerScore\":"); append(POWER_SCORE)
         append(",\"capabilityManifest\":")
         append(buildCapabilityManifestJson(deviceId, deviceName, platform, clipboardAutoPush))
+        if (!cryptoCapabilitiesJson.isNullOrBlank()) {
+            append(",\"cryptoCapabilities\":")
+            append(cryptoCapabilitiesJson.trim())
+        }
         append('}')
     }
 
@@ -71,6 +76,7 @@ object PeerControlEnvelopeBuilder {
         bootId: String,
         connSeq: Long,
         clipboardAutoPush: Boolean,
+        cryptoCapabilitiesJson: String? = null,
     ): String = buildString(384) {
         append("{\"protocolVersion\":"); append(PROTOCOL_VERSION)
         append(",\"minSupportedVersion\":"); append(PROTOCOL_VERSION)
@@ -81,6 +87,10 @@ object PeerControlEnvelopeBuilder {
         append(",\"powerScore\":"); append(POWER_SCORE)
         append(",\"capabilityManifest\":")
         append(buildCapabilityManifestJson(deviceId, deviceName, platform, clipboardAutoPush))
+        if (!cryptoCapabilitiesJson.isNullOrBlank()) {
+            append(",\"cryptoCapabilities\":")
+            append(cryptoCapabilitiesJson.trim())
+        }
         append('}')
     }
 
@@ -104,6 +114,19 @@ object PeerControlEnvelopeBuilder {
 
     fun buildPongEnvelopeJson(id: String, monoMs: Long, replyTo: String? = null): String =
         buildEnvelopeJson(id, monoMs, "pong", "{\"origin\":\"android\"}", replyTo)
+
+    fun buildIdentityRotateEnvelopeJson(
+        id: String,
+        monoMs: Long,
+        payloadRawJson: String,
+    ): String = buildEnvelopeJson(id, monoMs, "identity_rotate", payloadRawJson)
+
+    fun buildIdentityRotateAckEnvelopeJson(
+        id: String,
+        monoMs: Long,
+        payloadRawJson: String,
+        replyTo: String? = null,
+    ): String = buildEnvelopeJson(id, monoMs, "identity_rotate_ack", payloadRawJson, replyTo)
 
     fun buildDisconnectEnvelopeJson(
         id: String,
