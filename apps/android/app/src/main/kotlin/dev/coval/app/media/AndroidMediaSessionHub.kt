@@ -349,19 +349,21 @@ object AndroidMediaSessionHub {
         dx: Float = 0f, dy: Float = 0f,
         x: Float = 0f, y: Float = 0f,
         coordSpace: String? = null
-    ): String = MediaEnvelopeBuilder.buildInputEnvelope(
-        kind = kind,
-        code = code,
-        down = down,
-        dx = dx,
-        dy = dy,
-        x = x,
-        y = y,
-        coordSpace = coordSpace,
-        seq = SystemClock.elapsedRealtimeNanos(),
-        idNanos = SystemClock.elapsedRealtimeNanos(),
-        monoMs = SystemClock.elapsedRealtime()
-    )
+    ): String {
+        val nanos = SystemClock.elapsedRealtimeNanos()
+        return MediaEnvelopeBuilder.buildInputEnvelope(
+            kind = kind,
+            code = code,
+            down = down,
+            dx = dx,
+            dy = dy,
+            x = x,
+            y = y,
+            coordSpace = coordSpace,
+            seq = nanos,
+            monoMs = SystemClock.elapsedRealtime()
+        )
+    }
 
     private val imeInputSeq = AtomicLong(0L)
 

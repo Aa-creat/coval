@@ -99,7 +99,7 @@ object MediaEnvelopeBuilder {
             fieldRaw("payload", payloadJson)
         }
 
-    private fun finiteOrZero(value: Double): Double = if (value.isFinite()) value else 0.0
+    private fun finiteOrZero(value: Double): Double = if (!value.isFinite() || value == 0.0) 0.0 else value
 
     private fun buildStringArray(items: List<String>): String = buildString {
         append('[')
