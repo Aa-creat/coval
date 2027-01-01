@@ -75,6 +75,43 @@ public sealed class PqcRuntimeProviderRegistryTests
         Assert.Equal(CryptoCapabilitiesCodec.IdentityMlDsa87, hybrid!.IdentityAlg);
         Assert.Equal(CryptoCapabilitiesCodec.KemX25519MlKem768, hybrid.KemSuite);
         Assert.True(hybrid.IsHybridPqc);
+
+        // Asymmetric probe: ML-DSA only (no ML-KEM-768).
+        var dsaOnly = new PqcRuntimeProviderRegistry(
+            mlDsaProbe: () => true,
+            mlKem768Probe: () => false);
+        PqcRuntimeSupport dsaOnlySupport = dsaOnly.ProbeSupport();
+        Assert.True(dsaOnlySupport.MlDsaSupported);
+        Assert.False(dsaOnlySupport.MlKem768Supported);
+        Assert.True(dsaOnlySupport.AnyPqcSupported);
+        CryptoCapabilities dsaOnlyCaps = dsaOnly.BuildLocalCapabilities();
+        Assert.Equal(
+            new[] { CryptoCapabilitiesCodec.IdentityMlDsa87, CryptoCapabilitiesCodec.IdentityMlDsa65, CryptoCapabilitiesCodec.IdentityEs256 },
+            dsaOnlyCaps.IdentityAlgs);
+        Assert.Equal(
+            new[] { CryptoCapabilitiesCodec.KemX25519, CryptoCapabilitiesCodec.KemP256 },
+            dsaOnlyCaps.KemSuites);
+
+        // Asymmetric probe: ML-KEM-768 only (no ML-DSA).
+        var kemOnly = new PqcRuntimeProviderRegistry(
+            mlDsaProbe: () => false,
+            mlKem768Probe: () => true,
+            mlKemFactory: () => new StubMlKem768());
+        PqcRuntimeSupport kemOnlySupport = kemOnly.ProbeSupport();
+        Assert.False(kemOnlySupport.MlDsaSupported);
+        Assert.True(kemOnlySupport.MlKem768Supported);
+        Assert.True(kemOnlySupport.AnyPqcSupported);
+        CryptoCapabilities kemOnlyCaps = kemOnly.BuildLocalCapabilities();
+        Assert.Equal(new[] { CryptoCapabilitiesCodec.IdentityEs256 }, kemOnlyCaps.IdentityAlgs);
+        Assert.Equal(
+            new[]
+            {
+                CryptoCapabilitiesCodec.KemX25519MlKem768,
+                CryptoCapabilitiesCodec.KemP256MlKem768,
+                CryptoCapabilitiesCodec.KemX25519,
+                CryptoCapabilitiesCodec.KemP256,
+            },
+            kemOnlyCaps.KemSuites);
     }
 
     [Fact]
@@ -104,6 +141,11 @@ public sealed class PqcRuntimeProviderRegistryTests
 
         Assert.Throws<NotSupportedException>(() => noPqc.CreateIdentityProvider(IdentityKeyAlgorithm.MlDsa65));
         Assert.Throws<NotSupportedException>(() => noPqc.CreateIdentityProvider(IdentityKeyAlgorithm.MlDsa87));
+
+        // Even when ML-DSA is supported, preferPqcWhenAuto: false must stay on ES256 without silent switch.
+        var pqcAvailable = new PqcRuntimeProviderRegistry(mlDsaProbe: () => true, mlKem768Probe: () => false);
+        using IIdentityKeyProvider autoKeepClassical = pqcAvailable.CreateIdentityProvider(requested: null, preferPqcWhenAuto: false);
+        Assert.Equal(IdentityKeyAlgorithm.Es256, autoKeepClassical.Algorithm);
     }
 
     [Fact]

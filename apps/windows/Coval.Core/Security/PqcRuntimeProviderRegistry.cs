@@ -91,7 +91,11 @@ public sealed class PqcRuntimeProviderRegistry
     /// Creates an ephemeral <see cref="IIdentityKeyProvider"/>. Fails closed with
     /// <see cref="NotSupportedException"/> if a post-quantum algorithm is explicitly requested
     /// on a runtime without ML-DSA support; gracefully falls back to <c>ES256</c> when
-    /// <paramref name="requested"/> is <c>null</c>.
+    /// <paramref name="requested"/> is <c>null</c>. When auto-selecting PQC
+    /// (<paramref name="preferPqcWhenAuto"/> is <c>true</c>), intentionally defaults to
+    /// <c>ML-DSA-65</c> (NIST Category 3) to minimize key/signature overhead on LAN and Edge
+    /// handshakes while <see cref="BuildLocalCapabilities"/> still advertises <c>ML-DSA-87</c>
+    /// first for peers that explicitly negotiate Category 5.
     /// </summary>
     public IIdentityKeyProvider CreateIdentityProvider(
         IdentityKeyAlgorithm? requested = null,
@@ -101,6 +105,8 @@ public sealed class PqcRuntimeProviderRegistry
         {
             if (preferPqcWhenAuto && _mlDsaProbe())
             {
+                // Intentionally default auto-provisioning to ML-DSA-65 (smaller key/signature footprint);
+                // callers needing NIST Category 5 request IdentityKeyAlgorithm.MlDsa87 explicitly.
                 return NetMlDsaIdentityKeyProvider.CreateEphemeral(IdentityKeyAlgorithm.MlDsa65);
             }
             return EcdsaP256IdentityKeyProvider.CreateEphemeral();
