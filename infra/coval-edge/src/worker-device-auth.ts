@@ -95,6 +95,25 @@ export function validateDevicePopHeaders(
   };
 }
 
+type DurableObjectNamespaceWithGetByName = DurableObjectNamespace & {
+  getByName?: (name: string) => DurableObjectStub;
+};
+
+/**
+ * Uses the modern Cloudflare Workers `DurableObjectNamespace.getByName(name)` API
+ * when available in `workerd`, falling back to `get(idFromName(name))` for test stubs.
+ */
+export function getNamedDurableObjectStub(
+  ns: DurableObjectNamespace,
+  name: string,
+): DurableObjectStub {
+  const modern = ns as DurableObjectNamespaceWithGetByName;
+  if (typeof modern.getByName === "function") {
+    return modern.getByName(name);
+  }
+  return ns.get(ns.idFromName(name));
+}
+
 export async function verifyDevicePopAuthWithIdentity(
   request: Request,
   pathname: string,
@@ -116,7 +135,7 @@ export async function verifyDevicePopAuthWithIdentity(
   const cfIp = request.headers.get("cf-connecting-ip");
   if (cfIp) doHeaders["CF-Connecting-IP"] = cfIp;
 
-  const stub = deviceRegistryDo.get(deviceRegistryDo.idFromName(DEVICE_REGISTRY_SHARD));
+  const stub = getNamedDurableObjectStub(deviceRegistryDo, DEVICE_REGISTRY_SHARD);
   const verifyRes = await stub.fetch(
     new Request("https://localhost/v1/devices/verify", {
       method: "POST",
