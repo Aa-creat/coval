@@ -19,6 +19,8 @@ export function hasDevicePopHeaders(request: Request): boolean {
 export function isDeviceRegistryPublicPath(pathname: string): boolean {
   return (
     pathname === "/v1/enroll" ||
+    pathname === "/v1/auth/enroll/start" ||
+    pathname === "/v1/auth/enroll/complete" ||
     pathname === "/v1/devices" ||
     pathname === "/v1/devices/revoke"
   );

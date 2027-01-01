@@ -5,7 +5,18 @@ import {
   type PqcPopVerifier,
   verifyCloudflareAccessJwt,
 } from "./access-jwt.ts";
-import { handleAccessEnrollmentRequest } from "./access-enrollment-handler.ts";
+import {
+  type EnrollmentRecord,
+  type EnrollmentSinkResult,
+  handleAccessEnrollmentRequest,
+} from "./access-enrollment-handler.ts";
+import {
+  BROWSER_ENROLL_COMPLETE_PATH,
+  BROWSER_ENROLL_START_PATH,
+  BrowserEnrollGrantStore,
+  handleBrowserEnrollComplete,
+  handleBrowserEnrollStart,
+} from "./auth-enroll-pkce.ts";
 import { secureJson } from "./crypto.ts";
 import {
   DeviceRegistryStore,
@@ -74,6 +85,7 @@ export class DeviceRegistryDO {
   private readonly verifyLimiter: FixedWindowRateLimiter;
   private readonly verifyDeviceLimiter: FixedWindowRateLimiter;
   private readonly adminLimiter: FixedWindowRateLimiter;
+  private readonly browserGrants = new BrowserEnrollGrantStore();
   private readonly maxBodyBytes: number;
   private loaded = false;
   private loadPromise: Promise<boolean> | null = null;
@@ -111,6 +123,12 @@ export class DeviceRegistryDO {
       return method === "POST"
         ? this.handleEnroll(request)
         : secureJson({ ok: false, error: "method_not_allowed" }, 405, { Allow: "POST" });
+    }
+    if (path === BROWSER_ENROLL_START_PATH) {
+      return this.handleBrowserEnrollStartRoute(request);
+    }
+    if (path === BROWSER_ENROLL_COMPLETE_PATH) {
+      return this.handleBrowserEnrollCompleteRoute(request);
     }
     if (path === "/v1/devices/verify") {
       return method === "POST"
@@ -214,6 +232,63 @@ export class DeviceRegistryDO {
     return { ok: true, subject };
   }
 
+  private persistEnrollmentRecord(record: EnrollmentRecord): Promise<EnrollmentSinkResult> {
+    const subject = record.enrolledBySub ?? record.enrolledByEmail ?? "";
+    if (!subject) return Promise.resolve({ ok: false, status: 401, error: "jwt_subject_missing" });
+    return this.enqueueMutation(async () => {
+      if (!(await this.ensureLoaded())) {
+        return { ok: false, status: 500, error: "storage_load_failed" };
+      }
+      const staged = this.createStagedStore();
+      const res = await staged.enrollDevice({
+        deviceId: record.deviceId,
+        alg: record.alg,
+        spkiBase64: record.devicePubKeyB64,
+        subject,
+        enrolledAtMs: record.enrolledAtMs,
+        label: record.label,
+      });
+      if (!res.ok) return { ok: false, status: res.status, error: res.error ?? "enroll_failed" };
+      const nextSnapshot = staged.exportSnapshot();
+      try {
+        await this.state.storage.put(STORAGE_KEY_DEVICES, nextSnapshot);
+      } catch {
+        return { ok: false, status: 500, error: "storage_persist_failed" };
+      }
+      this.store.importSnapshot(nextSnapshot);
+      return { ok: true, created: res.status === 201 };
+    });
+  }
+
+  private async handleBrowserEnrollStartRoute(request: Request): Promise<Response> {
+    const config = this.getAccessConfig();
+    if (!config) {
+      return secureJson({ ok: false, error: "access_not_configured" }, 503);
+    }
+    const nowMs = this.nowMs();
+    const rate = this.enrollLimiter.check(`enroll-start:${extractClientKey(request)}`, nowMs);
+    if (!rate.allowed) return this.rateLimited(rate.retryAfterSec, rate.error);
+    return handleBrowserEnrollStart(request, {
+      config,
+      grantStore: this.browserGrants,
+      nowMs: () => nowMs,
+      cache: this.jwksCache,
+      fetcher: this.fetcher,
+    });
+  }
+
+  private async handleBrowserEnrollCompleteRoute(request: Request): Promise<Response> {
+    const nowMs = this.nowMs();
+    const rate = this.enrollLimiter.check(`enroll-complete:${extractClientKey(request)}`, nowMs);
+    if (!rate.allowed) return this.rateLimited(rate.retryAfterSec, rate.error);
+    return handleBrowserEnrollComplete(request, {
+      grantStore: this.browserGrants,
+      nowMs: () => nowMs,
+      pqcVerifier: this.pqcVerifier,
+      sink: (record) => this.persistEnrollmentRecord(record),
+    });
+  }
+
   private async handleEnroll(request: Request): Promise<Response> {
     const config = this.getAccessConfig();
     if (!config) {
@@ -230,33 +305,7 @@ export class DeviceRegistryDO {
       cache: this.jwksCache,
       fetcher: this.fetcher,
       pqcVerifier: this.pqcVerifier,
-      sink: async (record) => {
-        const subject = record.enrolledBySub ?? record.enrolledByEmail ?? "";
-        if (!subject) return { ok: false, status: 401, error: "jwt_subject_missing" };
-        return this.enqueueMutation(async () => {
-          if (!(await this.ensureLoaded())) {
-            return { ok: false, status: 500, error: "storage_load_failed" };
-          }
-          const staged = this.createStagedStore();
-          const res = await staged.enrollDevice({
-            deviceId: record.deviceId,
-            alg: record.alg,
-            spkiBase64: record.devicePubKeyB64,
-            subject,
-            enrolledAtMs: record.enrolledAtMs,
-            label: record.label,
-          });
-          if (!res.ok) return { ok: false, status: res.status, error: res.error ?? "enroll_failed" };
-          const nextSnapshot = staged.exportSnapshot();
-          try {
-            await this.state.storage.put(STORAGE_KEY_DEVICES, nextSnapshot);
-          } catch {
-            return { ok: false, status: 500, error: "storage_persist_failed" };
-          }
-          this.store.importSnapshot(nextSnapshot);
-          return { ok: true, created: res.status === 201 };
-        });
-      },
+      sink: (record) => this.persistEnrollmentRecord(record),
     });
   }
 
