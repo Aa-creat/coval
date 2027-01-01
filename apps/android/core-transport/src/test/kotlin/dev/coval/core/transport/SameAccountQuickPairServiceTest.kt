@@ -75,8 +75,9 @@ class SameAccountQuickPairServiceTest {
         assertNotNull(rec)
         assertEquals(listOf(revokedTrustedId), purged)
         assertEquals(listOf(revokedTrustedId), rec!!.deviceIdsToPurgeFromLocalTrust)
-        val unpairedEntry = rec.entries.first { it.deviceId == activeUnpairedId }
-        assertEquals(AccountDeviceTrustState.AVAILABLE_FOR_QUICK_PAIR, unpairedEntry.trustState)
+        val unpairedEntry = rec.devices.first { it.deviceId == activeUnpairedId }
+        assertEquals(AccountDeviceTrustState.UNPAIRED_SAME_ACCOUNT, unpairedEntry.state)
+        assertTrue(unpairedEntry.canInitiateQuickPair)
         assertFalse(purged.contains(activeUnpairedId))
     }
 
@@ -133,7 +134,7 @@ class SameAccountQuickPairServiceTest {
                     storedOfferPub = match?.groupValues?.get(1)
                     EdgeQuickPairHttpRawResponse(
                         201,
-                        """{"ok":true,"requestId":"$sampleReqId","status":"pending","expiresAtMs":1798000180000}""",
+                        """{"ok":true,"requestId":"$sampleReqId","expiresAtMs":1798000180000}""",
                     )
                 }
                 method == "GET" && url.endsWith("/v1/pair/pending") -> {
@@ -141,7 +142,7 @@ class SameAccountQuickPairServiceTest {
                         200,
                         """{
                             "ok": true,
-                            "items": [{
+                            "requests": [{
                                 "requestId": "$sampleReqId",
                                 "callerDeviceId": "$localId",
                                 "targetDeviceId": "$activeUnpairedId",
@@ -161,7 +162,7 @@ class SameAccountQuickPairServiceTest {
                     accepted = true
                     EdgeQuickPairHttpRawResponse(
                         200,
-                        """{"ok":true,"requestId":"$sampleReqId","status":"accepted"}""",
+                        """{"ok":true,"status":"accepted"}""",
                     )
                 }
                 method == "GET" && url.contains("/v1/pair/status/") -> {
@@ -170,17 +171,36 @@ class SameAccountQuickPairServiceTest {
                             200,
                             """{
                                 "ok": true,
-                                "requestId": "$sampleReqId",
                                 "status": "accepted",
-                                "alg": "X25519",
-                                "responderEphemeralPubKeyB64": "$storedResponderPub",
-                                "expiresAtMs": 1798000180000
+                                "request": {
+                                    "requestId": "$sampleReqId",
+                                    "callerDeviceId": "$localId",
+                                    "targetDeviceId": "$activeUnpairedId",
+                                    "alg": "X25519",
+                                    "status": "accepted",
+                                    "createdAtMs": 1798000000000,
+                                    "expiresAtMs": 1798000180000,
+                                    "callerEphemeralPubKeyB64": "$storedOfferPub",
+                                    "responderEphemeralPubKeyB64": "$storedResponderPub"
+                                }
                             }""".trimIndent(),
                         )
                     } else {
                         EdgeQuickPairHttpRawResponse(
                             200,
-                            """{"ok":true,"requestId":"$sampleReqId","status":"pending","alg":"X25519"}""",
+                            """{
+                                "ok": true,
+                                "status": "pending",
+                                "request": {
+                                    "requestId": "$sampleReqId",
+                                    "callerDeviceId": "$localId",
+                                    "targetDeviceId": "$activeUnpairedId",
+                                    "alg": "X25519",
+                                    "status": "pending",
+                                    "createdAtMs": 1798000000000,
+                                    "expiresAtMs": 1798000180000
+                                }
+                            }""".trimIndent(),
                         )
                     }
                 }
@@ -214,12 +234,12 @@ class SameAccountQuickPairServiceTest {
                         bobApproved = true
                         val pending = bobService.listIncomingRequests(baseUrl, bobKey)
                         assertTrue(pending.ok)
-                        assertEquals(1, pending.items.size)
+                        assertEquals(1, pending.requests.size)
                         val bobResult = bobService.approveIncomingRequest(
                             baseUrl = baseUrl,
                             localDeviceId = activeUnpairedId,
                             keyPair = bobKey,
-                            pendingItem = pending.items.first(),
+                            pendingItem = pending.requests.first(),
                             onTrustEstablished = { peerId, secretHex, _ ->
                                 assertEquals(localId, peerId)
                                 bobSecret = secretHex
@@ -277,7 +297,7 @@ class SameAccountQuickPairServiceTest {
                 assertEquals("POST", method)
                 assertEquals("$baseUrl/v1/pair/reject", url)
                 capturedRejectBody = bodyBytes?.toString(Charsets.UTF_8).orEmpty()
-                EdgeQuickPairHttpRawResponse(200, """{"ok":true,"requestId":"$sampleReqId","status":"rejected"}""")
+                EdgeQuickPairHttpRawResponse(200, """{"ok":true,"status":"rejected"}""")
             },
         )
         val service = SameAccountQuickPairService(
