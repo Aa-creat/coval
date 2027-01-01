@@ -161,28 +161,15 @@ class CovalDocumentsProvider : DocumentsProvider() {
         return result
     }
 
-    override fun isChildDocument(parentDocumentId: String, documentId: String): Boolean {
-        val (pPeer, pPath) = parseDocId(parentDocumentId)
-        val (cPeer, cPath) = parseDocId(documentId)
-        if (pPeer != cPeer) return false
-        if (pPath == "/") return true
-        return cPath == pPath || cPath.startsWith("${pPath.trimEnd('/')}/")
-    }
+    override fun isChildDocument(parentDocumentId: String, documentId: String): Boolean =
+        CovalSafPathHelper.isChildDocument(parentDocumentId, documentId, AndroidSynergyHub::normalizeSafePosixPath)
 
     override fun findDocumentPath(parentDocumentId: String?, childDocumentId: String): DocumentsContract.Path {
-        val (cPeer, cPath) = parseDocId(childDocumentId)
-        val startPath = parentDocumentId?.let { parseDocId(it).second } ?: "/"
-        val pathIds = ArrayList<String>()
-        val rootId = if (parentDocumentId == null) cPeer else null
-        pathIds.add("$cPeer:$startPath")
-        if (cPath != startPath) {
-            val rel = if (startPath == "/") cPath.trimStart('/') else cPath.removePrefix(startPath.trimEnd('/')).trimStart('/')
-            var acc = if (startPath == "/") "" else startPath.trimEnd('/')
-            rel.split('/').filter { it.isNotEmpty() }.forEach { seg ->
-                acc = "$acc/$seg"
-                pathIds.add("$cPeer:$acc")
-            }
-        }
+        val (rootId, pathIds) = CovalSafPathHelper.buildDocumentPath(
+            parentDocumentId,
+            childDocumentId,
+            AndroidSynergyHub::normalizeSafePosixPath
+        )
         return DocumentsContract.Path(rootId, pathIds)
     }
 
@@ -253,7 +240,7 @@ class CovalDocumentsProvider : DocumentsProvider() {
 
     override fun createDocument(parentDocumentId: String, mimeType: String, displayName: String): String {
         val (peerId, parentPath) = parseDocId(parentDocumentId)
-        val childPath = if (parentPath == "/") "/$displayName" else "${parentPath.trimEnd('/')}/$displayName"
+        val childPath = CovalSafPathHelper.resolveChildPath(parentPath, displayName)
         val ok = if (mimeType == Document.MIME_TYPE_DIR) {
             AndroidSynergyHub.requestRemoteVfsMutateBlocking(peerId, "mkdir", childPath)
         } else {
@@ -274,8 +261,7 @@ class CovalDocumentsProvider : DocumentsProvider() {
 
     override fun renameDocument(documentId: String, displayName: String): String {
         val (peerId, posixPath) = parseDocId(documentId)
-        val parent = posixPath.substringBeforeLast('/', "")
-        val newPath = if (parent.isEmpty()) "/$displayName" else "$parent/$displayName"
+        val newPath = CovalSafPathHelper.resolveRenamePath(posixPath, displayName)
         if (!AndroidSynergyHub.requestRemoteVfsMutateBlocking(peerId, "rename", posixPath, targetPath = newPath)) {
             throw FileNotFoundException("Failed to rename $posixPath")
         }
@@ -302,14 +288,11 @@ class CovalDocumentsProvider : DocumentsProvider() {
         }
     }
 
-    private fun parseDocId(docId: String): Pair<String, String> {
-        val idx = docId.indexOf(':')
-        if (idx <= 0) return docId to "/"
-        return docId.substring(0, idx) to AndroidSynergyHub.normalizeSafePosixPath(docId.substring(idx + 1))
-    }
+    private fun parseDocId(docId: String): Pair<String, String> =
+        CovalSafPathHelper.parseDocId(docId, AndroidSynergyHub::normalizeSafePosixPath)
 
     private fun guessMimeType(name: String): String {
-        val ext = name.substringAfterLast('.', "").lowercase()
+        val ext = CovalSafPathHelper.extractLowercaseExtension(name)
         return if (ext.isEmpty()) "application/octet-stream"
         else MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
     }
