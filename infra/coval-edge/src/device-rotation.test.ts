@@ -274,7 +274,9 @@ describe("POST /v1/devices/rotate — zero-downtime dual-proof device key rotati
       oldDeviceId: pqcDeviceId, newDeviceId: pqcId2, newAlg: "ML-DSA-87",
       newDevicePubKeyB64: toB64(pqcSpki2), timestampMs: nowMs, nonceHex: "79".repeat(16),
       oldPopSignatureB64Url: toB64Url(pqcSigBytes), newPopSignatureB64Url: toB64Url(pqcSigBytes),
-    });
+      label: "Workstation-ML-DSA-87-Primary-Device-Rotation-Production-01",
+      reason: "scheduled_ml_dsa_87_post_quantum_identity_key_rotation_with_dual_proof_attestation_and_full_audit_trail_record_2027",
+    }, null, 2);
     assert.ok(new TextEncoder().encode(body2).byteLength > 16 * 1024, "ML-DSA-87 rotation body exceeds 16 KiB");
     const rotate87 = await worker.fetch(
       new Request(`${ORIGIN}/v1/devices/rotate`, {
