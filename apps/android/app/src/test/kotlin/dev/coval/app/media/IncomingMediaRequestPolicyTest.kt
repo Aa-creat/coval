@@ -67,10 +67,12 @@ class IncomingMediaRequestPolicyTest {
 
     @Test
     fun rejectionMatchers_guardAgainstStalePeerOrSessionNotificationTaps() {
-        assertTrue(IncomingMediaRequestPolicy.matchesPendingScreenCast("peer-a", "peer-a"))
-        assertFalse(IncomingMediaRequestPolicy.matchesPendingScreenCast("peer-b", "peer-a"))
-        assertFalse(IncomingMediaRequestPolicy.matchesPendingScreenCast(null, "peer-a"))
-        assertFalse(IncomingMediaRequestPolicy.matchesPendingScreenCast("peer-a", "   "))
+        assertTrue(IncomingMediaRequestPolicy.matchesPendingScreenCast("peer-a", "cast-1", "peer-a", "cast-1"))
+        assertTrue(IncomingMediaRequestPolicy.matchesPendingScreenCast("peer-a", "cast-1", "peer-a", ""))
+        assertFalse(IncomingMediaRequestPolicy.matchesPendingScreenCast("peer-a", "cast-2", "peer-a", "cast-1"))
+        assertFalse(IncomingMediaRequestPolicy.matchesPendingScreenCast("peer-b", "cast-1", "peer-a", "cast-1"))
+        assertFalse(IncomingMediaRequestPolicy.matchesPendingScreenCast(null, null, "peer-a", "cast-1"))
+        assertFalse(IncomingMediaRequestPolicy.matchesPendingScreenCast("peer-a", "cast-1", "   ", "cast-1"))
 
         assertTrue(IncomingMediaRequestPolicy.matchesPendingVirtualCam("peer-a", "sess-1", "peer-a", "sess-1"))
         assertTrue(IncomingMediaRequestPolicy.matchesPendingVirtualCam("peer-a", "sess-1", "peer-a", ""))

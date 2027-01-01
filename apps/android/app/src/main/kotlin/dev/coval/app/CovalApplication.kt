@@ -9,7 +9,8 @@ import dev.coval.app.security.AndroidIdentityStore
 /**
  * Application entry point ensuring persisted AndroidKeyStore identity alias is loaded
  * before any cold-start background receiver, service, or provider invokes [AndroidIdentityStore.loadOrCreate],
- * and tracking [MainActivity] foreground visibility for background media-consent notifications (#115 §4.4).
+ * and tracking [MainActivity] foreground visibility via started-instance ref-counting
+ * for background media-consent notifications (#115 §4.4).
  */
 class CovalApplication : Application() {
     override fun onCreate() {
@@ -17,21 +18,29 @@ class CovalApplication : Application() {
         AndroidIdentityStore.initialize(this)
         registerActivityLifecycleCallbacks(
             object : ActivityLifecycleCallbacks {
-                override fun onActivityResumed(activity: Activity) {
+                private var startedMainActivities = 0
+
+                override fun onActivityStarted(activity: Activity) {
                     if (activity is MainActivity) {
-                        IncomingMediaRequestNotifier.onMainActivityForegroundChanged(this@CovalApplication, true)
+                        startedMainActivities += 1
+                        if (startedMainActivities == 1) {
+                            IncomingMediaRequestNotifier.onMainActivityForegroundChanged(this@CovalApplication, true)
+                        }
                     }
                 }
 
-                override fun onActivityPaused(activity: Activity) {
+                override fun onActivityStopped(activity: Activity) {
                     if (activity is MainActivity) {
-                        IncomingMediaRequestNotifier.onMainActivityForegroundChanged(this@CovalApplication, false)
+                        startedMainActivities = (startedMainActivities - 1).coerceAtLeast(0)
+                        if (startedMainActivities == 0) {
+                            IncomingMediaRequestNotifier.onMainActivityForegroundChanged(this@CovalApplication, false)
+                        }
                     }
                 }
 
                 override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
-                override fun onActivityStarted(activity: Activity) = Unit
-                override fun onActivityStopped(activity: Activity) = Unit
+                override fun onActivityResumed(activity: Activity) = Unit
+                override fun onActivityPaused(activity: Activity) = Unit
                 override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
                 override fun onActivityDestroyed(activity: Activity) = Unit
             },

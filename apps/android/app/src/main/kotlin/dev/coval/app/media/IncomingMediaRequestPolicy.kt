@@ -83,12 +83,31 @@ object IncomingMediaRequestPolicy {
     fun parseRequestKind(raw: String?): IncomingMediaRequestKind? =
         IncomingMediaRequestKind.entries.firstOrNull { it.wireValue == raw }
 
-    fun matchesPendingScreenCast(currentPendingPeerId: String?, intentPeerId: String): Boolean {
-        val normIntent = intentPeerId.trim()
-        return normIntent.isNotEmpty() && currentPendingPeerId == normIntent
-    }
+    fun matchesPendingScreenCast(
+        currentPendingPeerId: String?,
+        currentPendingSessionId: String?,
+        intentPeerId: String,
+        intentSessionId: String,
+    ): Boolean = matchesPendingPeerAndSession(
+        currentPendingPeerId = currentPendingPeerId,
+        currentPendingSessionId = currentPendingSessionId,
+        intentPeerId = intentPeerId,
+        intentSessionId = intentSessionId,
+    )
 
     fun matchesPendingVirtualCam(
+        currentPendingPeerId: String?,
+        currentPendingSessionId: String?,
+        intentPeerId: String,
+        intentSessionId: String,
+    ): Boolean = matchesPendingPeerAndSession(
+        currentPendingPeerId = currentPendingPeerId,
+        currentPendingSessionId = currentPendingSessionId,
+        intentPeerId = intentPeerId,
+        intentSessionId = intentSessionId,
+    )
+
+    private fun matchesPendingPeerAndSession(
         currentPendingPeerId: String?,
         currentPendingSessionId: String?,
         intentPeerId: String,

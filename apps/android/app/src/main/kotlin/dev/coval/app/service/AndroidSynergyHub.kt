@@ -94,9 +94,9 @@ object AndroidSynergyHub {
     }
 
     fun unregisterSender(peerId: String, sender: (String) -> Unit) {
-        activeSenders.remove(peerId, sender); _onlinePeerIds.value = activeSenders.keys.toSet(); dev.coval.app.ime.RemoteImeRouter.onPeerDisconnected(peerId); notifyDocumentsRootsChanged()
+        activeSenders.remove(peerId, sender); _onlinePeerIds.value = activeSenders.keys.toSet(); if (!activeSenders.containsKey(peerId)) { dev.coval.app.ime.RemoteImeRouter.onPeerDisconnected(peerId); dev.coval.app.media.AndroidMediaSessionHub.onPeerDisconnected(peerId) }; notifyDocumentsRootsChanged()
     }
-    fun sendRawControl(peerId: String, json: String): Boolean = activeSenders[peerId]?.let { sender -> ioExecutor.execute { runCatching { sender(json) } }; true } ?: false
+    fun sendRawControl(peerId: String, json: String, onComplete: (() -> Unit)? = null): Boolean = activeSenders[peerId]?.let { sender -> ioExecutor.execute { try { runCatching { sender(json) } } finally { runCatching { onComplete?.invoke() } } }; true } ?: false
     fun sendControlToPeer(peerId: String, type: String, payload: JSONObject) { activeSenders[peerId]?.let { s -> val f = buildEnvelope(type, payload); ioExecutor.execute { runCatching { s(f) } } } }
     fun broadcastControlToOnlinePeers(type: String, payload: JSONObject) { if (activeSenders.isEmpty()) return; val f = buildEnvelope(type, payload); val t = activeSenders.values.toList(); ioExecutor.execute { t.forEach { s -> runCatching { s(f) } } } }
     fun publishLocalTextFromBridge(context: Context, text: String, clipSeq: Long) { if (activeSenders.isEmpty() || isBlockedSensitive(text)) return; val h = sha256Hex(text.replace("\r\n", "\n")); if (isClipHashAlreadySynced(h)) return; markClipHashSynced(context, h, true); recordDedupClipboard(h, dev.coval.app.security.AndroidDeviceInfo.getDeviceName(context), text); val p = JSONObject().put("text", text).put("sha256", h).put("sourceDeviceName", dev.coval.app.security.AndroidDeviceInfo.getDeviceName(context)).put("sourcePeerId", dev.coval.app.security.AndroidIdentityStore.loadOrCreate().deviceId).put("clipSeq", clipSeq).put("isSensitive", false); broadcastControlToOnlinePeers("clipboard_push", p) }

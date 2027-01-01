@@ -70,7 +70,7 @@ object AndroidMediaSessionHub {
         }
     }
 
-    fun sendVcamResponse(peerId: String, sessionId: String, accepted: Boolean, error: String? = null) {
+    fun sendVcamResponse(peerId: String, sessionId: String, accepted: Boolean, error: String? = null, onComplete: (() -> Unit)? = null): Boolean {
         val env = buildSignalEnvelope(
             RtcSignalPayload(
                 sessionId = sessionId.ifBlank { "vcam-${System.nanoTime()}" },
@@ -79,10 +79,10 @@ object AndroidMediaSessionHub {
                 error = error
             )
         )
-        dev.coval.app.service.AndroidSynergyHub.sendRawControl(peerId, env)
+        return dev.coval.app.service.AndroidSynergyHub.sendRawControl(peerId, env, onComplete)
     }
 
-    fun sendCastResponse(peerId: String, sessionId: String = "", accepted: Boolean, error: String? = null) {
+    fun sendCastResponse(peerId: String, sessionId: String = "", accepted: Boolean, error: String? = null, onComplete: (() -> Unit)? = null): Boolean {
         val env = buildSignalEnvelope(
             RtcSignalPayload(
                 sessionId = sessionId.ifBlank { "cast-${System.nanoTime()}" },
@@ -91,7 +91,12 @@ object AndroidMediaSessionHub {
                 error = error
             )
         )
-        dev.coval.app.service.AndroidSynergyHub.sendRawControl(peerId, env)
+        return dev.coval.app.service.AndroidSynergyHub.sendRawControl(peerId, env, onComplete)
+    }
+
+    fun onPeerDisconnected(peerId: String) {
+        if (_pendingCastRequestPeerId.value == peerId) consumePendingCastRequest()
+        if (_pendingVcamRequest.value?.peerId == peerId) consumePendingVcamRequest()
     }
 
     fun consumePendingCastRequest() {

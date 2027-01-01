@@ -3,6 +3,7 @@ package dev.coval.app.media
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Internal non-exported receiver handling explicit "Reject" actions tapped directly on
@@ -19,24 +20,31 @@ class IncomingMediaRequestActionReceiver : BroadcastReceiver() {
 
         when (kind) {
             IncomingMediaRequestKind.SCREEN_CAST -> {
-                IncomingMediaRequestNotifier.cancelScreenCastNotification(context)
                 val currentPeer = AndroidMediaSessionHub.pendingCastRequestPeerId.value
-                if (IncomingMediaRequestPolicy.matchesPendingScreenCast(currentPeer, peerId)) {
-                    val effectiveSessionId = sessionId.ifBlank {
-                        AndroidMediaSessionHub.currentPendingCastSessionId()
-                    }
-                    AndroidMediaSessionHub.consumePendingCastRequest()
-                    AndroidMediaSessionHub.sendCastResponse(
-                        peerId = peerId,
-                        sessionId = effectiveSessionId,
-                        accepted = false,
-                        error = "user_denied",
+                val currentSessionId = AndroidMediaSessionHub.currentPendingCastSessionId()
+                if (IncomingMediaRequestPolicy.matchesPendingScreenCast(
+                        currentPendingPeerId = currentPeer,
+                        currentPendingSessionId = currentSessionId,
+                        intentPeerId = peerId,
+                        intentSessionId = sessionId,
                     )
+                ) {
+                    val effectiveSessionId = sessionId.ifBlank { currentSessionId }
+                    AndroidMediaSessionHub.consumePendingCastRequest()
+                    IncomingMediaRequestNotifier.cancelScreenCastNotification(context)
+                    dispatchWithGoAsync { onComplete ->
+                        AndroidMediaSessionHub.sendCastResponse(
+                            peerId = peerId,
+                            sessionId = effectiveSessionId,
+                            accepted = false,
+                            error = "user_denied",
+                            onComplete = onComplete,
+                        )
+                    }
                 }
             }
 
             IncomingMediaRequestKind.VIRTUAL_CAM -> {
-                IncomingMediaRequestNotifier.cancelVirtualCamNotification(context)
                 val currentReq = AndroidMediaSessionHub.pendingVcamRequest.value
                 if (currentReq != null &&
                     IncomingMediaRequestPolicy.matchesPendingVirtualCam(
@@ -47,14 +55,32 @@ class IncomingMediaRequestActionReceiver : BroadcastReceiver() {
                     )
                 ) {
                     AndroidMediaSessionHub.consumePendingVcamRequest()
-                    AndroidMediaSessionHub.sendVcamResponse(
-                        peerId = currentReq.peerId,
-                        sessionId = currentReq.sessionId,
-                        accepted = false,
-                        error = "user_denied",
-                    )
+                    IncomingMediaRequestNotifier.cancelVirtualCamNotification(context)
+                    dispatchWithGoAsync { onComplete ->
+                        AndroidMediaSessionHub.sendVcamResponse(
+                            peerId = currentReq.peerId,
+                            sessionId = currentReq.sessionId,
+                            accepted = false,
+                            error = "user_denied",
+                            onComplete = onComplete,
+                        )
+                    }
                 }
             }
+        }
+    }
+
+    private fun dispatchWithGoAsync(dispatch: (onComplete: () -> Unit) -> Boolean) {
+        val pendingResult = runCatching { goAsync() }.getOrNull()
+        val finished = AtomicBoolean(false)
+        val finishOnce = {
+            if (finished.compareAndSet(false, true)) {
+                runCatching { pendingResult?.finish() }
+            }
+        }
+        val enqueued = runCatching { dispatch(finishOnce) }.getOrDefault(false)
+        if (!enqueued) {
+            finishOnce()
         }
     }
 
