@@ -20,7 +20,7 @@ describe("device-registry-http helpers", () => {
 
   it("sanitizes rate keys and extracts client IP or anonymous fallback", () => {
     assert.equal(sanitizeRateKey(" 2001:db8::1 ", "fallback"), "2001:db8::1");
-    assert.equal(sanitizeRateKey("user name\r\n!#$", "fallback"), "user_name____");
+    assert.equal(sanitizeRateKey("user name\r\n!#$", "fallback"), "user_name_____");
     assert.equal(sanitizeRateKey("   ", "fallback"), "fallback");
     assert.equal(sanitizeRateKey("a".repeat(200), "fallback").length, 120);
 
