@@ -26,12 +26,15 @@ public sealed class PeerIdentityRotationBroadcastTests
         var handler = new DelegateHandler(async (req, ct) =>
         {
             string body = await req.Content!.ReadAsStringAsync(ct);
-            EdgeRotateDeviceRequest parsed = JsonSerializer.Deserialize(body, CovalJsonContext.Default.EdgeRotateDeviceRequest)!;
-            newDeviceId = parsed.NewDeviceId;
+            using var doc = JsonDocument.Parse(body);
+            string parsedOldId = doc.RootElement.GetProperty("oldDeviceId").GetString()!;
+            string parsedNewId = doc.RootElement.GetProperty("newDeviceId").GetString()!;
+            string parsedNewAlg = doc.RootElement.GetProperty("newAlg").GetString()!;
+            newDeviceId = parsedNewId;
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(
-                    $$"""{"ok":true,"oldDeviceId":"{{parsed.OldDeviceId}}","newDeviceId":"{{parsed.NewDeviceId}}","alg":"{{parsed.NewAlg}}"}""",
+                    $$"""{"ok":true,"oldDeviceId":"{{parsedOldId}}","newDeviceId":"{{parsedNewId}}","alg":"{{parsedNewAlg}}"}""",
                     Encoding.UTF8,
                     "application/json"),
             };
@@ -87,7 +90,8 @@ public sealed class PeerIdentityRotationBroadcastTests
         Assert.True(peerOutcome.Result.PreservedPairSecret);
         Assert.False(remoteTrust.IsTrusted(oldDeviceId));
         Assert.True(remoteTrust.IsTrusted(newDeviceId!));
-        Assert.Equal(pairSecret, remoteTrust.GetPairSecretHex(newDeviceId!));
+        Assert.True(remoteTrust.TryGetPairSecret(newDeviceId!, out byte[] migratedSecret));
+        Assert.Equal(pairSecret, Convert.ToHexString(migratedSecret).ToLowerInvariant());
     }
 
     [Fact]
@@ -117,11 +121,14 @@ public sealed class PeerIdentityRotationBroadcastTests
         var okHandler = new DelegateHandler(async (req, ct) =>
         {
             string body = await req.Content!.ReadAsStringAsync(ct);
-            EdgeRotateDeviceRequest parsed = JsonSerializer.Deserialize(body, CovalJsonContext.Default.EdgeRotateDeviceRequest)!;
+            using var doc = JsonDocument.Parse(body);
+            string parsedOldId = doc.RootElement.GetProperty("oldDeviceId").GetString()!;
+            string parsedNewId = doc.RootElement.GetProperty("newDeviceId").GetString()!;
+            string parsedNewAlg = doc.RootElement.GetProperty("newAlg").GetString()!;
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(
-                    $$"""{"ok":true,"oldDeviceId":"{{parsed.OldDeviceId}}","newDeviceId":"{{parsed.NewDeviceId}}","alg":"{{parsed.NewAlg}}"}""",
+                    $$"""{"ok":true,"oldDeviceId":"{{parsedOldId}}","newDeviceId":"{{parsedNewId}}","alg":"{{parsedNewAlg}}"}""",
                     Encoding.UTF8,
                     "application/json"),
             };
