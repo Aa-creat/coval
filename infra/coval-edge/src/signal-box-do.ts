@@ -366,6 +366,7 @@ export class SignalBoxDO {
         : nowMs + RELAY_IDLE_TTL_MS;
     this.relayExpiresAtMs = nextAlarm;
     this.alarmArmed = true;
+    await this.state.storage.put?.(STORAGE_RELAY_EXPIRES_KEY, nextAlarm);
     await this.state.storage.setAlarm(nextAlarm);
   }
 }

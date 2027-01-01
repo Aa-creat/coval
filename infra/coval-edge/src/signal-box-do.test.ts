@@ -318,3 +318,46 @@ test("SignalBoxDO rejects invalid role on signal WebSocket upgrade, falls back t
     assert.equal(mock.kv.size, 0);
   });
 });
+
+test("SignalBoxDO alarm persists relay expiry across hibernation and closes idle relay sockets at deadline", async () => {
+  await withMockWebSocketPair(async (created) => {
+    const origNow = Date.now;
+    let fakeNow = 2_000_000;
+    Date.now = () => fakeNow;
+    try {
+      const mock = createPersistentMockState();
+      const box = new SignalBoxDO(mock.state);
+
+      const relayRes = await box.fetch(
+        new Request("https://edge.coval.dev/v1/relay/r-hib", {
+          headers: { Upgrade: "websocket" },
+        }),
+      );
+      assert.equal(relayRes.status, 101);
+      assert.equal(created.length, 1);
+
+      // Simulate hibernation where persisted relay expiry is absent prior to alarm().
+      mock.kv.delete("relay:expiresAtMs");
+      const awakenedBox = new SignalBoxDO(mock.state);
+      await awakenedBox.alarm();
+
+      const expectedDeadline = fakeNow + 5 * 60_000;
+      assert.equal(mock.kv.get("relay:expiresAtMs"), expectedDeadline);
+      assert.equal(mock.alarms[mock.alarms.length - 1], expectedDeadline);
+      assert.equal(created[0].closed.length, 0);
+
+      // Simulate another hibernation cycle; at deadline, alarm() must close the idle relay socket.
+      const hibernatedBox = new SignalBoxDO(mock.state);
+      fakeNow = expectedDeadline + 1;
+      await hibernatedBox.alarm();
+
+      assert.equal(
+        created[0].closed.some((c) => c.code === 1001 && c.reason === "relay_idle_timeout"),
+        true,
+      );
+      assert.equal(mock.kv.size, 0);
+    } finally {
+      Date.now = origNow;
+    }
+  });
+});
