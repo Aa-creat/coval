@@ -1,13 +1,16 @@
 package dev.coval.app.security
 
 import android.content.Context
+import dev.coval.app.service.AndroidSynergyHub
 import dev.coval.core.transport.CryptoNegotiationResult
 import dev.coval.core.transport.IdentityRotateControlOutcome
 import dev.coval.core.transport.IdentityRotationApplyResult
 import dev.coval.core.transport.IdentityRotationCodec
+import dev.coval.core.transport.IdentityRotationPayload
 import dev.coval.core.transport.PeerCryptoControlHandler
 import dev.coval.core.transport.PqcRuntimeProviderRegistry
 import dev.coval.core.transport.QuickPairTrustStore
+import org.json.JSONObject
 import java.util.Locale
 
 /**
@@ -31,6 +34,14 @@ object AndroidIdentityRotationRuntime {
     fun negotiatePeerCapabilities(remoteCapabilitiesJson: String?): CryptoNegotiationResult =
         PeerCryptoControlHandler(QuickPairTrustStore(), providerRegistry)
             .negotiateHelloCapabilities(remoteCapabilitiesJson)
+
+    fun broadcastLocalRotation(payload: IdentityRotationPayload) {
+        val payloadObj = JSONObject(IdentityRotationCodec.toJson(payload))
+        AndroidSynergyHub.broadcastControlToOnlinePeers(
+            PeerCryptoControlHandler.IDENTITY_ROTATE_ENVELOPE_TYPE,
+            payloadObj,
+        )
+    }
 
     fun handleIncomingRotate(
         context: Context,

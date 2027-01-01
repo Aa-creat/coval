@@ -46,6 +46,9 @@ object AndroidDeviceKeyRotator {
             },
             label = AndroidDeviceInfo.getDeviceName(),
             reason = reason,
+            onPeerRotationSigned = { payload ->
+                AndroidIdentityRotationRuntime.broadcastLocalRotation(payload)
+            },
         )
 
         if (outcome.ok) {

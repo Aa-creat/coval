@@ -1,7 +1,10 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
 using Coval.Core.Doorbell;
+using Coval.Core.Protocol;
 using Coval.Core.Security;
+using Coval.Core.Session;
 using Coval.Platform.Windows;
 
 namespace Coval.App;
@@ -12,13 +15,23 @@ namespace Coval.App;
 /// </summary>
 internal static class WindowsDeviceKeyRotator
 {
+    public static ControlEnvelope BuildIdentityRotateEnvelope(IdentityRotationPayload payload)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        long nowMono = MonotonicClock.NowMs();
+        string suffix = Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant();
+        JsonElement payloadEl = JsonSerializer.SerializeToElement(payload, CovalJsonContext.Default.IdentityRotationPayload);
+        return new ControlEnvelope(5, $"idrot-{nowMono}-{suffix}", null, nowMono, PeerCryptoControlHandler.IdentityRotateEnvelopeType, payloadEl);
+    }
+
     public static async Task<(EdgeRotateDeviceOutcome Outcome, DeviceIdentity? CommittedIdentity)> RotateAsync(
         EdgeDeviceKeyRotationOrchestrator orchestrator,
         DeviceIdentity currentIdentity,
         string baseUrl,
         string dataDir,
         string? reason,
-        CancellationToken ct)
+        CancellationToken ct,
+        Action<IdentityRotationPayload>? onPeerRotationSigned = null)
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
         ArgumentNullException.ThrowIfNull(currentIdentity);
@@ -54,7 +67,8 @@ internal static class WindowsDeviceKeyRotator
                 },
                 label: Environment.MachineName,
                 reason: reason,
-                ct: ct).ConfigureAwait(false);
+                ct: ct,
+                onPeerRotationSigned: onPeerRotationSigned).ConfigureAwait(false);
 
             return (outcome, committed);
         }

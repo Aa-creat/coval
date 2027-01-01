@@ -30,7 +30,8 @@ public sealed class EdgeDeviceKeyRotationOrchestrator
         Action rollbackStagedKey,
         string? label = null,
         string? reason = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        Action<IdentityRotationPayload>? onPeerRotationSigned = null)
     {
         ArgumentNullException.ThrowIfNull(oldKey);
         ArgumentNullException.ThrowIfNull(stageNewKey);
@@ -80,8 +81,36 @@ public sealed class EdgeDeviceKeyRotationOrchestrator
             }
 
             remoteAccepted = true;
+            IdentityRotationPayload? peerRotation = null;
+            if (onPeerRotationSigned is not null)
+            {
+                try
+                {
+                    string peerNonceHex = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+                    peerRotation = IdentityRotationCoordinator.CreateSignedRotation(
+                        oldProvider: oldProvider,
+                        newProvider: newProvider,
+                        issuedAtMs: _clockMs(),
+                        nonceHex: peerNonceHex);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    peerRotation = null;
+                }
+            }
+
             commitStagedKey();
             staged = false;
+            if (peerRotation is not null)
+            {
+                try
+                {
+                    onPeerRotationSigned?.Invoke(peerRotation);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                }
+            }
             return outcome;
         }
         catch
