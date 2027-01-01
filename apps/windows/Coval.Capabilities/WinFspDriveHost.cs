@@ -80,6 +80,42 @@ public sealed class WinFspDriveHost : IDisposable
         _changeTracker.NotifyDirectoryChanged(peerId, normDir);
     }
 
+    /// <summary>
+    /// Deduplicated invalidation after a remote <c>vfs_mutate</c> succeeds: invalidates <paramref name="changedParent"/>
+    /// once when provided, and skips redundant parent-directory invalidation for <paramref name="path"/> or
+    /// <paramref name="targetPath"/> when their parent already matches <paramref name="changedParent"/> (still evicting
+    /// exact-path CVDT block cache entries).
+    /// </summary>
+    public void NotifyRemoteMutationResult(string peerId, string path, string? targetPath, string? changedParent)
+    {
+        if (string.IsNullOrWhiteSpace(peerId)) return;
+        string? normChangedParent = string.IsNullOrWhiteSpace(changedParent)
+            ? null
+            : VfsChangeTracker.NormalizePosix(changedParent);
+        if (normChangedParent is not null)
+        {
+            NotifyRemoteDirectoryChanged(peerId, normChangedParent);
+        }
+        NotifyMutatedPathIfNeeded(peerId, path, normChangedParent);
+        if (!string.IsNullOrWhiteSpace(targetPath))
+        {
+            NotifyMutatedPathIfNeeded(peerId, targetPath, normChangedParent);
+        }
+    }
+
+    private void NotifyMutatedPathIfNeeded(string peerId, string posixPath, string? alreadyInvalidatedParent)
+    {
+        if (string.IsNullOrWhiteSpace(posixPath)) return;
+        string norm = VfsChangeTracker.NormalizePosix(posixPath);
+        if (alreadyInvalidatedParent is not null &&
+            string.Equals(VfsChangeTracker.GetParentPosix(norm), alreadyInvalidatedParent, StringComparison.Ordinal))
+        {
+            _fsClient.InvalidatePathCache(peerId, norm);
+            return;
+        }
+        NotifyRemoteChange(peerId, norm);
+    }
+
     internal void RegisterVolumeForTesting(string peerId, WinFspDeviceVolume volume) =>
         _volumes[peerId] = volume;
 
@@ -87,23 +123,23 @@ public sealed class WinFspDriveHost : IDisposable
 
     private void OnChangeBatchInvalidated(string peerId, IReadOnlyList<string> changedDirs)
     {
+        // Directory cache invalidation already ran synchronously in NotifyRemoteChange /
+        // NotifyRemoteDirectoryChanged; this coalesced callback only emits Shell refresh notifications
+        // so freshly fetched cache entries and path-mapper entries are preserved before ResolvePosixToDrivePath.
+        if (!_enableShellNotify || !OperatingSystem.IsWindows()) return;
         if (!_volumes.TryGetValue(peerId, out var vol)) return;
         foreach (string dir in changedDirs)
         {
-            vol.NotifyRemoteDirectoryChanged(dir);
-            if (_enableShellNotify && OperatingSystem.IsWindows())
+            try
             {
-                try
-                {
-                    string drivePath = vol.ResolvePosixToDrivePath(dir);
-                    CldApiNative.SHChangeNotifyPath(
-                        CldApiNative.SHCNE_UPDATEDIR,
-                        CldApiNative.SHCNF_PATHW | CldApiNative.SHCNF_FLUSHNOWAIT,
-                        drivePath,
-                        null);
-                }
-                catch { }
+                string drivePath = vol.ResolvePosixToDrivePath(dir);
+                CldApiNative.SHChangeNotifyPath(
+                    CldApiNative.SHCNE_UPDATEDIR,
+                    CldApiNative.SHCNF_PATHW | CldApiNative.SHCNF_FLUSHNOWAIT,
+                    drivePath,
+                    null);
             }
+            catch { }
         }
     }
 

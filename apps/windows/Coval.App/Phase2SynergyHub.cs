@@ -176,7 +176,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
                 break;
             case "vfs_mutate": await HandleIncomingVfsMutateAsync(sendReply, env, ct).ConfigureAwait(false); break;
             case "vfs_mutate_result":
-                if (env.ReplyTo is not null && _pendingVfsMutate.TryRemove(env.ReplyTo, out var mutTcs) && env.Payload.Deserialize(Phase2JsonContext.Default.VfsMutateResultPayload) is { } mutRes) { if (mutRes.Ok && !string.IsNullOrWhiteSpace(mutRes.ChangedParent)) _winFspHost.NotifyRemoteDirectoryChanged(peerId, mutRes.ChangedParent); mutTcs.TrySetResult(mutRes); }
+                if (env.Payload.Deserialize(Phase2JsonContext.Default.VfsMutateResultPayload) is { } mutRes) { if (env.ReplyTo is not null && _pendingVfsMutate.TryRemove(env.ReplyTo, out var mutTcs)) mutTcs.TrySetResult(mutRes); else if (mutRes.Ok && !string.IsNullOrWhiteSpace(mutRes.ChangedParent)) _winFspHost.NotifyRemoteDirectoryChanged(peerId, mutRes.ChangedParent); }
                 break;
         }
     }
@@ -408,8 +408,8 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
 
     private async Task<bool> RequestRemoteVfsMutateAsync(string peerId, VfsMutateRequestPayload req)
     {
-        if ((await SendVfsRpcAsync(peerId, "vfmq", "vfs_mutate", JsonSerializer.SerializeToElement(req, Phase2JsonContext.Default.VfsMutateRequestPayload), _pendingVfsMutate).ConfigureAwait(false))?.Ok != true) return false;
-        _winFspHost.NotifyRemoteChange(peerId, req.Path); if (!string.IsNullOrWhiteSpace(req.TargetPath)) _winFspHost.NotifyRemoteChange(peerId, req.TargetPath); return true;
+        if ((await SendVfsRpcAsync(peerId, "vfmq", "vfs_mutate", JsonSerializer.SerializeToElement(req, Phase2JsonContext.Default.VfsMutateRequestPayload), _pendingVfsMutate).ConfigureAwait(false)) is not { Ok: true } res) return false;
+        _winFspHost.NotifyRemoteMutationResult(peerId, req.Path, req.TargetPath, res.ChangedParent); return true;
     }
     public string GetSynergyFeedSignature() { lock (_clipLock) { PruneExpiredClipboardsLocked(); return _feedVersion.ToString(); } }
 
