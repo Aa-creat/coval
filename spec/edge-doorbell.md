@@ -41,9 +41,10 @@
   3. **15 分钟原子冷却**：检查内存 `lastWakeAtMs`；若 `now - lastWakeAtMs < 900_000`（15 分钟），返回 HTTP `429 Too Many Requests`（保护目标手机不被 Android 14–16 系统判定滥用高优 FCM 而静默降级）；
   4. 调用 FCM HTTP v1 API 下发 `android.priority = "HIGH"` 的纯 Data Message（不含 `notification` 字段），并更新 `lastWakeAtMs = now`。
 
-### 2.3 `POST /v1/signal/{rendezvousId}` & `GET /v1/signal/{rendezvousId}` — 路由至 `SignalBoxDO`
+### 2.3 `POST /v1/signal/{rendezvousId}` & `GET /v1/signal/{rendezvousId}`（含 WebSocket 即时推送）— 路由至 `SignalBoxDO`
 - `rendezvousId` 由互信双方按 `SHA-256("coval-rv-v5" || pairKey || timeBucket)` 派生。
-- `SignalBoxDO` 仅在纯内存字典中暂存 `offerBlob` 与 `answerBlob`（单条上限 `16 KiB` 密文），首次写入时注册 **`30 秒` Durable Object Alarm**；双方取走信令或满 30 秒 Alarm 触发时，立即清空内存引用自毁。
+- `SignalBoxDO` 暂存 `offerBlob` 与 `answerBlob`（单条上限 `16 KiB` 密文），首次写入时注册 **`30 秒` Durable Object Alarm**；双方取走信令或满 30 秒 Alarm 触发时，立即清空存储自毁（`deleteAll()`）。
+- **WebSocket 信令即时推送（零轮询）**：客户端可携带 `Upgrade: websocket` 发起 `GET /v1/signal/{rendezvousId}?role=offer|answer` 订阅目标角色信令。若目标信令已存在，服务端立即通过 WebSocket 推送 `{"role","blob"}`、删除密文并以 `1000 (signal_delivered)` 关闭；否则挂起等待，待对端 `POST /v1/signal/{rendezvousId}` 写入同角色信令时直接实时推送并返回 `200 {"status":"pushed","role"}`（若推送失败则自动回退暂存，30 秒超时则以 `1001 (signal_timeout)` 关闭并回收）。同时保持传统 HTTP `GET` 轮询 100% 向下兼容。
 
 ### 2.4 `GET /health`、`GET/POST /v1/turn-credentials` 与 `GET /v1/relay/{roomId}`（WSS 443 中继）
 - **`GET /health`**：需携带 `Authorization: Bearer <EDGE_ISSUE_TOKEN>`，返回 `200 OK` JSON 健康状态（无持久化读取）。
