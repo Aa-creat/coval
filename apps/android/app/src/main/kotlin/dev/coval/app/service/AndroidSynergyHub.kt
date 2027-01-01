@@ -19,7 +19,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
-import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -54,8 +53,7 @@ object AndroidSynergyHub {
 
     @Volatile private var appContext: Context? = null
     @Volatile private var clipListenerRegistered = false
-    @Volatile private var lastSyncedClipHash: String = ""
-    private val syncedClipHashes = LinkedHashSet<String>()
+    private val syncedClipRing = SyncedClipHashRing()
     private const val CLIP_PREF_NAME = "coval_clipboard_sync"
     private const val KEY_LAST_SYNCED_HASH = "last_synced_hash"
 
@@ -70,10 +68,10 @@ object AndroidSynergyHub {
         val ctx = context.applicationContext
         appContext = ctx
         dev.coval.app.security.AndroidDeviceInfo.init(ctx); dev.coval.app.ime.CovalGboardBridgeSecurity.init(ctx)
-        if (lastSyncedClipHash.isEmpty()) {
+        if (syncedClipRing.lastSyncedHash.isEmpty()) {
             val saved = ctx.getSharedPreferences(CLIP_PREF_NAME, Context.MODE_PRIVATE)
                 .getString(KEY_LAST_SYNCED_HASH, "").orEmpty()
-            if (saved.isNotEmpty()) markClipHashSynced(ctx, saved, persist = false)
+            syncedClipRing.restoreIfEmpty(saved)
         }
         if (!clipListenerRegistered) {
             clipListenerRegistered = true
@@ -378,15 +376,10 @@ object AndroidSynergyHub {
         } else dev.coval.app.ime.RemoteImeRouter.onRemoteClipboardImageReceived(peerId, bytes, imgMime, clipSeq)
     }
 
-    private fun isClipHashAlreadySynced(hash: String): Boolean = synchronized(syncedClipHashes) {
-        hash == lastSyncedClipHash || syncedClipHashes.contains(hash)
-    }
+    private fun isClipHashAlreadySynced(hash: String): Boolean = syncedClipRing.isSynced(hash)
 
     private fun markClipHashSynced(context: Context, hash: String, persist: Boolean) {
-        synchronized(syncedClipHashes) {
-            lastSyncedClipHash = hash; syncedClipHashes.remove(hash); syncedClipHashes.add(hash)
-            while (syncedClipHashes.size > 64) syncedClipHashes.remove(syncedClipHashes.iterator().next())
-        }
+        syncedClipRing.markSynced(hash)
         if (persist) runCatching { context.getSharedPreferences(CLIP_PREF_NAME, Context.MODE_PRIVATE).edit().putString(KEY_LAST_SYNCED_HASH, hash).apply() }
     }
 
@@ -418,27 +411,22 @@ object AndroidSynergyHub {
     }
 
     private fun recordDedupClipboard(contentHash: String, deviceName: String, text: String, imageBytes: ByteArray? = null) {
-        val preview = text.replace('\r', ' ').replace('\n', ' ').trim().let { if (it.length > 140) it.take(140) + "..." else it }
         val nowWall = System.currentTimeMillis()
         val nowMono = SystemClock.elapsedRealtime()
         val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(nowWall))
+        val incoming = DeviceClipboardState(contentHash, deviceName, ClipboardDedupHistory.formatPreview(text), text, time, nowWall, imageBytes, nowMono)
         synchronized(clipItemsList) {
-            clipItemsList.removeAll { it.deviceKey == contentHash || (nowMono - it.createdAtMonoMs) > 86_400_000L }
-            clipItemsList.add(0, DeviceClipboardState(contentHash, deviceName, preview, text, time, nowWall, imageBytes, nowMono))
-            while (clipItemsList.size > 50) clipItemsList.removeAt(clipItemsList.lastIndex)
-            var imgBytes = 0L; for (i in clipItemsList.indices) { val b = clipItemsList[i].imageBytes ?: continue; if (imgBytes + b.size > 48L * 1024 * 1024) clipItemsList[i] = clipItemsList[i].copy(imageBytes = null) else imgBytes += b.size }
-            _deviceClipboards.value = clipItemsList.toList()
+            val pruned = ClipboardDedupHistory.pruneAndPrepend(clipItemsList, incoming, nowMono)
+            clipItemsList.clear()
+            clipItemsList.addAll(pruned)
+            _deviceClipboards.value = pruned
         }
     }
 
-    private fun sha256BytesHex(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-
-    private fun isBlockedSensitive(text: String): Boolean =
-        text.contains("-----BEGIN ") && text.contains("PRIVATE KEY-----")
-
+    private fun sha256BytesHex(bytes: ByteArray): String = ClipboardDedupHistory.sha256BytesHex(bytes)
+    private fun isBlockedSensitive(text: String): Boolean = ClipboardDedupHistory.isBlockedSensitive(text)
     fun normalizeSafePosixPath(rawPath: String?): String = CovalSafPathHelper.normalizePosixPath(rawPath)
-    private fun sha256Hex(text: String): String = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    private fun sha256Hex(text: String): String = ClipboardDedupHistory.sha256Hex(text)
     private fun buildEnvelope(type: String, payload: JSONObject, explicitId: String? = null, replyTo: String? = null): String =
         JSONObject().apply { put("v", 5); put("id", explicitId ?: "syn-%08d".format(msgSeq.incrementAndGet())); if (!replyTo.isNullOrBlank()) put("replyTo", replyTo); put("monoMs", SystemClock.elapsedRealtime()); put("type", type); put("payload", payload) }.toString()
 }
