@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Coval.Core.Security;
 
 namespace Coval.Core.Protocol;
 
@@ -45,9 +46,12 @@ public sealed record DiagnosticEvent(
     WriteIndented = false)]
 [JsonSerializable(typeof(ControlEnvelope))]
 [JsonSerializable(typeof(CapabilityManifest))]
+[JsonSerializable(typeof(CryptoCapabilities))]
 [JsonSerializable(typeof(DiagnosticEvent))]
 [JsonSerializable(typeof(HelloPayload))]
 [JsonSerializable(typeof(HelloAckPayload))]
+[JsonSerializable(typeof(IdentityRotationPayload))]
+[JsonSerializable(typeof(IdentityRotateAckPayload))]
 [JsonSerializable(typeof(SasCommitPayload))]
 [JsonSerializable(typeof(SasReplyNoncePayload))]
 [JsonSerializable(typeof(SasRevealPayload))]
