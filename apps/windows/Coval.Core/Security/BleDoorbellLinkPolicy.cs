@@ -1,5 +1,3 @@
-using System.Collections.Concurrent;
-
 namespace Coval.Core.Security;
 
 /// <summary>
@@ -17,6 +15,8 @@ public static class BleDoorbellLinkPolicy
 
     public const int MaxBackoffStreak = 5;
     public const long BaseBackoffDelayMs = 15_000L;
+    // Upper safety cap preserved from WindowsBleDoorbellClient; with MaxBackoffStreak = 5
+    // and BaseBackoffDelayMs = 15_000L, the effective streak-5 delay is 240_000L ms (15s * 2^4).
     public const long MaxBackoffDelayMs = 300_000L;
 
     /// <summary>
@@ -73,34 +73,51 @@ public static class BleDoorbellLinkPolicy
 
 /// <summary>
 /// Thread-safe per-key exponential reconnect backoff tracker with injectable monotonic clock.
+/// All state transitions and clock reads execute atomically under a single lock so
+/// concurrent <see cref="RecordFailure"/>, <see cref="Reset"/>, <see cref="IsInBackoff"/>,
+/// and <see cref="TryPropagateActiveBackoff"/> calls remain mutually consistent.
 /// </summary>
 public sealed class BleDoorbellBackoffTracker
 {
     private readonly Func<long> _clockMs;
-    private readonly ConcurrentDictionary<string, long> _retryAfterMs = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, int> _failStreak = new(StringComparer.Ordinal);
+    private readonly object _sync = new();
+    private readonly Dictionary<string, long> _retryAfterMs = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _failStreak = new(StringComparer.Ordinal);
 
     public BleDoorbellBackoffTracker(Func<long>? clockMs = null)
     {
         _clockMs = clockMs ?? (() => Environment.TickCount64);
     }
 
-    public bool IsInBackoff(string key) =>
-        _retryAfterMs.TryGetValue(key, out long nextAllowed) && _clockMs() < nextAllowed;
+    public bool IsInBackoff(string key)
+    {
+        lock (_sync)
+        {
+            return _retryAfterMs.TryGetValue(key, out long nextAllowed) && _clockMs() < nextAllowed;
+        }
+    }
 
     public long RecordFailure(string key)
     {
-        int streak = _failStreak.AddOrUpdate(key, 1, (_, prev) => Math.Min(prev + 1, BleDoorbellLinkPolicy.MaxBackoffStreak));
-        long delayMs = BleDoorbellLinkPolicy.ComputeBackoffDelayMs(streak);
-        long retryAt = _clockMs() + delayMs;
-        _retryAfterMs[key] = retryAt;
-        return retryAt;
+        lock (_sync)
+        {
+            int nextStreak = _failStreak.TryGetValue(key, out int prev)
+                ? Math.Min(prev + 1, BleDoorbellLinkPolicy.MaxBackoffStreak)
+                : 1;
+            _failStreak[key] = nextStreak;
+            long retryAt = _clockMs() + BleDoorbellLinkPolicy.ComputeBackoffDelayMs(nextStreak);
+            _retryAfterMs[key] = retryAt;
+            return retryAt;
+        }
     }
 
     public void Reset(string key)
     {
-        _retryAfterMs.TryRemove(key, out _);
-        _failStreak.TryRemove(key, out _);
+        lock (_sync)
+        {
+            _retryAfterMs.Remove(key);
+            _failStreak.Remove(key);
+        }
     }
 
     /// <summary>
@@ -109,11 +126,14 @@ public sealed class BleDoorbellBackoffTracker
     /// </summary>
     public bool TryPropagateActiveBackoff(string sourceKey, string targetKey)
     {
-        if (_retryAfterMs.TryGetValue(sourceKey, out long retryAt) && _clockMs() < retryAt)
+        lock (_sync)
         {
-            _retryAfterMs[targetKey] = retryAt;
-            return true;
+            if (_retryAfterMs.TryGetValue(sourceKey, out long retryAt) && _clockMs() < retryAt)
+            {
+                _retryAfterMs[targetKey] = retryAt;
+                return true;
+            }
+            return false;
         }
-        return false;
     }
 }

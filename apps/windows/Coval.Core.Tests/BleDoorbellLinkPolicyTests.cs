@@ -93,4 +93,37 @@ public sealed class BleDoorbellLinkPolicyTests
         Assert.False(tracker.IsInBackoff("addr:1"));
         Assert.Equal(nowMs + 15_000L, tracker.RecordFailure("addr:1"));
     }
+
+    [Fact]
+    public async Task BackoffTracker_ConcurrentFailuresAndResetsStayConsistent()
+    {
+        long nowMs = 10_000L;
+        var tracker = new BleDoorbellBackoffTracker(() => Volatile.Read(ref nowMs));
+        using var gate = new ManualResetEventSlim(false);
+
+        var tasks = Enumerable.Range(0, 8).Select(i => Task.Run(() =>
+        {
+            gate.Wait();
+            for (int iter = 0; iter < 50; iter++)
+            {
+                if ((i + iter) % 3 == 0)
+                {
+                    tracker.Reset("peer:race");
+                }
+                else
+                {
+                    tracker.RecordFailure("peer:race");
+                    _ = tracker.IsInBackoff("peer:race");
+                    _ = tracker.TryPropagateActiveBackoff("peer:race", "peer:mirror");
+                }
+            }
+        })).ToArray();
+
+        gate.Set();
+        await Task.WhenAll(tasks);
+
+        tracker.Reset("peer:race");
+        Assert.False(tracker.IsInBackoff("peer:race"));
+        Assert.Equal(nowMs + BleDoorbellLinkPolicy.BaseBackoffDelayMs, tracker.RecordFailure("peer:race"));
+    }
 }
