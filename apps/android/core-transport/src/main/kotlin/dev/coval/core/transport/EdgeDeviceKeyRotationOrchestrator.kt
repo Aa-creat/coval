@@ -5,6 +5,7 @@ import java.security.PrivateKey
 import java.security.SecureRandom
 import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
+import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -140,7 +141,9 @@ class EdgeDeviceKeyRotationOrchestrator(
                         issuedAtMs = clockMs(),
                         nonceHex = nonceHex,
                     )
-                } catch (_: Throwable) {
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
                     null
                 }
             } else {
@@ -150,7 +153,12 @@ class EdgeDeviceKeyRotationOrchestrator(
             commitStagedKey()
             staged = false
             if (peerRotation != null && onPeerRotationSigned != null) {
-                try { onPeerRotationSigned(peerRotation) } catch (_: Throwable) {}
+                try {
+                    onPeerRotationSigned(peerRotation)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                }
             }
             return outcome
         } catch (ex: Throwable) {

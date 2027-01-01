@@ -93,7 +93,7 @@ public sealed class EdgeDeviceKeyRotationOrchestrator
                         issuedAtMs: _clockMs(),
                         nonceHex: peerNonceHex);
                 }
-                catch
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     peerRotation = null;
                 }
@@ -103,7 +103,13 @@ public sealed class EdgeDeviceKeyRotationOrchestrator
             staged = false;
             if (peerRotation is not null)
             {
-                try { onPeerRotationSigned?.Invoke(peerRotation); } catch { }
+                try
+                {
+                    onPeerRotationSigned?.Invoke(peerRotation);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                }
             }
             return outcome;
         }

@@ -95,7 +95,7 @@ public sealed class PeerIdentityRotationBroadcastTests
     }
 
     [Fact]
-    public async Task RotateEs256_PeerBroadcastCallbackThrows_DoesNotFailCommittedRotation()
+    public async Task RotateEs256_PeerSigningOrBroadcastThrows_StillCommitsLocalKey()
     {
         using ECDsa oldKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var handler = new DelegateHandler(async (req, ct) =>
@@ -114,8 +114,30 @@ public sealed class PeerIdentityRotationBroadcastTests
             };
         });
         using var http = new HttpClient(handler);
-        var orchestrator = new EdgeDeviceKeyRotationOrchestrator(new EdgeAccountDirectoryClient(http));
 
+        // Case 1: peer rotation signing throws after Edge accepts -> still commits local key, skips callback.
+        int clockCalls = 0;
+        var signingFailOrchestrator = new EdgeDeviceKeyRotationOrchestrator(
+            new EdgeAccountDirectoryClient(http),
+            () => ++clockCalls >= 3
+                ? throw new InvalidOperationException("simulated peer signing failure")
+                : 1_780_000_000_000L);
+        bool signingFailCommitted = false;
+        int signingFailCallbackCount = 0;
+        EdgeRotateDeviceOutcome signingFailOutcome = await signingFailOrchestrator.RotateEs256Async(
+            baseUrl: TestBaseUrl,
+            oldKey: oldKey,
+            stageNewKey: () => ECDsa.Create(ECCurve.NamedCurves.nistP256),
+            commitStagedKey: () => signingFailCommitted = true,
+            rollbackStagedKey: () => { },
+            onPeerRotationSigned: _ => signingFailCallbackCount++);
+
+        Assert.True(signingFailOutcome.Ok);
+        Assert.True(signingFailCommitted);
+        Assert.Equal(0, signingFailCallbackCount);
+
+        // Case 2: broadcast callback throws after local commit -> still returns Ok.
+        var orchestrator = new EdgeDeviceKeyRotationOrchestrator(new EdgeAccountDirectoryClient(http));
         bool committed = false;
         bool callbackInvoked = false;
         EdgeRotateDeviceOutcome outcome = await orchestrator.RotateEs256Async(

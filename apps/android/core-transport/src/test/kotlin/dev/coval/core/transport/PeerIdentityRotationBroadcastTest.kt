@@ -85,7 +85,7 @@ class PeerIdentityRotationBroadcastTest {
     }
 
     @Test
-    fun rotateEs256_PeerBroadcastCallbackThrows_DoesNotFailCommittedRotation() {
+    fun rotateEs256_PeerSigningOrBroadcastThrows_StillCommitsLocalKey() {
         val oldKp = generateEcP256()
         val transport = EdgeDirectoryHttpTransport { _, _, _, bodyBytes ->
             val req = json.decodeFromString(EdgeRotateDeviceRequest.serializer(), bodyBytes!!.toString(Charsets.UTF_8))
@@ -94,8 +94,36 @@ class PeerIdentityRotationBroadcastTest {
                 """{"ok":true,"oldDeviceId":"${req.oldDeviceId}","newDeviceId":"${req.newDeviceId}","alg":"${req.newAlg}"}""",
             )
         }
-        val orchestrator = EdgeDeviceKeyRotationOrchestrator(EdgeAccountDirectoryClient(transport = transport))
 
+        // Case 1: peer rotation signing throws after Edge accepts -> still commits local key, skips callback.
+        var clockCalls = 0
+        val signingFailOrchestrator = EdgeDeviceKeyRotationOrchestrator(
+            EdgeAccountDirectoryClient(transport = transport),
+            clockMs = {
+                if (++clockCalls >= 3) throw IllegalStateException("simulated peer signing failure")
+                1_780_000_000_000L
+            },
+        )
+        var signingFailCommitted = false
+        var signingFailCallbackCount = 0
+        val signingFailOutcome = signingFailOrchestrator.rotateEs256(
+            baseUrl = testBaseUrl,
+            oldPrivateKey = oldKp.private,
+            oldSpkiBytes = oldKp.public.encoded,
+            stageNewKey = {
+                val next = generateEcP256()
+                next.private to next.public.encoded
+            },
+            commitStagedKey = { signingFailCommitted = true },
+            rollbackStagedKey = {},
+            onPeerRotationSigned = { signingFailCallbackCount++ },
+        )
+        assertTrue(signingFailOutcome.ok)
+        assertTrue(signingFailCommitted)
+        assertEquals(0, signingFailCallbackCount)
+
+        // Case 2: broadcast callback throws after local commit -> still returns Ok.
+        val orchestrator = EdgeDeviceKeyRotationOrchestrator(EdgeAccountDirectoryClient(transport = transport))
         var committed = false
         var callbackInvoked = false
         val outcome = orchestrator.rotateEs256(
