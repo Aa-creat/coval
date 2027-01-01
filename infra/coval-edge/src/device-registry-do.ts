@@ -20,6 +20,10 @@ import {
   sanitizeRateKey,
 } from "./device-registry-http.ts";
 import {
+  executeDeviceRotation,
+  parseRotateDevicePayload,
+} from "./device-rotation.ts";
+import {
   FixedWindowRateLimiter,
   type FixedWindowRateLimiterOptions,
 } from "./replay-and-rate-guard.ts";
@@ -51,7 +55,7 @@ export interface DeviceRegistryDOOptions {
 }
 
 const STORAGE_KEY_DEVICES = "devices_v1";
-const DEFAULT_MAX_BODY_BYTES = 32 * 1024;
+const DEFAULT_MAX_BODY_BYTES = 64 * 1024;
 
 /**
  * Durable Object storing per-user enrolled device public keys (ES256 / PQC ML-DSA)
@@ -121,6 +125,11 @@ export class DeviceRegistryDO {
     if (path === "/v1/devices/revoke") {
       return method === "POST"
         ? this.handleRevokeDevice(request)
+        : secureJson({ ok: false, error: "method_not_allowed" }, 405, { Allow: "POST" });
+    }
+    if (path === "/internal/devices/rotate") {
+      return method === "POST"
+        ? this.handleRotateDevice(request)
         : secureJson({ ok: false, error: "method_not_allowed" }, 405, { Allow: "POST" });
     }
     return secureJson({ ok: false, error: "not_found" }, 404);
@@ -327,6 +336,61 @@ export class DeviceRegistryDO {
       }
       this.store.importSnapshot(nextSnapshot);
       return secureJson({ ok: true, record: res.record }, 200);
+    });
+  }
+
+  private async handleRotateDevice(request: Request): Promise<Response> {
+    const nowMs = this.nowMs();
+    const subject = request.headers.get("x-coval-subject")?.trim() ?? "";
+    const deviceId = request.headers.get("x-coval-device-id")?.trim().toLowerCase() ?? "";
+    if (!subject || !deviceId) {
+      return secureJson({ ok: false, error: "missing_verified_identity" }, 401);
+    }
+
+    const rate = this.adminLimiter.check(`rotate:${sanitizeRateKey(subject, "user")}`, nowMs);
+    if (!rate.allowed) return this.rateLimited(rate.retryAfterSec, rate.error);
+
+    const bodyRes = await readBoundedJsonObject(request, this.maxBodyBytes);
+    if (!bodyRes.ok) return secureJson({ ok: false, error: bodyRes.error }, bodyRes.status);
+    const parsed = parseRotateDevicePayload(bodyRes.obj);
+    if (!parsed.ok) return secureJson({ ok: false, error: parsed.error }, parsed.status);
+
+    return this.enqueueMutation(async () => {
+      if (!(await this.ensureLoaded())) {
+        return secureJson({ ok: false, error: "storage_load_failed" }, 500);
+      }
+      const res = await executeDeviceRotation(
+        this.store.exportSnapshot(),
+        deviceId,
+        subject,
+        parsed.payload,
+        { nowMs, pqcVerifier: this.pqcVerifier },
+      );
+      if (!res.ok) return secureJson({ ok: false, error: res.error }, res.status);
+
+      const staged = new DeviceRegistryStore(this.storeOptions);
+      staged.importSnapshot(res.nextSnapshot);
+      if (!staged.getDevice(res.newRecord.deviceId)) {
+        return secureJson({ ok: false, error: "rotation_commit_failed" }, 500);
+      }
+      const nextSnapshot = staged.exportSnapshot();
+      try {
+        await this.state.storage.put(STORAGE_KEY_DEVICES, nextSnapshot);
+      } catch {
+        return secureJson({ ok: false, error: "storage_persist_failed" }, 500);
+      }
+      this.store.importSnapshot(nextSnapshot);
+      return secureJson(
+        {
+          ok: true,
+          oldDeviceId: res.oldRecord.deviceId,
+          newDeviceId: res.newRecord.deviceId,
+          alg: res.newRecord.alg,
+          rotatedAtMs: nowMs,
+          record: res.newRecord,
+        },
+        200,
+      );
     });
   }
 }

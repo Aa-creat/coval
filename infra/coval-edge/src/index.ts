@@ -23,6 +23,7 @@ import {
   DEVICE_REGISTRY_SHARD,
   hasDevicePopHeaders,
   isDeviceRegistryPublicPath,
+  isDeviceRotationPath,
   validateDevicePopHeaders,
   verifyDevicePopAuthWithIdentity,
   type VerifiedDeviceIdentity,
@@ -81,6 +82,7 @@ const DECIMAL_INT_RE = /^\d+$/;
 const MAX_TICKET_BODY_BYTES = 4 * 1024;
 const MAX_WAKE_BODY_BYTES = 8 * 1024;
 const MAX_QUICK_PAIR_BODY_BYTES = 16 * 1024;
+const MAX_DEVICE_ROTATE_BODY_BYTES = 32 * 1024;
 const MAX_SIGNAL_BODY_BYTES = 20 * 1024;
 const MAX_DEFAULT_POP_BODY_BYTES = 20 * 1024;
 const UTF8_DECODER = new TextDecoder();
@@ -89,6 +91,7 @@ function maxBodyBytesForPath(pathname: string): number {
   if (pathname === "/v1/ticket/issue") return MAX_TICKET_BODY_BYTES;
   if (pathname === "/v1/wake") return MAX_WAKE_BODY_BYTES;
   if (isQuickPairPath(pathname)) return MAX_QUICK_PAIR_BODY_BYTES;
+  if (isDeviceRotationPath(pathname)) return MAX_DEVICE_ROTATE_BODY_BYTES;
   if (pathname.startsWith("/v1/signal/")) return MAX_SIGNAL_BODY_BYTES;
   return MAX_DEFAULT_POP_BODY_BYTES;
 }
@@ -161,6 +164,9 @@ export default {
     if (isQuickPairPath(url.pathname) && !env.QUICK_PAIR_DO) {
       return secureJson({ error: "quick_pair_not_configured" }, 503);
     }
+    if (isDeviceRotationPath(url.pathname) && !env.DEVICE_REGISTRY_DO) {
+      return secureJson({ error: "device_registry_not_configured" }, 503);
+    }
 
     // Dual-mode auth: per-device PoP (coval-edge-req-v1) or legacy Bearer token during migration.
     // /v1/pair/* strictly requires per-device PoP so verified subject & deviceId bind every call.
@@ -186,7 +192,7 @@ export default {
       );
       if (!authResult.ok) return authResult.response;
       verifiedDevice = authResult.identity;
-    } else if (isQuickPairPath(url.pathname)) {
+    } else if (isQuickPairPath(url.pathname) || isDeviceRotationPath(url.pathname)) {
       return secureJson({ error: "device_pop_required" }, 401);
     } else {
       if (!env.EDGE_ISSUE_TOKEN) {
@@ -199,6 +205,33 @@ export default {
 
     if (request.method === "GET" && url.pathname === "/health") {
       return secureJson({ ok: true }, 200);
+    }
+
+    if (isDeviceRotationPath(url.pathname)) {
+      if (request.method !== "POST") {
+        return secureJson({ ok: false, error: "method_not_allowed" }, 405, { Allow: "POST" });
+      }
+      if (!env.DEVICE_REGISTRY_DO) {
+        return secureJson({ error: "device_registry_not_configured" }, 503);
+      }
+      if (!verifiedDevice || !verifiedDevice.subject || !verifiedDevice.deviceId) {
+        return secureJson({ error: "missing_verified_identity" }, 401);
+      }
+      const sanitizedHeaders = new Headers();
+      sanitizedHeaders.set("X-Coval-Subject", verifiedDevice.subject);
+      sanitizedHeaders.set("X-Coval-Device-Id", verifiedDevice.deviceId);
+      const contentType = request.headers.get("content-type");
+      if (contentType) sanitizedHeaders.set("Content-Type", contentType);
+      const cfIp = request.headers.get("cf-connecting-ip");
+      if (cfIp) sanitizedHeaders.set("CF-Connecting-IP", cfIp);
+      const stub = env.DEVICE_REGISTRY_DO.get(env.DEVICE_REGISTRY_DO.idFromName(DEVICE_REGISTRY_SHARD));
+      return stub.fetch(
+        new Request("https://localhost/internal/devices/rotate", {
+          method: "POST",
+          headers: sanitizedHeaders,
+          body: preReadBodyText ?? "",
+        }),
+      );
     }
 
     if (isQuickPairPath(url.pathname)) {
