@@ -144,7 +144,7 @@ class AndroidPeerServer(
     }
 
     private fun handleIncomingPeer(live: LanTlsClient, localDeviceId: String, localSpkiFp: ByteArray) {
-        val peerId = live.peer.remoteDeviceId
+        var peerId = live.peer.remoteDeviceId
         val remoteHost = live.remoteHostAddress
         var remotePlatform = "unknown"
         runCatching {
@@ -180,6 +180,7 @@ class AndroidPeerServer(
                     bootId = bootId,
                     connSeq = connSeq.incrementAndGet(),
                     clipboardAutoPush = dev.coval.app.ime.CovalGboardBridgeService.isBridgeReady(),
+                    cryptoCapabilitiesJson = dev.coval.app.security.AndroidIdentityRotationRuntime.buildLocalCapabilitiesJson(),
                 )
                 conn.sendControlJson(envelopeRaw("hello_ack", ackPayloadJson, replyTo = helloEnv.optString("id")))
 
@@ -310,6 +311,24 @@ class AndroidPeerServer(
                         "unpair" -> {
                             AndroidSasCoordinator.handleRemoteUnpair(context, peerId)
                             break
+                        }
+                        "identity_rotate" -> {
+                            if (AndroidTrustStore.isTrusted(context, peerId)) {
+                                val rot = dev.coval.app.security.AndroidIdentityRotationRuntime.handleIncomingRotate(
+                                    context, env.optJSONObject("payload")?.toString().orEmpty(), peerId, live.peer.remoteSpkiDer,
+                                )
+                                conn.sendControlJson(envelopeRaw("identity_rotate_ack", rot.ackPayloadJson, replyTo = env.optString("id")))
+                                val newId = rot.result.newDeviceId
+                                if (rot.result.applied && !newId.isNullOrBlank()) {
+                                    val oldId = peerId; peerId = newId
+                                    if (activeInboundClients.remove(oldId, conn)) activeInboundClients[peerId] = conn
+                                    AndroidSynergyHub.unregisterSender(oldId, synergySender)
+                                    CvdtDataClientPool.unregisterEndpoint(oldId, cvdtCreds)
+                                    synergyRegistered = false; ensureTrustedSynergyRegistered()
+                                    LivePeerRegistry.markDisconnected(oldId)
+                                    LivePeerRegistry.markConnected(peerId, "已连接「$peerName」", linkKind = "Wi-Fi")
+                                }
+                            }
                         }
                         "ping" -> {
                             val pingId = env.optString("id").takeIf { it.isNotBlank() }
