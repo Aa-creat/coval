@@ -18,6 +18,7 @@ class SameAccountQuickPairServiceTest {
     private val activeTrustedId = "c".repeat(64)
     private val revokedTrustedId = "d".repeat(64)
     private val sampleReqId = "0123456789abcdef0123456789abcdef"
+    private val dummySpkiB64 = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
 
     private fun generateEs256KeyPair(): KeyPair {
         val kpg = KeyPairGenerator.getInstance("EC")
@@ -39,10 +40,10 @@ class SameAccountQuickPairServiceTest {
                         "ok": true,
                         "subject": "acct-user-1",
                         "devices": [
-                            {"deviceId": "$localId", "alg": "ES256", "enrolledAtMs": 1700000000000, "revoked": false, "label": "This Pixel"},
-                            {"deviceId": "$activeUnpairedId", "alg": "ES256", "enrolledAtMs": 1700000001000, "revoked": false, "label": "Win11 Laptop"},
-                            {"deviceId": "$activeTrustedId", "alg": "ES256", "enrolledAtMs": 1700000002000, "revoked": false, "label": "Tablet"},
-                            {"deviceId": "$revokedTrustedId", "alg": "ES256", "enrolledAtMs": 1700000003000, "revoked": true, "label": "Old Phone"}
+                            {"deviceId": "$localId", "alg": "ES256", "spkiBase64": "$dummySpkiB64", "subject": "acct-user-1", "enrolledAtMs": 1700000000000, "label": "This Pixel"},
+                            {"deviceId": "$activeUnpairedId", "alg": "ES256", "spkiBase64": "$dummySpkiB64", "subject": "acct-user-1", "enrolledAtMs": 1700000001000, "label": "Win11 Laptop"},
+                            {"deviceId": "$activeTrustedId", "alg": "ES256", "spkiBase64": "$dummySpkiB64", "subject": "acct-user-1", "enrolledAtMs": 1700000002000, "label": "Tablet"},
+                            {"deviceId": "$revokedTrustedId", "alg": "ES256", "spkiBase64": "$dummySpkiB64", "subject": "acct-user-1", "enrolledAtMs": 1700000003000, "revokedAtMs": 1700000004000, "label": "Old Phone"}
                         ]
                     }""".trimIndent(),
                 )
@@ -165,7 +166,7 @@ class SameAccountQuickPairServiceTest {
                         """{"ok":true,"status":"accepted"}""",
                     )
                 }
-                method == "GET" && url.contains("/v1/pair/status/") -> {
+                method == "GET" && url.contains("/v1/pair/status") -> {
                     if (accepted) {
                         EdgeQuickPairHttpRawResponse(
                             200,
@@ -284,7 +285,7 @@ class SameAccountQuickPairServiceTest {
                 if (revokeStatus == 200) {
                     EdgeDirectoryHttpRawResponse(
                         200,
-                        """{"ok":true,"device":{"deviceId":"$activeTrustedId","alg":"ES256","enrolledAtMs":1700000000000,"revoked":true}}""",
+                        """{"ok":true,"record":{"deviceId":"$activeTrustedId","alg":"ES256","spkiBase64":"$dummySpkiB64","subject":"acct-user-1","enrolledAtMs":1700000000000,"revokedAtMs":1700000004000}}""",
                     )
                 } else {
                     EdgeDirectoryHttpRawResponse(403, """{"ok":false,"error":"forbidden"}""")
