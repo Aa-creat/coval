@@ -317,12 +317,14 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
     private static Task SendClipPayloadAsync(LanTlsSessionTransport t, ClipboardPushPayload payload) =>
         t.SendControlAsync(BuildClipEnvelope(payload), CancellationToken.None).AsTask();
 
-    public async Task BroadcastControlToOnlinePeersAsync(ControlEnvelope env)
+    public async Task BroadcastControlToOnlinePeersAsync(ControlEnvelope env, CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(env);
+        HashSet<string>? sentLanPeers = null;
         foreach (var kv in _activeTransports)
-            if (kv.Value.IsConnected) { try { await kv.Value.SendControlAsync(env, CancellationToken.None).ConfigureAwait(false); } catch (Exception ex) { Debug.WriteLine($"[SynergyHub] BroadcastControl LAN ({env.Type}) failed: {ex.Message}"); } }
+            if (kv.Value.IsConnected) { try { await kv.Value.SendControlAsync(env, ct).ConfigureAwait(false); (sentLanPeers ??= new(StringComparer.Ordinal)).Add(kv.Key); } catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; } catch (Exception ex) { Debug.WriteLine($"[SynergyHub] BroadcastControl LAN ({env.Type}) failed: {ex.Message}"); } }
         foreach (var kv in _wanSenders)
-            if (!_activeTransports.TryGetValue(kv.Key, out var t) || !t.IsConnected) { try { await kv.Value(env, CancellationToken.None).ConfigureAwait(false); } catch (Exception ex) { Debug.WriteLine($"[SynergyHub] BroadcastControl WAN ({env.Type}) failed: {ex.Message}"); } }
+            if (sentLanPeers is null || !sentLanPeers.Contains(kv.Key)) { try { await kv.Value(env, ct).ConfigureAwait(false); } catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; } catch (Exception ex) { Debug.WriteLine($"[SynergyHub] BroadcastControl WAN ({env.Type}) failed: {ex.Message}"); } }
     }
     private Task BroadcastClipPayloadAsync(ClipboardPushPayload payload) => BroadcastControlToOnlinePeersAsync(BuildClipEnvelope(payload));
 
