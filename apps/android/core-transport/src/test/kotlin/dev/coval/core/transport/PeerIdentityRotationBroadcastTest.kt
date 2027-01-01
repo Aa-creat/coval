@@ -85,6 +85,41 @@ class PeerIdentityRotationBroadcastTest {
     }
 
     @Test
+    fun rotateEs256_PeerBroadcastCallbackThrows_DoesNotFailCommittedRotation() {
+        val oldKp = generateEcP256()
+        val transport = EdgeDirectoryHttpTransport { _, _, _, bodyBytes ->
+            val req = json.decodeFromString(EdgeRotateDeviceRequest.serializer(), bodyBytes!!.toString(Charsets.UTF_8))
+            EdgeDirectoryHttpRawResponse(
+                200,
+                """{"ok":true,"oldDeviceId":"${req.oldDeviceId}","newDeviceId":"${req.newDeviceId}","alg":"${req.newAlg}"}""",
+            )
+        }
+        val orchestrator = EdgeDeviceKeyRotationOrchestrator(EdgeAccountDirectoryClient(transport = transport))
+
+        var committed = false
+        var callbackInvoked = false
+        val outcome = orchestrator.rotateEs256(
+            baseUrl = testBaseUrl,
+            oldPrivateKey = oldKp.private,
+            oldSpkiBytes = oldKp.public.encoded,
+            stageNewKey = {
+                val next = generateEcP256()
+                next.private to next.public.encoded
+            },
+            commitStagedKey = { committed = true },
+            rollbackStagedKey = {},
+            onPeerRotationSigned = {
+                callbackInvoked = true
+                throw IllegalStateException("simulated broadcast failure")
+            },
+        )
+
+        assertTrue(outcome.ok)
+        assertTrue(committed)
+        assertTrue(callbackInvoked)
+    }
+
+    @Test
     fun rotateEs256_EdgeRejectOrCommitThrow_NeverInvokesPeerRotationCallback() {
         val oldKp = generateEcP256()
         var callbackCount = 0

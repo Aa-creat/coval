@@ -95,6 +95,47 @@ public sealed class PeerIdentityRotationBroadcastTests
     }
 
     [Fact]
+    public async Task RotateEs256_PeerBroadcastCallbackThrows_DoesNotFailCommittedRotation()
+    {
+        using ECDsa oldKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var handler = new DelegateHandler(async (req, ct) =>
+        {
+            string body = await req.Content!.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(body);
+            string parsedOldId = doc.RootElement.GetProperty("oldDeviceId").GetString()!;
+            string parsedNewId = doc.RootElement.GetProperty("newDeviceId").GetString()!;
+            string parsedNewAlg = doc.RootElement.GetProperty("newAlg").GetString()!;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    $$"""{"ok":true,"oldDeviceId":"{{parsedOldId}}","newDeviceId":"{{parsedNewId}}","alg":"{{parsedNewAlg}}"}""",
+                    Encoding.UTF8,
+                    "application/json"),
+            };
+        });
+        using var http = new HttpClient(handler);
+        var orchestrator = new EdgeDeviceKeyRotationOrchestrator(new EdgeAccountDirectoryClient(http));
+
+        bool committed = false;
+        bool callbackInvoked = false;
+        EdgeRotateDeviceOutcome outcome = await orchestrator.RotateEs256Async(
+            baseUrl: TestBaseUrl,
+            oldKey: oldKey,
+            stageNewKey: () => ECDsa.Create(ECCurve.NamedCurves.nistP256),
+            commitStagedKey: () => committed = true,
+            rollbackStagedKey: () => { },
+            onPeerRotationSigned: _ =>
+            {
+                callbackInvoked = true;
+                throw new InvalidOperationException("simulated broadcast failure");
+            });
+
+        Assert.True(outcome.Ok);
+        Assert.True(committed);
+        Assert.True(callbackInvoked);
+    }
+
+    [Fact]
     public async Task RotateEs256_EdgeRejectOrCommitThrow_NeverInvokesPeerRotationCallback()
     {
         using ECDsa oldKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);

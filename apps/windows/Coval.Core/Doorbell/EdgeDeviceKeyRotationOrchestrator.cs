@@ -84,12 +84,19 @@ public sealed class EdgeDeviceKeyRotationOrchestrator
             IdentityRotationPayload? peerRotation = null;
             if (onPeerRotationSigned is not null)
             {
-                string peerNonceHex = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
-                peerRotation = IdentityRotationCoordinator.CreateSignedRotation(
-                    oldProvider: oldProvider,
-                    newProvider: newProvider,
-                    issuedAtMs: _clockMs(),
-                    nonceHex: peerNonceHex);
+                try
+                {
+                    string peerNonceHex = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+                    peerRotation = IdentityRotationCoordinator.CreateSignedRotation(
+                        oldProvider: oldProvider,
+                        newProvider: newProvider,
+                        issuedAtMs: _clockMs(),
+                        nonceHex: peerNonceHex);
+                }
+                catch
+                {
+                    peerRotation = null;
+                }
             }
 
             commitStagedKey();

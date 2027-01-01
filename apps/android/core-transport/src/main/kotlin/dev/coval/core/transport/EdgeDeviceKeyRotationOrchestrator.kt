@@ -131,14 +131,18 @@ class EdgeDeviceKeyRotationOrchestrator(
 
             remoteAccepted = true
             val peerRotation = if (onPeerRotationSigned != null) {
-                val nonceBytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
-                val nonceHex = nonceBytes.joinToString("") { "%02x".format(it) }
-                IdentityRotationCoordinator.createSignedRotation(
-                    oldProvider = oldProvider,
-                    newProvider = newProvider,
-                    issuedAtMs = clockMs(),
-                    nonceHex = nonceHex,
-                )
+                try {
+                    val nonceBytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
+                    val nonceHex = nonceBytes.joinToString("") { "%02x".format(it) }
+                    IdentityRotationCoordinator.createSignedRotation(
+                        oldProvider = oldProvider,
+                        newProvider = newProvider,
+                        issuedAtMs = clockMs(),
+                        nonceHex = nonceHex,
+                    )
+                } catch (_: Throwable) {
+                    null
+                }
             } else {
                 null
             }
