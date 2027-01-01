@@ -34,9 +34,9 @@ public sealed class WinFspDirCache<T>
 
     public bool TryGet(string normalizedWinPath, out T value)
     {
-        long now = _monoClockMs();
         lock (_lock)
         {
+            long now = _monoClockMs();
             if (_entries.TryGetValue(normalizedWinPath, out Entry entry))
             {
                 if (now - entry.FetchedAtMonoMs < _ttlMs)
@@ -53,9 +53,9 @@ public sealed class WinFspDirCache<T>
 
     public void Set(string normalizedWinPath, T value)
     {
-        long now = _monoClockMs();
         lock (_lock)
         {
+            long now = _monoClockMs();
             _entries[normalizedWinPath] = new Entry(value, now);
             if (_entries.Count > _maxEntries)
             {
@@ -131,7 +131,7 @@ public sealed class WinFspDirCache<T>
             long oldestTs = long.MaxValue;
             foreach (KeyValuePair<string, Entry> kv in _entries)
             {
-                if (kv.Value.FetchedAtMonoMs < oldestTs)
+                if (oldestKey is null || kv.Value.FetchedAtMonoMs < oldestTs)
                 {
                     oldestTs = kv.Value.FetchedAtMonoMs;
                     oldestKey = kv.Key;

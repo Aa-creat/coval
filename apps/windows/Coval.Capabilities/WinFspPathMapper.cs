@@ -98,7 +98,7 @@ public sealed class WinFspPathMapper
 
     /// <summary>
     /// Resolves a remote POSIX path back to its registered Windows display path (preserving
-    /// sanitized or hash-disambiguated names), falling back to direct slash conversion when unmapped.
+    /// sanitized or hash-disambiguated names), falling back to NTFS-sanitized segment conversion when unmapped.
     /// </summary>
     public string ResolvePosixToWin(string posixPath)
     {
@@ -119,13 +119,23 @@ public sealed class WinFspPathMapper
                 if (_posixToWin.TryGetValue(prefix, out var parentNode))
                 {
                     TouchLocked(parentNode);
-                    string suffix = normPosix[(slash + 1)..].Replace('/', '\\');
+                    string suffix = SanitizeRelativePosixSegments(normPosix[(slash + 1)..]);
                     return NormalizeWinPath(parentNode.Value.WinPath + "\\" + suffix);
                 }
                 slash = normPosix.LastIndexOf('/', slash - 1);
             }
         }
-        return NormalizeWinPath(normPosix.Replace('/', '\\'));
+        return NormalizeWinPath(SanitizeRelativePosixSegments(normPosix));
+    }
+
+    private static string SanitizeRelativePosixSegments(string relPosix)
+    {
+        string[] parts = relPosix.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < parts.Length; i++)
+        {
+            parts[i] = FileIdentityCodec.SanitizeNtfsDisplayName(parts[i]);
+        }
+        return string.Join('\\', parts);
     }
 
     public void OnDelete(string winPath)
@@ -144,20 +154,22 @@ public sealed class WinFspPathMapper
             var victims = _winToPosix.Keys
                 .Where(k => k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                 .ToList();
-            foreach (string k in victims)
+            foreach (string key in victims)
             {
-                RemoveByWinLocked(k);
-                removed++;
+                if (_winToPosix.TryGetValue(key, out var node))
+                {
+                    RemoveNodeLocked(node);
+                    removed++;
+                }
             }
         }
         return removed;
     }
 
-    public void OnRename(string oldWinPath, string newWinPath, string newPosixPath, bool isDirectory = false)
+    public void OnRename(string oldWinPath, string newWinPath, string newPosixPath)
     {
         string normOld = NormalizeWinPath(oldWinPath);
         string normNew = NormalizeWinPath(newWinPath);
-        if (isDirectory) InvalidateDirectory(normOld);
         lock (_lock)
         {
             RemoveByWinLocked(normOld);
