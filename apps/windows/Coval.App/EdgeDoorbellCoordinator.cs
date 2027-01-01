@@ -21,6 +21,7 @@ internal static class EdgeDoorbellCoordinator
     private static readonly ConcurrentDictionary<string, byte> InFlightPeers = new(StringComparer.OrdinalIgnoreCase);
     private static EdgeDoorbellClient? _cachedClient;
     private static string? _cachedPfxPath;
+    private static bool _cachedUsesPop;
 
     private static string DpapiTicketsPath => Path.Combine(AppLocalState.GetDataDir(), "wake-tickets.dpapi");
     private static string LegacyTicketsPath => Path.Combine(AppLocalState.GetDataDir(), "wake-tickets.txt");
@@ -56,15 +57,22 @@ internal static class EdgeDoorbellCoordinator
         return File.Exists(LegacyTicketsPath) ? File.ReadAllText(LegacyTicketsPath, Encoding.UTF8) : null;
     }
 
-    private static EdgeDoorbellClient GetOrCreateClient(string? pfxPath)
+    private static EdgeDoorbellClient GetOrCreateClient(string? pfxPath, EdgeRequestPopSigner? popSigner)
     {
+        bool usesPop = popSigner is not null;
         lock (ClientLock)
         {
-            if (_cachedClient is not null && string.Equals(_cachedPfxPath, pfxPath, StringComparison.OrdinalIgnoreCase))
+            if (_cachedClient is not null &&
+                _cachedUsesPop == usesPop &&
+                string.Equals(_cachedPfxPath, pfxPath, StringComparison.OrdinalIgnoreCase))
                 return _cachedClient;
             _cachedClient?.Dispose();
             _cachedPfxPath = pfxPath;
-            _cachedClient = EdgeDoorbellClient.CreateWithOptionalPfx(pfxPath);
+            _cachedUsesPop = usesPop;
+            _cachedClient = EdgeDoorbellClient.CreateWithOptionalPfx(
+                pfxPath,
+                popSigner: popSigner,
+                popCacheIdentity: WindowsQuickPairRuntime.ActiveDeviceId);
             return _cachedClient;
         }
     }
@@ -94,7 +102,7 @@ internal static class EdgeDoorbellCoordinator
             LastRingMonoMs[peer.DeviceId] = now;
             string wakeMsg = $"wake|{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
             string? pfxPath = EdgeDoorbellClient.ResolveClientCertPath(AppLocalState.GetDataDir());
-            EdgeDoorbellClient client = GetOrCreateClient(pfxPath);
+            EdgeDoorbellClient client = GetOrCreateClient(pfxPath, WindowsQuickPairRuntime.CreateOptionalPopSigner());
             EdgeWakeResult result = await client.SendWakeAsync(
                 baseUri,
                 peer.DeviceId,

@@ -94,8 +94,9 @@ internal sealed class WanWebRtcSession : IDisposable
         try
         {
             http = CreateHttpClientWithOptionalCert(pfxPath, out cert);
-            using var doorbell = new EdgeDoorbellClient(http, ownsHttp: false);
-            using var signalBox = new EdgeSignalBoxClient(http, ownsHttp: false);
+            EdgeRequestPopSigner? popSigner = WindowsQuickPairRuntime.CreateOptionalPopSigner();
+            using var doorbell = new EdgeDoorbellClient(http, ownsHttp: false, popSigner: popSigner, popCacheIdentity: WindowsQuickPairRuntime.ActiveDeviceId);
+            using var signalBox = new EdgeSignalBoxClient(http, ownsHttp: false, popSigner: WindowsQuickPairRuntime.CreateOptionalSignalBoxPopSigner());
 
             string[] iceServers = [];
             try

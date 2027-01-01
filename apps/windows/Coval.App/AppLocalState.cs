@@ -357,7 +357,8 @@ internal static class AppLocalState
         ElementTheme themeMode,
         Action<string> onSelectBackdrop,
         Action<float, float> onBackdropOpacityChanged,
-        Action<ElementTheme> onSelectTheme)
+        Action<ElementTheme> onSelectTheme,
+        WindowsQuickPairRuntime? quickPairRuntime = null)
     {
         StackPanel root = CreatePageContainer("设置");
         root.Children.Add(UiLayoutHelpers.BuildAutoStartCard());
@@ -385,7 +386,7 @@ internal static class AppLocalState
         }
         themePanel.Children.Add(UiLayoutHelpers.CreateFlowGroup(themeButtons, maxPerRow: 3));
         root.Children.Add(WrapFluentCard(themePanel));
-        root.Children.Add(EdgeSettingsStore.BuildEdgeSettingsCard());
+        root.Children.Add(EdgeSettingsStore.BuildEdgeSettingsCard(quickPairRuntime));
         return new ScrollViewer { Content = root };
     }
 }

@@ -201,6 +201,15 @@ internal static class WanAutoDialCoordinator
                 cert = EdgeDoorbellClient.LoadClientCertificate(pfxPath);
                 ws.Options.ClientCertificates.Add(cert);
             }
+            EdgeRequestPopSigner? popSigner = WindowsQuickPairRuntime.CreateOptionalPopSigner();
+            if (popSigner is not null)
+            {
+                EdgeDeviceRequestHeaders popHeaders = popSigner("GET", $"/v1/relay/{roomId}", []);
+                foreach (KeyValuePair<string, string> kv in popHeaders.ToHeaderDictionary())
+                {
+                    ws.Options.SetRequestHeader(kv.Key, kv.Value);
+                }
+            }
             if (!string.IsNullOrWhiteSpace(issueToken))
             {
                 ws.Options.SetRequestHeader("Authorization", $"Bearer {issueToken.Trim()}");
