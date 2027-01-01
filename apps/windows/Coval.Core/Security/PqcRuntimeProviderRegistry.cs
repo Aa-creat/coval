@@ -130,14 +130,14 @@ public sealed class PqcRuntimeProviderRegistry
     {
         return (alg, spkiDer, message, signature) =>
         {
-            if (string.Equals(alg, IdentityRotationCodec.AlgMlDsa65, StringComparison.Ordinal)
-                || string.Equals(alg, IdentityRotationCodec.AlgMlDsa87, StringComparison.Ordinal))
+            if (IdentityKeyAlgorithms.TryParseWireName(alg, out var parsedAlg)
+                && (parsedAlg == IdentityKeyAlgorithm.MlDsa65 || parsedAlg == IdentityKeyAlgorithm.MlDsa87))
             {
                 if (!_mlDsaProbe())
                 {
                     return false;
                 }
-                return NetMlDsaIdentityKeyProvider.VerifyWithSpki(alg, spkiDer, message, signature);
+                return NetMlDsaIdentityKeyProvider.VerifyWithSpki(parsedAlg, spkiDer, message, signature);
             }
             return false;
         };
