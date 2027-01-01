@@ -20,6 +20,7 @@ public sealed class MainHubWindow : Window
     private readonly PeerSessionManager _sessionMgr;
     private readonly Phase2SynergyHub _synergyHub;
     private readonly LanHubEngine _lanEngine;
+    private readonly WindowsQuickPairRuntime _quickPairRuntime;
     private readonly WindowsTrayHost _trayHost;
     private readonly TunableBackdropHost _backdropHost;
 
@@ -72,6 +73,9 @@ public sealed class MainHubWindow : Window
         _lanEngine.StateChanged += () => DispatcherQueue.TryEnqueue(RefreshCurrentPageIfChanged);
         _lanEngine.SasVerificationRequested += (peerId, peerName, sasCode) =>
             DispatcherQueue.TryEnqueue(() => ShowSasVerificationDialogAsync(peerId, peerName, sasCode));
+        _quickPairRuntime = new WindowsQuickPairRuntime(_identity, _trustStore, (id, name) => _ = _lanEngine.ConnectTrustedPeerAsync(id, name), (id, name) => _lanEngine.OnPeerRevoked(id, name));
+        _quickPairRuntime.StateChanged += () => DispatcherQueue.TryEnqueue(() => { if (_isWindowVisible && _currentPageTag == "devices" && _activeAddDeviceDialog is null && !SynergyOverlaysHelper.IsOverlayOpen) RenderDevicesView(preserveScroll: true); });
+        _quickPairRuntime.IncomingConsentRequested += prompt => DispatcherQueue.TryEnqueue(() => _ = QuickPairUiHelper.TryShowIncomingConsentDialogAsync(() => _isWindowVisible, () => _navView?.XamlRoot, _quickPairRuntime, prompt));
         _trayHost = new WindowsTrayHost(
             onShow: () => DispatcherQueue.TryEnqueue(() => { _isWindowVisible = true; _lanEngine.WakeFromUserActivity(); AppWindow.Show(); Activate(); if (_contentFrame.Content is null) { _pendingUiRefresh = false; RenderCurrentPage(); } else if (_pendingUiRefresh) { _pendingUiRefresh = false; RefreshCurrentPageIfChanged(); } }),
             onExit: () => DispatcherQueue.TryEnqueue(() =>
@@ -79,6 +83,7 @@ public sealed class MainHubWindow : Window
                 PersistCurrentSettings();
                 _trayHost.Dispose();
                 _backdropHost.Dispose();
+                _quickPairRuntime.Dispose();
                 _lanEngine.Dispose();
                 _synergyHub.Dispose();
                 Environment.Exit(0);
@@ -138,6 +143,7 @@ public sealed class MainHubWindow : Window
         AppWindow.Closing += (sender, closingArgs) => { PersistCurrentSettings(); _isWindowVisible = false; _pendingUiRefresh = true; _contentFrame.Content = null; _lastDevicesSignature = string.Empty; _lastFeaturesSignature = string.Empty; closingArgs.Cancel = true; sender.Hide(); };
 
         _lanEngine.Start();
+        _quickPairRuntime.Start();
         RenderCurrentPage();
         _isInitialized = true;
     }
@@ -309,6 +315,7 @@ public sealed class MainHubWindow : Window
         {
             leftCol.Children.Add(AppLocalState.CreateFluentCard("暂未配对设备", "在手机端打开 Coval 并保持同一 Wi-Fi，即可发起配对。"));
         }
+        QuickPairUiHelper.AppendSameAccountDevicesSection(leftCol, _quickPairRuntime, () => _navView.XamlRoot);
 
         var rightCol = new StackPanel { Spacing = 16 };
         var hostPanel = new StackPanel { Spacing = 10 };
@@ -437,5 +444,5 @@ public sealed class MainHubWindow : Window
 
     private void RenderFeaturesView(bool preserveScroll = false) => SetContentPreservingScroll(_synergyHub.BuildFeaturesView(_trustStore.ListTrusted(), _lanEngine.IsPeerConnected), preserveScroll);
 
-    private void RenderSettingsView(bool preserveScroll = false) => SetContentPreservingScroll(AppLocalState.BuildSettingsView(_backdropMode, _tintOpacity, _luminosityOpacity, _themeMode, key => { _backdropMode = key; ApplyBackdrop(key); PersistCurrentSettings(); RenderSettingsView(preserveScroll: true); }, (t, l) => { _tintOpacity = t; _luminosityOpacity = l; ApplyBackdrop(_backdropMode); PersistCurrentSettings(); }, theme => { _themeMode = theme; ApplyTheme(theme); PersistCurrentSettings(); RenderSettingsView(preserveScroll: true); }), preserveScroll);
+    private void RenderSettingsView(bool preserveScroll = false) => SetContentPreservingScroll(AppLocalState.BuildSettingsView(_backdropMode, _tintOpacity, _luminosityOpacity, _themeMode, key => { _backdropMode = key; ApplyBackdrop(key); PersistCurrentSettings(); RenderSettingsView(preserveScroll: true); }, (t, l) => { _tintOpacity = t; _luminosityOpacity = l; ApplyBackdrop(_backdropMode); PersistCurrentSettings(); }, theme => { _themeMode = theme; ApplyTheme(theme); PersistCurrentSettings(); RenderSettingsView(preserveScroll: true); }, _quickPairRuntime), preserveScroll);
 }

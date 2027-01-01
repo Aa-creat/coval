@@ -19,8 +19,7 @@ internal static class EdgeDoorbellCoordinator
     private static readonly object ClientLock = new();
     private static readonly ConcurrentDictionary<string, long> LastRingMonoMs = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<string, byte> InFlightPeers = new(StringComparer.OrdinalIgnoreCase);
-    private static EdgeDoorbellClient? _cachedClient;
-    private static string? _cachedPfxPath;
+    private static readonly Dictionary<string, EdgeDoorbellClient> ClientCache = new(StringComparer.OrdinalIgnoreCase);
 
     private static string DpapiTicketsPath => Path.Combine(AppLocalState.GetDataDir(), "wake-tickets.dpapi");
     private static string LegacyTicketsPath => Path.Combine(AppLocalState.GetDataDir(), "wake-tickets.txt");
@@ -56,16 +55,20 @@ internal static class EdgeDoorbellCoordinator
         return File.Exists(LegacyTicketsPath) ? File.ReadAllText(LegacyTicketsPath, Encoding.UTF8) : null;
     }
 
-    private static EdgeDoorbellClient GetOrCreateClient(string? pfxPath)
+    private static EdgeDoorbellClient GetOrCreateClient(string? pfxPath, EdgeRequestPopSigner? popSigner)
     {
+        bool usesPop = popSigner is not null;
+        string cacheKey = $"{(usesPop ? "pop" : "legacy")}|{pfxPath ?? string.Empty}";
         lock (ClientLock)
         {
-            if (_cachedClient is not null && string.Equals(_cachedPfxPath, pfxPath, StringComparison.OrdinalIgnoreCase))
-                return _cachedClient;
-            _cachedClient?.Dispose();
-            _cachedPfxPath = pfxPath;
-            _cachedClient = EdgeDoorbellClient.CreateWithOptionalPfx(pfxPath);
-            return _cachedClient;
+            if (ClientCache.TryGetValue(cacheKey, out EdgeDoorbellClient? existing))
+                return existing;
+            EdgeDoorbellClient created = EdgeDoorbellClient.CreateWithOptionalPfx(
+                pfxPath,
+                popSigner: popSigner,
+                popCacheIdentity: WindowsQuickPairRuntime.ActiveDeviceId);
+            ClientCache[cacheKey] = created;
+            return created;
         }
     }
 
@@ -94,7 +97,7 @@ internal static class EdgeDoorbellCoordinator
             LastRingMonoMs[peer.DeviceId] = now;
             string wakeMsg = $"wake|{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
             string? pfxPath = EdgeDoorbellClient.ResolveClientCertPath(AppLocalState.GetDataDir());
-            EdgeDoorbellClient client = GetOrCreateClient(pfxPath);
+            EdgeDoorbellClient client = GetOrCreateClient(pfxPath, WindowsQuickPairRuntime.CreateOptionalPopSigner());
             EdgeWakeResult result = await client.SendWakeAsync(
                 baseUri,
                 peer.DeviceId,

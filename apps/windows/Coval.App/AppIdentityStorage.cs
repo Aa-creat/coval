@@ -109,6 +109,32 @@ internal static class AppIdentityStorage
         }
     }
 
+    public static void SaveSerializedRevoked(string dataDir, string serializedRevoked)
+    {
+        lock (StoreLock)
+        {
+            string revokedPath = Path.Combine(dataDir, "revoked-store.txt");
+            if (_revokedStoreReadFailed && File.Exists(revokedPath))
+                throw new InvalidOperationException("Refusing to overwrite revoked-store.txt after prior read/decryption failure.");
+            byte[] plain = Encoding.UTF8.GetBytes(serializedRevoked);
+            try { WriteDpapiProtectedAtomic(revokedPath, plain); }
+            finally { CryptographicOperations.ZeroMemory(plain); }
+        }
+    }
+
+    public static void SaveSerializedTrusted(string dataDir, string serializedTrusted)
+    {
+        lock (StoreLock)
+        {
+            string storePath = Path.Combine(dataDir, "trust-store.txt");
+            if (_trustStoreDecryptFailed && File.Exists(storePath))
+                throw new InvalidOperationException("Refusing to overwrite trust-store.txt after DPAPI decryption failure.");
+            byte[] plain = Encoding.UTF8.GetBytes(serializedTrusted);
+            try { WriteDpapiProtectedAtomic(storePath, plain); }
+            finally { CryptographicOperations.ZeroMemory(plain); }
+        }
+    }
+
     private static bool TryReadProtectedOrLegacyText(string path, out string text, out bool isLegacyPlaintext)
     {
         text = string.Empty;
