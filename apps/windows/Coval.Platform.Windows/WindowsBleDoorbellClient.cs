@@ -50,8 +50,7 @@ public sealed class WindowsBleDoorbellClient : IDisposable
     private readonly Func<string, byte[]?>? _derivePairKey;
     private readonly ConcurrentDictionary<string, ActiveBleLink> _links = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _connecting = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, long> _retryAfterMs = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, int> _failStreak = new(StringComparer.Ordinal);
+    private readonly BleDoorbellBackoffTracker _backoff = new();
     private readonly CancellationTokenSource _cts = new();
     private readonly string _diagPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Coval", "ble-diag.log");
@@ -87,14 +86,8 @@ public sealed class WindowsBleDoorbellClient : IDisposable
         _ = Task.Run(PeriodicDiscoveryLoopAsync);
     }
 
-    private string? ResolveTargetPeerId(ActiveBleLink link, string? explicitPeerId)
-    {
-        if (!string.IsNullOrWhiteSpace(explicitPeerId)) return explicitPeerId;
-        IReadOnlyCollection<string> trusted = _getTrustedDeviceIds();
-        if (link.MatchedPeerPrefix is not null)
-            return trusted.FirstOrDefault(id => id.StartsWith(link.MatchedPeerPrefix, StringComparison.OrdinalIgnoreCase));
-        return trusted.Count == 1 ? trusted.First() : null;
-    }
+    private string? ResolveTargetPeerId(ActiveBleLink link, string? explicitPeerId) =>
+        BleDoorbellLinkPolicy.ResolveTargetPeerId(explicitPeerId, link.MatchedPeerPrefix, _getTrustedDeviceIds());
 
     private byte[]? BuildSignedFrame(byte[] magic4, string? peerId, out byte[]? pairKey)
     {
@@ -108,12 +101,10 @@ public sealed class WindowsBleDoorbellClient : IDisposable
     public async Task SendWakePulseAsync(string? targetDeviceId = null)
     {
         if (_disposed) return;
-        string? targetPrefix = targetDeviceId is { Length: >= 16 } ? targetDeviceId[..16] : null;
         foreach (ActiveBleLink link in _links.Values)
         {
             if (link.WakeChar is null) continue;
-            if (targetPrefix is not null && link.MatchedPeerPrefix is not null &&
-                !string.Equals(link.MatchedPeerPrefix, targetPrefix, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!BleDoorbellLinkPolicy.MatchesWakeTarget(targetDeviceId, link.MatchedPeerPrefix)) continue;
             byte[]? payload = BuildSignedFrame(BleDoorbellWireCodec.WakeMagic, ResolveTargetPeerId(link, targetDeviceId), out _);
             if (payload is null) continue;
             try { await link.WakeChar.WriteValueAsync(payload.AsBuffer(), GattWriteOption.WriteWithoutResponse); }
@@ -183,8 +174,7 @@ public sealed class WindowsBleDoorbellClient : IDisposable
         if (peerPrefix is not null && !IsTrustedPrefix(peerPrefix)) return;
 
         string key = peerPrefix is not null ? $"peer:{peerPrefix}" : $"addr:{args.BluetoothAddress:X12}";
-        long nowMs = Environment.TickCount64;
-        if (_retryAfterMs.TryGetValue(key, out long nextAllowed) && nowMs < nextAllowed) return;
+        if (_backoff.IsInBackoff(key)) return;
         if (_links.ContainsKey(key) || IsAddressAlreadyLinked(args.BluetoothAddress) || !_connecting.TryAdd(key, 1)) return;
         BluetoothAddressType addrType = args.BluetoothAddressType;
         LogDiag($"Matched BLE adv from addr:{args.BluetoothAddress:X12} type={addrType} prefix={peerPrefix ?? "none"} hasUuid={hasSvcUuid}");
@@ -245,7 +235,7 @@ public sealed class WindowsBleDoorbellClient : IDisposable
             {
                 if (_disposed) break;
                 string key = $"id:{info.Id}";
-                if (_retryAfterMs.TryGetValue(key, out long nextAllowed) && Environment.TickCount64 < nextAllowed) continue;
+                if (_backoff.IsInBackoff(key)) continue;
                 if (_links.ContainsKey(key) || !_connecting.TryAdd(key, 1)) continue;
                 try
                 {
@@ -254,15 +244,13 @@ public sealed class WindowsBleDoorbellClient : IDisposable
                     BluetoothLEDevice dev = svc.Device;
                     string addrKey = $"addr:{dev.BluetoothAddress:X12}";
                     if (IsAddressAlreadyLinked(dev.BluetoothAddress)) { svc.Dispose(); dev.Dispose(); continue; }
-                    if (_retryAfterMs.TryGetValue(addrKey, out long addrRetry) && Environment.TickCount64 < addrRetry)
+                    if (_backoff.TryPropagateActiveBackoff(addrKey, key))
                     {
-                        _retryAfterMs[key] = addrRetry;
                         svc.Dispose(); dev.Dispose();
                         continue;
                     }
                     await AttachDeviceWithServiceAsync(addrKey, dev, svc, matchedPrefix: null);
-                    if (_retryAfterMs.TryGetValue(addrKey, out long postRetry) && Environment.TickCount64 < postRetry)
-                        _retryAfterMs[key] = postRetry;
+                    _backoff.TryPropagateActiveBackoff(addrKey, key);
                 }
                 catch (Exception ex) { RecordBackoff(key); LogDiag($"FromIdAsync failed: {ex.GetType().Name}: {ex.Message}"); }
                 finally { _connecting.TryRemove(key, out _); }
@@ -271,12 +259,7 @@ public sealed class WindowsBleDoorbellClient : IDisposable
         catch (Exception ex) { LogDiag($"ConnectKnownPairedGattServicesAsync error: {ex.GetType().Name}: {ex.Message}"); }
     }
 
-    private void RecordBackoff(string key)
-    {
-        int streak = _failStreak.AddOrUpdate(key, 1, (_, prev) => Math.Min(prev + 1, 5));
-        long delayMs = Math.Min(15_000L << (streak - 1), 300_000L);
-        _retryAfterMs[key] = Environment.TickCount64 + delayMs;
-    }
+    private void RecordBackoff(string key) => _backoff.RecordFailure(key);
 
     private async Task AttachDeviceAsync(string key, BluetoothLEDevice dev, string? matchedPrefix)
     {
@@ -351,8 +334,7 @@ public sealed class WindowsBleDoorbellClient : IDisposable
                 try { dev.Dispose(); } catch (Exception ex) { LogDiag($"BLE incomplete device dispose failed: {ex.Message}"); }
                 return;
             }
-            _retryAfterMs.TryRemove(key, out _);
-            _failStreak.TryRemove(key, out _);
+            _backoff.Reset(key);
 
             var link = new ActiveBleLink
             {
@@ -406,19 +388,15 @@ public sealed class WindowsBleDoorbellClient : IDisposable
         bluetoothAddress != 0 && _links.Values.Any(existing => existing.Device.BluetoothAddress == bluetoothAddress);
 
     private bool IsTrustedPrefix(string hexPrefix16) =>
-        _getTrustedDeviceIds().Any(id => id.StartsWith(hexPrefix16, StringComparison.OrdinalIgnoreCase));
+        BleDoorbellLinkPolicy.IsTrustedPrefix(hexPrefix16, _getTrustedDeviceIds());
 
     private static string? TryExtractPeerPrefix(BluetoothLEAdvertisement adv)
     {
-        // BLE 16-bit Service Data AD type = 0x16: [0xFA, 0xC0, <8 bytes shortTag>]
         foreach (BluetoothLEAdvertisementDataSection sec in adv.DataSections)
         {
-            if (sec.DataType != 0x16 || sec.Data.Length < 10) continue;
-            byte[] raw = sec.Data.ToArray();
-            if (raw[0] == 0xFA && raw[1] == 0xC0)
-            {
-                return Convert.ToHexStringLower(raw, 2, 8);
-            }
+            if (sec.DataType != BleDoorbellLinkPolicy.ServiceData16BitAdType || sec.Data.Length < BleDoorbellLinkPolicy.MinServiceDataLength) continue;
+            string? prefix = BleDoorbellLinkPolicy.TryExtractPeerPrefix(sec.DataType, sec.Data.ToArray());
+            if (prefix is not null) return prefix;
         }
         return null;
     }
