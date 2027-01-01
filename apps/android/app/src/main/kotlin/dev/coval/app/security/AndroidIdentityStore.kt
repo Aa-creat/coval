@@ -20,7 +20,9 @@ import javax.security.auth.x500.X500Principal
 data class AndroidDeviceIdentity(
     val deviceId: String,
     val spkiFingerprint: ByteArray,
-    val keyManagers: Array<KeyManager>
+    val keyManagers: Array<KeyManager>,
+    val privateKey: PrivateKey,
+    val spkiBytes: ByteArray
 )
 
 object AndroidIdentityStore {
@@ -110,6 +112,12 @@ object AndroidIdentityStore {
                 if (alias == KEY_ALIAS) privateKey else null
         }
 
-        return AndroidDeviceIdentity(deviceId, fp, arrayOf(keyManager))
+        return AndroidDeviceIdentity(
+            deviceId = deviceId,
+            spkiFingerprint = fp,
+            keyManagers = arrayOf(keyManager),
+            privateKey = privateKey,
+            spkiBytes = cert.publicKey.encoded
+        )
     }
 }

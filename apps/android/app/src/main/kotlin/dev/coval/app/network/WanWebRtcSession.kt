@@ -9,6 +9,7 @@ import dev.coval.core.media.CovalRtcNative
 import dev.coval.core.media.RtcDataChannelCallback
 import dev.coval.core.media.RtcPeerCallback
 import dev.coval.core.transport.EdgeDoorbellClient
+import dev.coval.core.transport.EdgeRequestPopSigner
 import dev.coval.core.transport.EdgeSignalBoxClient
 import dev.coval.core.transport.WanBackoffScheduler
 import org.json.JSONArray
@@ -162,7 +163,8 @@ class WanWebRtcSession private constructor(
             bearerToken: String?,
             clientPfxFile: File?,
             backoff: WanBackoffScheduler,
-            onClosed: (String) -> Unit
+            onClosed: (String) -> Unit,
+            popSigner: EdgeRequestPopSigner? = null
         ): WanWebRtcSession? {
             if (!isNativeReady()) return null
             val bucket = EdgeSignalBoxClient.computeTimeBucket(System.currentTimeMillis() / 1000L)
@@ -178,7 +180,8 @@ class WanWebRtcSession private constructor(
                     timeoutMs = 6_000,
                     bearerToken = bearerToken,
                     clientPfxFile = clientPfxFile,
-                    fallbackRendezvousId = rvPrev
+                    fallbackRendezvousId = rvPrev,
+                    popSigner = popSigner
                 )
             }.getOrNull() ?: return null
 
@@ -188,7 +191,7 @@ class WanWebRtcSession private constructor(
             if (offerSdp.isBlank()) return null
 
             val iceServers = runCatching {
-                EdgeDoorbellClient.fetchTurnIceUrls(baseUrl, bearerToken, clientPfxFile)
+                EdgeDoorbellClient.fetchTurnIceUrls(baseUrl, bearerToken, clientPfxFile, popSigner = popSigner)
             }.getOrDefault(emptyArray())
 
             val pcId = runCatching { CovalRtcNative.nativeCreatePeerConnection(null, iceServers) }.getOrDefault(-1)
@@ -279,7 +282,7 @@ class WanWebRtcSession private constructor(
             }.toString()
 
             val posted = runCatching {
-                EdgeSignalBoxClient.postSignal(baseUrl, rvId, "answer", pairKey32, answerPayload, bearerToken, clientPfxFile)
+                EdgeSignalBoxClient.postSignal(baseUrl, rvId, "answer", pairKey32, answerPayload, bearerToken, clientPfxFile, popSigner = popSigner)
             }.getOrDefault(false)
             if (!posted) {
                 CovalRtcNative.unregisterPeerCallback(pcId)
