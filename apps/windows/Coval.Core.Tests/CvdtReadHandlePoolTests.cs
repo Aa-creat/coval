@@ -190,14 +190,14 @@ public sealed class CvdtReadHandlePoolTests : IDisposable
             var pool = new CvdtReadHandlePool(maxPoolSize: 4, idleTtlMs: 5_000);
             using var gate = new ManualResetEventSlim(false);
 
-            var acquireTasks = Enumerable.Range(0, 4).Select(_ => Task.Run(() =>
+            var acquireTasks = Enumerable.Range(0, 4).Select(i => Task.Run(() =>
             {
                 gate.Wait();
                 try
                 {
                     var h = pool.Acquire(file);
                     byte[] buf = new byte[4];
-                    h.ReadAt(0, buf, buf.Length, out _);
+                    h.ReadAt(0, buf, buf.Length, out bool _);
                     h.Release();
                     return h;
                 }
