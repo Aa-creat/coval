@@ -29,7 +29,7 @@ class PeerControlEnvelopeBuilderTest {
     fun buildHelloAndHelloAckPayloads_containExpectedFieldsAndEscaping() {
         val hello = PeerControlEnvelopeBuilder.buildHelloPayloadJson(
             deviceId = "dev-1",
-            deviceName = "Pixel \"Pro\"\n\t\b\u000C\r\u0001",
+            deviceName = "Pixel \"Pro\"\\dir\n\t\b\u000C\r\u0001",
             platform = "android",
             bootId = "boot-a",
             connSeq = 7L,
@@ -40,7 +40,7 @@ class PeerControlEnvelopeBuilderTest {
         assertFalse(hello.contains("\"effectiveVersion\""))
         assertTrue(hello.contains("\"connSeq\":7"))
         assertTrue(hello.contains("\"clipboardAutoPush\":true"))
-        assertTrue(hello.contains("Pixel \\\"Pro\\\"\\n\\t\\b\\f\\r\\u0001"))
+        assertTrue(hello.contains("Pixel \\\"Pro\\\"\\\\dir\\n\\t\\b\\f\\r\\u0001"))
 
         val ack = PeerControlEnvelopeBuilder.buildHelloAckPayloadJson(
             deviceId = "dev-2",

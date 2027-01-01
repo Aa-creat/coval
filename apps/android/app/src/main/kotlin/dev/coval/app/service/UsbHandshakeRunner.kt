@@ -200,7 +200,7 @@ object UsbHandshakeRunner {
                         if (t == expectedType) return env
                         if (t == "ping") {
                             val pingId = env.optString("id").takeIf { it.isNotBlank() }
-                            live.sendControlJson(envelope("pong", JSONObject().put("origin", "android"), replyTo = pingId))
+                            live.sendControlJson(pongEnvelope(replyTo = pingId))
                         }
                     }
                     error("Did not receive $expectedType")
@@ -236,7 +236,7 @@ object UsbHandshakeRunner {
                             "pong" -> { gotPong = true; break }
                             "ping" -> {
                                 val pingId = replyEnv.optString("id").takeIf { it.isNotBlank() }
-                                live.sendControlJson(envelope("pong", JSONObject().put("origin", "android"), replyTo = pingId))
+                                live.sendControlJson(pongEnvelope(replyTo = pingId))
                             }
                             "duplicate_close" -> return@use
                         }
@@ -322,9 +322,7 @@ object UsbHandshakeRunner {
                         "ping" -> {
                             val pingId = env.optString("id").takeIf { it.isNotBlank() }
                             runWithShortWakeLock("coval:pong", 5_000L) {
-                                live.sendControlJson(
-                                    envelope("pong", JSONObject().put("origin", "android"), replyTo = pingId)
-                                )
+                                live.sendControlJson(pongEnvelope(replyTo = pingId))
                             }
                             ensureTrustedSynergyRegistered()
                         }
@@ -402,6 +400,13 @@ object UsbHandshakeRunner {
             block()
         }
     }
+
+    private fun pongEnvelope(replyTo: String? = null): String =
+        PeerControlEnvelopeBuilder.buildPongEnvelopeJson(
+            id = "msg-%08d".format(msgSeq.incrementAndGet()),
+            monoMs = SystemClock.elapsedRealtime(),
+            replyTo = replyTo,
+        )
 
     private fun envelope(
         type: String,

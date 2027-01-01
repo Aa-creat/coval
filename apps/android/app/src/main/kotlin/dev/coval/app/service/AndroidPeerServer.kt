@@ -256,9 +256,7 @@ class AndroidPeerServer(
                                     }
                                     "ping" -> {
                                         val pingId = nextEnv.optString("id").takeIf { it.isNotBlank() }
-                                        conn.sendControlJson(
-                                            envelope("pong", JSONObject().put("origin", "android"), replyTo = pingId)
-                                        )
+                                        conn.sendControlJson(pongEnvelope(replyTo = pingId))
                                     }
                                     else -> nonPingAttempts++
                                 }
@@ -316,9 +314,7 @@ class AndroidPeerServer(
                         "ping" -> {
                             val pingId = env.optString("id").takeIf { it.isNotBlank() }
                             withShortWakeLock("coval:srv_pong", 5_000L) {
-                                conn.sendControlJson(
-                                    envelope("pong", JSONObject().put("origin", "android"), replyTo = pingId)
-                                )
+                                conn.sendControlJson(pongEnvelope(replyTo = pingId))
                             }
                             if (AndroidTrustStore.isTrusted(context, peerId)) {
                                 activeInboundClients[peerId] = conn
@@ -362,6 +358,13 @@ class AndroidPeerServer(
             LivePeerRegistry.markDisconnected(peerId)
         }
     }
+
+    private fun pongEnvelope(replyTo: String? = null): String =
+        PeerControlEnvelopeBuilder.buildPongEnvelopeJson(
+            id = "srv-%08d".format(msgSeq.incrementAndGet()),
+            monoMs = SystemClock.elapsedRealtime(),
+            replyTo = replyTo,
+        )
 
     private fun envelope(type: String, payload: JSONObject, replyTo: String? = null): String =
         envelopeRaw(type, payload.toString(), replyTo)
