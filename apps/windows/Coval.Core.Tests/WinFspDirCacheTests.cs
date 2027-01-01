@@ -81,9 +81,9 @@ public sealed class WinFspDirCacheTests
         var mapper = new WinFspPathMapper();
         var entries = new List<VfsEntryDto>
         {
-            new("/DCIM/a:b.jpg", "a:b.jpg", false, 100, 1_000),
-            new("/DCIM/a*b.jpg", "a*b.jpg", false, 200, 1_000),
-            new("/Work:Docs", "Work:Docs", true, 0, 1_000),
+            new("a:b.jpg", "/DCIM/a:b.jpg", false, 100, 1_000),
+            new("a*b.jpg", "/DCIM/a*b.jpg", false, 200, 1_000),
+            new("Work:Docs", "/Work:Docs", true, 0, 1_000),
         };
 
         var registered = mapper.RegisterDirectoryEntries(@"\DCIM", entries.GetRange(0, 2));
