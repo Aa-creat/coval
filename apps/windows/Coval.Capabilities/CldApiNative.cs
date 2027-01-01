@@ -246,9 +246,15 @@ internal static unsafe partial class CldApiNative
     [LibraryImport("advapi32.dll", EntryPoint = "RegDeleteValueW", StringMarshalling = StringMarshalling.Utf16)]
     public static partial int RegDeleteValue(IntPtr hKey, string lpValueName);
 
+    public const uint SHCNE_UPDATEDIR = 0x00001000;
     public const uint SHCNE_ASSOCCHANGED = 0x08000000;
     public const uint SHCNF_IDLIST = 0x0000;
+    public const uint SHCNF_PATHW = 0x0005;
+    public const uint SHCNF_FLUSHNOWAIT = 0x2000;
 
     [LibraryImport("shell32.dll")]
     public static partial void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
+
+    [LibraryImport("shell32.dll", EntryPoint = "SHChangeNotify", StringMarshalling = StringMarshalling.Utf16)]
+    public static partial void SHChangeNotifyPath(uint wEventId, uint uFlags, string? dwItem1, string? dwItem2);
 }

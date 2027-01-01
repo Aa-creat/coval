@@ -93,7 +93,8 @@ public sealed record VfsMutateRequestPayload(
 
 public sealed record VfsMutateResultPayload(
     [property: JsonPropertyName("ok")] bool Ok,
-    [property: JsonPropertyName("error")] string? Error);
+    [property: JsonPropertyName("error")] string? Error,
+    [property: JsonPropertyName("changedParent")] string? ChangedParent = null);
 
 [JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(ClipboardPushPayload))]

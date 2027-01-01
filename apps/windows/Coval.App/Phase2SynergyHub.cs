@@ -176,7 +176,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
                 break;
             case "vfs_mutate": await HandleIncomingVfsMutateAsync(sendReply, env, ct).ConfigureAwait(false); break;
             case "vfs_mutate_result":
-                if (env.ReplyTo is not null && _pendingVfsMutate.TryRemove(env.ReplyTo, out var mutTcs) && env.Payload.Deserialize(Phase2JsonContext.Default.VfsMutateResultPayload) is { } mutRes) mutTcs.TrySetResult(mutRes);
+                if (env.ReplyTo is not null && _pendingVfsMutate.TryRemove(env.ReplyTo, out var mutTcs) && env.Payload.Deserialize(Phase2JsonContext.Default.VfsMutateResultPayload) is { } mutRes) { if (mutRes.Ok && !string.IsNullOrWhiteSpace(mutRes.ChangedParent)) _winFspHost.NotifyRemoteDirectoryChanged(peerId, mutRes.ChangedParent); mutTcs.TrySetResult(mutRes); }
                 break;
         }
     }
@@ -398,7 +398,6 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
         }
         catch { return default; } finally { pending.TryRemove(reqId, out _); }
     }
-
     public Task<VfsStatResultPayload?> RequestRemoteVfsStatAsync(string peerId, string posixPath) => SendVfsRpcAsync(peerId, "vstq", "vfs_stat", JsonSerializer.SerializeToElement(new VfsStatRequestPayload(ClipboardGuard.NormalizeSafePosixPath(posixPath)), Phase2JsonContext.Default.VfsStatRequestPayload), _pendingVfsStat);
 
     public async Task<VfsReadResultPayload?> RequestRemoteVfsReadAsync(string peerId, string posixPath, long offset, int length, bool skipCvdt = false)
@@ -407,8 +406,11 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
         return await SendVfsRpcAsync(peerId, "vfrq", "vfs_read", JsonSerializer.SerializeToElement(new VfsReadRequestPayload(ClipboardGuard.NormalizeSafePosixPath(posixPath), offset, length), Phase2JsonContext.Default.VfsReadRequestPayload), _pendingVfsRead).ConfigureAwait(false);
     }
 
-    private async Task<bool> RequestRemoteVfsMutateAsync(string peerId, VfsMutateRequestPayload req) => (await SendVfsRpcAsync(peerId, "vfmq", "vfs_mutate", JsonSerializer.SerializeToElement(req, Phase2JsonContext.Default.VfsMutateRequestPayload), _pendingVfsMutate).ConfigureAwait(false))?.Ok == true;
-
+    private async Task<bool> RequestRemoteVfsMutateAsync(string peerId, VfsMutateRequestPayload req)
+    {
+        if ((await SendVfsRpcAsync(peerId, "vfmq", "vfs_mutate", JsonSerializer.SerializeToElement(req, Phase2JsonContext.Default.VfsMutateRequestPayload), _pendingVfsMutate).ConfigureAwait(false))?.Ok != true) return false;
+        _winFspHost.NotifyRemoteChange(peerId, req.Path); if (!string.IsNullOrWhiteSpace(req.TargetPath)) _winFspHost.NotifyRemoteChange(peerId, req.TargetPath); return true;
+    }
     public string GetSynergyFeedSignature() { lock (_clipLock) { PruneExpiredClipboardsLocked(); return _feedVersion.ToString(); } }
 
     public ScrollViewer BuildFeaturesView(IReadOnlyList<TrustedPeerRecord> trustedPeers, Func<string, bool> isOnline)

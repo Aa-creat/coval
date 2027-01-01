@@ -15,6 +15,11 @@ public sealed class WinFspDriveHost : IDisposable
 {
     private static readonly ConcurrentDictionary<char, byte> MountedLetters = new();
     private readonly IRemoteFsClient _fsClient;
+    private readonly VfsChangeTracker _changeTracker;
+    private readonly bool _enableShellNotify;
+    private readonly ConcurrentDictionary<string, WinFspDeviceVolume> _volumes = new(StringComparer.Ordinal);
+    private readonly object _mountGate = new();
+    public bool IsAvailable { get; }
 
     public static bool IsCovalMountedDrive(char letter) =>
         MountedLetters.ContainsKey(char.ToUpperInvariant(letter));
@@ -25,19 +30,82 @@ public sealed class WinFspDriveHost : IDisposable
         if (mounted) MountedLetters[upper] = 1;
         else MountedLetters.TryRemove(upper, out _);
     }
-    private readonly ConcurrentDictionary<string, WinFspDeviceVolume> _volumes = new(StringComparer.Ordinal);
-    private readonly object _mountGate = new();
-    public bool IsAvailable { get; }
 
-    public WinFspDriveHost(IRemoteFsClient fsClient)
+    public WinFspDriveHost(IRemoteFsClient fsClient, int changeCoalesceWindowMs = VfsChangeTracker.DefaultCoalesceWindowMs, bool enableShellNotify = true)
     {
+        ArgumentNullException.ThrowIfNull(fsClient);
         _fsClient = fsClient;
+        _enableShellNotify = enableShellNotify;
+        _changeTracker = new VfsChangeTracker(changeCoalesceWindowMs);
+        _changeTracker.BatchInvalidated += OnChangeBatchInvalidated;
         WinFspNative.EnsureResolverRegistered();
         IsAvailable = WinFspNative.IsWinFspInstalled();
     }
 
     public string? GetMountPoint(string peerId) =>
         _volumes.TryGetValue(peerId, out var vol) ? vol.DriveLetter : null;
+
+    public long GetPathEpoch(string peerId, string posixPath) =>
+        _changeTracker.GetPathEpoch(peerId, posixPath);
+
+    /// <summary>
+    /// Invalidates local CVDT block cache and WinFsp directory/path cache for a changed remote file or directory,
+    /// and coalesces Explorer SHChangeNotify directory refreshes via <see cref="VfsChangeTracker"/>.
+    /// </summary>
+    public void NotifyRemoteChange(string peerId, string changedPosixPath)
+    {
+        if (string.IsNullOrWhiteSpace(peerId) || string.IsNullOrWhiteSpace(changedPosixPath)) return;
+        string norm = VfsChangeTracker.NormalizePosix(changedPosixPath);
+        _fsClient.InvalidatePathCache(peerId, norm);
+        if (_volumes.TryGetValue(peerId, out var vol))
+        {
+            vol.NotifyRemoteChange(norm);
+        }
+        _changeTracker.NotifyPathChanged(peerId, norm);
+    }
+
+    /// <summary>
+    /// Invalidates local CVDT block cache and WinFsp directory subtree cache for a changed remote directory
+    /// (for example from a <c>vfs_mutate_result.changedParent</c> response).
+    /// </summary>
+    public void NotifyRemoteDirectoryChanged(string peerId, string changedDirPosixPath)
+    {
+        if (string.IsNullOrWhiteSpace(peerId) || string.IsNullOrWhiteSpace(changedDirPosixPath)) return;
+        string normDir = VfsChangeTracker.NormalizePosix(changedDirPosixPath);
+        _fsClient.InvalidatePathCache(peerId, normDir);
+        if (_volumes.TryGetValue(peerId, out var vol))
+        {
+            vol.NotifyRemoteDirectoryChanged(normDir);
+        }
+        _changeTracker.NotifyDirectoryChanged(peerId, normDir);
+    }
+
+    internal void RegisterVolumeForTesting(string peerId, WinFspDeviceVolume volume) =>
+        _volumes[peerId] = volume;
+
+    internal void FlushChangeTrackerForTesting() => _changeTracker.FlushNow();
+
+    private void OnChangeBatchInvalidated(string peerId, IReadOnlyList<string> changedDirs)
+    {
+        if (!_volumes.TryGetValue(peerId, out var vol)) return;
+        foreach (string dir in changedDirs)
+        {
+            vol.NotifyRemoteDirectoryChanged(dir);
+            if (_enableShellNotify && OperatingSystem.IsWindows())
+            {
+                try
+                {
+                    string drivePath = vol.ResolvePosixToDrivePath(dir);
+                    CldApiNative.SHChangeNotifyPath(
+                        CldApiNative.SHCNE_UPDATEDIR,
+                        CldApiNative.SHCNF_PATHW | CldApiNative.SHCNF_FLUSHNOWAIT,
+                        drivePath,
+                        null);
+                }
+                catch { }
+            }
+        }
+    }
 
     public string? MountDevice(string peerId, string deviceDisplayName, string devicePlatform = "android", string? preferredDriveLetter = null)
     {
@@ -187,6 +255,8 @@ public sealed class WinFspDriveHost : IDisposable
 
     public void Dispose()
     {
+        _changeTracker.BatchInvalidated -= OnChangeBatchInvalidated;
+        _changeTracker.Dispose();
         foreach (string key in _volumes.Keys.ToList()) UnmountDevice(key);
     }
 }

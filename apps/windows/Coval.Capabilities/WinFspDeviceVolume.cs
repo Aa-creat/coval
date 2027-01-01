@@ -397,7 +397,7 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
         return false;
     }
 
-    private List<(string WinName, VfsEntryDto Entry)> GetOrFetchDirEntries(string winPath, string posixPath, bool forceRefresh = false)
+    internal List<(string WinName, VfsEntryDto Entry)> GetOrFetchDirEntries(string winPath, string posixPath, bool forceRefresh = false)
     {
         string norm = WinFspPathMapper.NormalizeWinPath(winPath);
         if (!forceRefresh && _dirCache.TryGet(norm, out var cachedEntries))
@@ -422,6 +422,8 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
         string winDir = _mapper.ResolvePosixToWin(changedDirPosixPath);
         InvalidateDirCacheTree(winDir); _mapper.InvalidateDirectory(winDir);
     }
+
+    internal string ResolvePosixToDrivePath(string posixPath) => DriveLetter + _mapper.ResolvePosixToWin(posixPath);
 
     private void InvalidateDirCache(string winPath) => _dirCache.Invalidate(WinFspPathMapper.NormalizeWinPath(winPath));
 
