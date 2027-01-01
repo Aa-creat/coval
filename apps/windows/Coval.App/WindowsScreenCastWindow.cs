@@ -70,18 +70,8 @@ internal sealed partial class WindowsScreenCastWindow
         _dispatcher = dispatcher;
     }
 
-    public static double ComputeRecommendedBitrateMbps(int width, int height, byte codecFlag)
-    {
-        double mp = Math.Max(320, width) * (double)Math.Max(320, height) / 1_000_000.0;
-        double mbpsPerMp = codecFlag switch
-        {
-            CvmdStreamProtocol.CodecAv1 => 2.3,
-            CvmdStreamProtocol.CodecHevc => 2.9,
-            _ => 3.8
-        };
-        double raw = Math.Clamp(mp * mbpsPerMp, 1.5, 50.0);
-        return Math.Clamp(Math.Round(raw * 2.0) / 2.0, 1.5, 50.0);
-    }
+    public static double ComputeRecommendedBitrateMbps(int width, int height, byte codecFlag) =>
+        ScreenCastWindowPolicy.ComputeRecommendedBitrateMbps(width, height, codecFlag);
 
     public void FocusWindow() => _dispatcher.TryEnqueue(() => { if (!_closed) _window?.Activate(); });
 
@@ -145,7 +135,7 @@ internal sealed partial class WindowsScreenCastWindow
         _imeSink?.Dispose();
         _imeSink = new WinCastImeSink(WinRT.Interop.WindowNative.GetWindowHandle(win), t => _ = _hub.SendImeControlAsync(_peerId, WinCastImeBridgeHelper.BuildImeCommitEnvelope(t)), (k, m) => _ = _hub.SendImeControlAsync(_peerId, WinCastImeBridgeHelper.BuildImeKeyEnvelope(k, m)), _dispatcher);
         WinCastInputForwarder.Attach(win, inputHitLayer, _hub, _peerId, () => (_streamWidth, _streamHeight), (cx, cy) => { if (!_drawerOpen) _imeSink?.UpdateAnchorAndFocus(cx, cy, true); }, () => { if (!_drawerOpen) _imeSink?.ScheduleDeferredFocus(); });
-        ResizeToMonitorSpace(win, 1080, 2400);
+        ResizeToMonitorSpace(win, ScreenCastWindowPolicy.DefaultStreamWidth, ScreenCastWindowPolicy.DefaultStreamHeight);
         win.Closed += (_, _) => CloseInternal();
         _window = win;
         win.Activate();
@@ -252,16 +242,9 @@ internal sealed partial class WindowsScreenCastWindow
     {
         try
         {
-            int screenW = Math.Max(1280, GetSystemMetrics(0)); // SM_CXSCREEN
-            int screenH = Math.Max(720, GetSystemMetrics(1));  // SM_CYSCREEN
-            int maxW = (int)(screenW * 0.90);
-            int maxH = (int)(screenH * 0.88);
-            int targetW = Math.Max(360, contentW);
-            int targetH = Math.Max(360, contentH);
-            double scale = Math.Min(1.0, Math.Min((double)maxW / targetW, (double)maxH / targetH));
-            int finalW = Math.Max(360, (int)Math.Round(targetW * scale));
-            int finalH = Math.Max(360, (int)Math.Round(targetH * scale));
-            win.AppWindow.Resize(new SizeInt32(finalW, finalH + 34));
+            (int finalW, int finalH) = ScreenCastWindowPolicy.ComputeMonitorFittedWindowSize(
+                GetSystemMetrics(0), GetSystemMetrics(1), contentW, contentH);
+            win.AppWindow.Resize(new SizeInt32(finalW, finalH));
         }
         catch (Exception ex) { Phase3MediaUiHelper.LogDiag($"CastWindow ResizeToMonitorSpace EX: {ex.Message}"); }
     }
@@ -289,14 +272,15 @@ internal sealed partial class WindowsScreenCastWindow
     private void StartDecodePipelineOnUi(int width, int height, byte codecFlag)
     {
         if (_closed) return;
-        uint w = (uint)Math.Clamp(width <= 0 ? 1080 : width, 320, 8192);
-        uint h = (uint)Math.Clamp(height <= 0 ? 2400 : height, 320, 8192);
-        if (_pipelineStarted && _streamWidth == (int)w && _streamHeight == (int)h && _codecFlag == codecFlag) return;
+        (int clampedW, int clampedH) = ScreenCastWindowPolicy.ClampStreamDimensions(width, height);
+        uint w = (uint)clampedW;
+        uint h = (uint)clampedH;
+        if (_pipelineStarted && _streamWidth == clampedW && _streamHeight == clampedH && _codecFlag == codecFlag) return;
         if (_window is null) OpenPlaceholderWindowOnUi();
         if (_playerElement is null) return;
         bool wasStarted = _pipelineStarted;
         bool wasLandscape = _streamWidth > _streamHeight;
-        bool isLandscape = w > h;
+        bool isLandscape = clampedW > clampedH;
         if (_pipelineStarted)
         {
             try { if (_streamSource is not null) _streamSource.SampleRequested -= OnSampleRequested; } catch (Exception ex) { Phase3MediaUiHelper.LogDiag($"CastWindow detach mss EX: {ex.Message}"); }
@@ -310,62 +294,57 @@ internal sealed partial class WindowsScreenCastWindow
             }
         }
         _pipelineStarted = true;
-        _streamWidth = (int)w; _streamHeight = (int)h; _codecFlag = codecFlag;
-            bool isHevc = codecFlag == CvmdStreamProtocol.CodecHevc;
-            bool isAv1 = codecFlag == CvmdStreamProtocol.CodecAv1;
-            string codecLabel = isHevc ? "HEVC" : isAv1 ? "AV1" : "H.264";
+        _streamWidth = clampedW; _streamHeight = clampedH; _codecFlag = codecFlag;
+        bool isHevc = codecFlag == CvmdStreamProtocol.CodecHevc;
+        bool isAv1 = codecFlag == CvmdStreamProtocol.CodecAv1;
+        string codecLabel = ScreenCastWindowPolicy.GetCodecLabel(codecFlag);
 
-            VideoEncodingProperties props = isAv1
-                ? new VideoEncodingProperties { Subtype = "AV01" }
-                : (isHevc ? VideoEncodingProperties.CreateHevc() : VideoEncodingProperties.CreateH264());
-            props.Width = w;
-            props.Height = h;
-            props.FrameRate.Numerator = 60;
-            props.FrameRate.Denominator = 1;
+        VideoEncodingProperties props = isAv1
+            ? new VideoEncodingProperties { Subtype = "AV01" }
+            : (isHevc ? VideoEncodingProperties.CreateHevc() : VideoEncodingProperties.CreateH264());
+        props.Width = w;
+        props.Height = h;
+        props.FrameRate.Numerator = 60;
+        props.FrameRate.Denominator = 1;
 
-            var desc = new VideoStreamDescriptor(props);
-            var mss = new MediaStreamSource(desc)
-            {
-                IsLive = true,
-                BufferTime = TimeSpan.Zero,
-                CanSeek = false
-            };
-            mss.Starting += (_, args) => args.Request.SetActualStartPosition(TimeSpan.Zero);
-            mss.SampleRequested += OnSampleRequested;
-            _streamSource = mss;
+        var desc = new VideoStreamDescriptor(props);
+        var mss = new MediaStreamSource(desc) { IsLive = true, BufferTime = TimeSpan.Zero, CanSeek = false };
+        mss.Starting += (_, args) => args.Request.SetActualStartPosition(TimeSpan.Zero);
+        mss.SampleRequested += OnSampleRequested;
+        _streamSource = mss;
 
-            var player = new MediaPlayer
-            {
-                AutoPlay = true,
-                RealTimePlayback = true,
-                Source = MediaSource.CreateFromMediaStreamSource(mss)
-            };
-            player.MediaFailed += (_, args) =>
-            {
-                if (!ReferenceEquals(_player, player)) return;
-                Phase3MediaUiHelper.LogDiag($"MediaFailed peer={_peerName} codec={codecLabel} err={args.Error} msg={args.ErrorMessage}");
-                _dispatcher.TryEnqueue(() => { if (_errorBanner is null || !ReferenceEquals(_player, player)) return; _errorBanner.Visibility = Visibility.Visible; _errorBanner.Text = isAv1 ? "当前电脑缺少系统 AV1 解码扩展，请在微软商店安装 AV1 Video Extension 或切换编码格式" : (isHevc ? "当前电脑缺少系统 HEVC 解码扩展，请在发送端切为 H.264 或在微软商店安装 HEVC 视频扩展" : $"画面解码失败：{args.ErrorMessage}"); });
-            };
-            player.MediaOpened += (_, _) => { Phase3MediaUiHelper.LogDiag($"MediaOpened peer={_peerName} {codecLabel} {w}x{h}"); _dispatcher.TryEnqueue(() => { if (_errorBanner is not null && ReferenceEquals(_player, player)) _errorBanner.Visibility = Visibility.Collapsed; }); };
-            _player = player;
-            _playerElement.SetMediaPlayer(player);
-            player.Play();
-            if (_errorBanner is not null) _errorBanner.Visibility = Visibility.Collapsed;
+        var player = new MediaPlayer
+        {
+            AutoPlay = true,
+            RealTimePlayback = true,
+            Source = MediaSource.CreateFromMediaStreamSource(mss)
+        };
+        player.MediaFailed += (_, args) =>
+        {
+            if (!ReferenceEquals(_player, player)) return;
+            Phase3MediaUiHelper.LogDiag($"MediaFailed peer={_peerName} codec={codecLabel} err={args.Error} msg={args.ErrorMessage}");
+            _dispatcher.TryEnqueue(() => { if (_errorBanner is null || !ReferenceEquals(_player, player)) return; _errorBanner.Visibility = Visibility.Visible; _errorBanner.Text = ScreenCastWindowPolicy.FormatMediaFailedMessage(codecFlag, args.ErrorMessage); });
+        };
+        player.MediaOpened += (_, _) => { Phase3MediaUiHelper.LogDiag($"MediaOpened peer={_peerName} {codecLabel} {w}x{h}"); _dispatcher.TryEnqueue(() => { if (_errorBanner is not null && ReferenceEquals(_player, player)) _errorBanner.Visibility = Visibility.Collapsed; }); };
+        _player = player;
+        _playerElement.SetMediaPlayer(player);
+        player.Play();
+        if (_errorBanner is not null) _errorBanner.Visibility = Visibility.Collapsed;
 
-            double recMbps = ComputeRecommendedBitrateMbps(_streamWidth, _streamHeight, codecFlag);
-            if (_bitrateSlider is not null)
-            {
-                _suppressSliderSend = true;
-                _bitrateSlider.Value = recMbps;
-                _suppressSliderSend = false;
-            }
-            if (_recBitrateBtn is not null) _recBitrateBtn.Content = $"应用自动推荐画质（{recMbps:F1} Mbps）";
-            if (_metaText is not null) _metaText.Text = $"实时流：{codecLabel} · {w}×{h}";
-            if (_window is not null)
-            {
-                _window.Title = $"屏幕共享 · {_peerName} ({codecLabel} · {w}×{h})";
-                if (!wasStarted || wasLandscape != isLandscape) ResizeToMonitorSpace(_window, (int)w, (int)h);
-            }
+        double recMbps = ComputeRecommendedBitrateMbps(_streamWidth, _streamHeight, codecFlag);
+        if (_bitrateSlider is not null)
+        {
+            _suppressSliderSend = true;
+            _bitrateSlider.Value = recMbps;
+            _suppressSliderSend = false;
+        }
+        if (_recBitrateBtn is not null) _recBitrateBtn.Content = $"应用自动推荐画质（{recMbps:F1} Mbps）";
+        if (_metaText is not null) _metaText.Text = $"实时流：{codecLabel} · {w}×{h}";
+        if (_window is not null)
+        {
+            _window.Title = $"屏幕共享 · {_peerName} ({codecLabel} · {w}×{h})";
+            if (!wasStarted || wasLandscape != isLandscape) ResizeToMonitorSpace(_window, clampedW, clampedH);
+        }
     }
 
     public void EnqueueFrame(CvmdVideoFrame frame)
@@ -402,9 +381,9 @@ internal sealed partial class WindowsScreenCastWindow
                     long nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
                     if (_startSwTicks < 0) _startSwTicks = nowTicks;
                     long localUs = (nowTicks - _startSwTicks) * 1_000_000L / System.Diagnostics.Stopwatch.Frequency;
-                    long ptsUs = _lastPtsUs < 0 ? 0L : Math.Max(_lastPtsUs + 1_000L, localUs);
+                    long ptsUs = ScreenCastWindowPolicy.ComputeMonotonicPtsUs(_lastPtsUs, localUs);
                     _lastPtsUs = ptsUs;
-                    byte[] sampleBytes = BuildSampleBytes(frame);
+                    byte[] sampleBytes = ScreenCastWindowPolicy.PrependCsdIfKeyframe(frame.Flags, frame.Payload, _lastCsd);
                     MediaStreamSample sample = MediaStreamSample.CreateFromBuffer(
                         sampleBytes.AsBuffer(),
                         TimeSpan.FromTicks(ptsUs * 10));
@@ -421,18 +400,6 @@ internal sealed partial class WindowsScreenCastWindow
         }
         catch (Exception ex) { long now = Environment.TickCount64, last = Interlocked.Read(ref _lastSampleErrLogMonoMs); if (now - last >= 1_000 && Interlocked.CompareExchange(ref _lastSampleErrLogMonoMs, now, last) == last) { int sup = Interlocked.Exchange(ref _suppressedSampleErrs, 0); Phase3MediaUiHelper.LogDiag($"CastWindow OnSampleRequested EX: {ex.Message} (suppressed={sup})"); } else { Interlocked.Increment(ref _suppressedSampleErrs); } request.Sample = null; }
         finally { deferral.Complete(); }
-    }
-
-    private byte[] BuildSampleBytes(CvmdVideoFrame frame)
-    {
-        if ((frame.Flags & MediaFragmentFlags.KeyframeIdr) != 0 && _lastCsd is { Length: > 0 } csd)
-        {
-            byte[] combined = new byte[csd.Length + frame.Payload.Length];
-            csd.CopyTo(combined, 0);
-            frame.Payload.CopyTo(combined, csd.Length);
-            return combined;
-        }
-        return frame.Payload;
     }
 
     private void CloseInternal()
