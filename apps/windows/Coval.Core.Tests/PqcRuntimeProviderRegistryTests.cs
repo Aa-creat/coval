@@ -159,13 +159,14 @@ public sealed class PqcRuntimeProviderRegistryTests
         IdentityRotationPayload payload = IdentityRotationCoordinator.CreateSignedRotation(
             oldKey,
             newKey,
-            nowMs: 1_700_000_000_000,
+            issuedAtMs: 1_700_000_000_000,
             nonceHex: "00112233445566778899aabbccddeeff");
 
         IdentityRotationApplyResult result = coordinator.ApplyRotation(
             payload,
             oldKey.ExportSubjectPublicKeyInfo(),
             nowMs: 1_700_000_000_500,
+            monoMs: 1_000,
             customVerifier: verifier);
 
         Assert.True(result.Applied);
