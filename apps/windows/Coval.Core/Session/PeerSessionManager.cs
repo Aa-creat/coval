@@ -21,7 +21,7 @@ public sealed class PeerSessionManager
     public const int MinSupportedProtocolVersion = 5;
 
     private readonly object _gate = new();
-    private readonly Dictionary<string, ActivePeerSession> _sessions = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ActivePeerSession> _sessions = new(StringComparer.OrdinalIgnoreCase);
     private readonly DeviceIdentity _identity;
     private readonly TrustStore _trustStore;
     private readonly PeerCryptoControlHandler _cryptoControl;
@@ -113,6 +113,8 @@ public sealed class PeerSessionManager
         {
             lock (_gate)
             {
+                // Re-key the active session table case-insensitively under the rotated DeviceId.
+                // Descriptor/RemoteManifest retain the mTLS handshake-time metadata until reconnect.
                 if (_sessions.Remove(outcome.Result.OldDeviceId, out ActivePeerSession? existing))
                 {
                     _sessions[outcome.Result.NewDeviceId] = existing;
@@ -163,7 +165,10 @@ public sealed class PeerSessionManager
             throw new InvalidDataException("HELLO_ACK deviceId does not match mTLS SPKI fingerprint.");
         }
         ValidateHelloAckVersion(ack);
-        _cryptoControl.TryNegotiateHelloCapabilities(ack.CryptoCapabilities, out NegotiatedCryptoSuite? negotiatedCrypto, out _);
+        if (!_cryptoControl.TryNegotiateHelloCapabilities(ack.CryptoCapabilities, out NegotiatedCryptoSuite? negotiatedCrypto, out string? cryptoErr))
+        {
+            throw new InvalidOperationException($"Crypto capabilities negotiation failed: {cryptoErr}");
+        }
 
         var descriptor = new ConnectionDescriptor(_identity.DeviceId, transport.RemoteDeviceId, ack.BootId, ack.ConnSeq);
         return await RegisterOrArbitrateAsync(
@@ -230,7 +235,13 @@ public sealed class PeerSessionManager
             throw new InvalidOperationException("Incompatible protocol version.");
         }
 
-        _cryptoControl.TryNegotiateHelloCapabilities(hello.CryptoCapabilities, out NegotiatedCryptoSuite? negotiatedCrypto, out _);
+        if (!_cryptoControl.TryNegotiateHelloCapabilities(hello.CryptoCapabilities, out NegotiatedCryptoSuite? negotiatedCrypto, out string? cryptoErr))
+        {
+            await transport.SendControlAsync(
+                CreateEnvelope("error", new ErrorPayload("ERR_CRYPTO_CAPABILITIES", $"Incompatible crypto capabilities: {cryptoErr}"), CovalJsonContext.Default.ErrorPayload, monoMs, first.Id),
+                cancellationToken).ConfigureAwait(false);
+            throw new InvalidOperationException($"Crypto capabilities negotiation failed: {cryptoErr}");
+        }
 
         ulong seq = (ulong)Interlocked.Increment(ref _connSeq);
         var ack = new HelloAckPayload(
