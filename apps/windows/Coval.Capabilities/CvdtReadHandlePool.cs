@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 
 namespace Coval.Capabilities;
@@ -10,11 +9,12 @@ namespace Coval.Capabilities;
 /// </summary>
 public sealed class CvdtReadHandlePool : IDisposable
 {
-    private readonly ConcurrentDictionary<string, CvdtPooledReadHandle> _pool = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, CvdtPooledReadHandle> _pool = new(StringComparer.Ordinal);
+    private readonly object _stateLock = new();
     private readonly int _maxPoolSize;
     private readonly long _idleTtlMs;
     private readonly Func<long> _monoClockMs;
-    private int _disposed;
+    private bool _disposed;
 
     public CvdtReadHandlePool(int maxPoolSize = 24, long idleTtlMs = 8_000, Func<long>? monoClockMs = null)
     {
@@ -25,66 +25,152 @@ public sealed class CvdtReadHandlePool : IDisposable
         _monoClockMs = monoClockMs ?? (() => Environment.TickCount64);
     }
 
-    public int Count => _pool.Count;
+    public int Count
+    {
+        get { lock (_stateLock) { return _pool.Count; } }
+    }
 
     public CvdtPooledReadHandle Acquire(string physicalPath)
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (string.IsNullOrEmpty(physicalPath))
             throw new ArgumentException("Physical path must not be empty.", nameof(physicalPath));
 
-        long now = _monoClockMs();
-        if (_pool.Count >= _maxPoolSize && !_pool.ContainsKey(physicalPath))
+        lock (_stateLock)
         {
-            foreach (var kv in _pool)
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_pool.TryGetValue(physicalPath, out var existing) && existing.TryAddRef())
+                return existing;
+        }
+
+        // Open OS FileStream outside _stateLock so I/O never stalls unrelated pool operations.
+        var created = new CvdtPooledReadHandle(physicalPath, _monoClockMs);
+        List<CvdtPooledReadHandle>? evicted = null;
+        bool releaseCreated = false;
+        CvdtPooledReadHandle? winner = null;
+
+        try
+        {
+            lock (_stateLock)
             {
-                if (now - kv.Value.LastAccessMonoMs > _idleTtlMs && _pool.TryRemove(kv.Key, out var evicted))
-                    evicted.Release();
-            }
-            while (_pool.Count >= _maxPoolSize)
-            {
-                string? oldestKey = null;
-                long oldestTs = 0;
-                foreach (var kv in _pool)
+                if (_disposed)
                 {
-                    long ts = kv.Value.LastAccessMonoMs;
-                    if (oldestKey is null || ts < oldestTs)
-                    {
-                        oldestKey = kv.Key;
-                        oldestTs = ts;
-                    }
+                    releaseCreated = true;
+                    throw new ObjectDisposedException(nameof(CvdtReadHandlePool));
                 }
-                if (oldestKey is null) break;
-                if (_pool.TryRemove(oldestKey, out var evicted)) evicted.Release();
+
+                if (_pool.TryGetValue(physicalPath, out var racing) && racing.TryAddRef())
+                {
+                    releaseCreated = true;
+                    winner = racing;
+                }
+                else
+                {
+                    if (_pool.Count >= _maxPoolSize)
+                        evicted = CollectEvictionsLocked(_monoClockMs());
+
+                    _pool[physicalPath] = created;
+                    if (!created.TryAddRef())
+                    {
+                        _pool.Remove(physicalPath);
+                        releaseCreated = true;
+                        throw new InvalidOperationException("Failed to acquire reference on newly created handle.");
+                    }
+                    winner = created;
+                }
+            }
+        }
+        finally
+        {
+            if (releaseCreated) created.Release();
+            if (evicted is not null)
+            {
+                foreach (var h in evicted) ReleaseSafely(h);
             }
         }
 
-        while (true)
-        {
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-            CvdtPooledReadHandle handle = _pool.GetOrAdd(physicalPath, p => new CvdtPooledReadHandle(p, _monoClockMs));
-            if (handle.TryAddRef()) return handle;
-            _pool.TryRemove(new KeyValuePair<string, CvdtPooledReadHandle>(physicalPath, handle));
-        }
+        return winner!;
     }
 
     public void Evict(string physicalPath)
     {
         if (string.IsNullOrEmpty(physicalPath)) return;
-        if (_pool.TryRemove(physicalPath, out var handle)) handle.Release();
+        CvdtPooledReadHandle? removed;
+        lock (_stateLock)
+        {
+            _pool.Remove(physicalPath, out removed);
+        }
+        if (removed is not null) ReleaseSafely(removed);
     }
 
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        foreach (var kv in _pool)
+        List<CvdtPooledReadHandle>? drained = null;
+        lock (_stateLock)
         {
-            if (_pool.TryRemove(kv.Key, out var handle))
+            if (_disposed) return;
+            _disposed = true;
+            if (_pool.Count > 0)
             {
-                try { handle.Release(); }
-                catch (Exception ex) { Trace.TraceWarning($"[CvdtReadHandlePool] Release failed: {ex.Message}"); }
+                drained = new List<CvdtPooledReadHandle>(_pool.Values);
+                _pool.Clear();
             }
         }
+
+        if (drained is not null)
+        {
+            foreach (var handle in drained) ReleaseSafely(handle);
+        }
+    }
+
+    private List<CvdtPooledReadHandle>? CollectEvictionsLocked(long now)
+    {
+        List<CvdtPooledReadHandle>? evicted = null;
+        List<string>? expiredKeys = null;
+        foreach (var kv in _pool)
+        {
+            if (now - kv.Value.LastAccessMonoMs > _idleTtlMs)
+            {
+                expiredKeys ??= [];
+                expiredKeys.Add(kv.Key);
+            }
+        }
+        if (expiredKeys is not null)
+        {
+            evicted ??= [];
+            foreach (string key in expiredKeys)
+            {
+                if (_pool.Remove(key, out var h)) evicted.Add(h);
+            }
+        }
+
+        while (_pool.Count >= _maxPoolSize)
+        {
+            string? oldestKey = null;
+            long oldestTs = 0;
+            foreach (var kv in _pool)
+            {
+                long ts = kv.Value.LastAccessMonoMs;
+                if (oldestKey is null || ts < oldestTs)
+                {
+                    oldestKey = kv.Key;
+                    oldestTs = ts;
+                }
+            }
+            if (oldestKey is null) break;
+            if (_pool.Remove(oldestKey, out var h))
+            {
+                evicted ??= [];
+                evicted.Add(h);
+            }
+        }
+
+        return evicted;
+    }
+
+    private static void ReleaseSafely(CvdtPooledReadHandle handle)
+    {
+        try { handle.Release(); }
+        catch (Exception ex) { Trace.TraceWarning($"[CvdtReadHandlePool] Release failed: {ex.Message}"); }
     }
 }
 

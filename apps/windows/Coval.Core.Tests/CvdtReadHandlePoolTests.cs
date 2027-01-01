@@ -146,4 +146,82 @@ public sealed class CvdtReadHandlePoolTests : IDisposable
         Assert.False(h.TryAddRef());
         Assert.Throws<ObjectDisposedException>(() => pool.Acquire(file));
     }
+
+    [Fact]
+    public void Acquire_RejectsNullOrEmptyPath()
+    {
+        using var pool = new CvdtReadHandlePool(maxPoolSize: 4, idleTtlMs: 5_000);
+        Assert.Throws<ArgumentException>(() => pool.Acquire(string.Empty));
+        Assert.Throws<ArgumentException>(() => pool.Acquire(null!));
+    }
+
+    [Fact]
+    public async Task Acquire_ConcurrentFirstOpen_SharesSinglePooledHandleWithoutLeaking()
+    {
+        string file = CreateFile("race-open.txt", "concurrent-payload");
+        using var pool = new CvdtReadHandlePool(maxPoolSize: 4, idleTtlMs: 5_000);
+
+        using var gate = new ManualResetEventSlim(false);
+        var tasks = Enumerable.Range(0, 8).Select(_ => Task.Run(() =>
+        {
+            gate.Wait();
+            return pool.Acquire(file);
+        })).ToArray();
+
+        gate.Set();
+        CvdtPooledReadHandle[] handles = await Task.WhenAll(tasks);
+        try
+        {
+            Assert.Equal(1, pool.Count);
+            foreach (var h in handles) Assert.Same(handles[0], h);
+        }
+        finally
+        {
+            foreach (var h in handles) h.Release();
+        }
+    }
+
+    [Fact]
+    public async Task Acquire_RacingWithDispose_NeverLeaksPooledHandle()
+    {
+        string file = CreateFile("race-dispose.txt", "race-body");
+        for (int iter = 0; iter < 25; iter++)
+        {
+            var pool = new CvdtReadHandlePool(maxPoolSize: 4, idleTtlMs: 5_000);
+            using var gate = new ManualResetEventSlim(false);
+
+            var acquireTasks = Enumerable.Range(0, 4).Select(_ => Task.Run(() =>
+            {
+                gate.Wait();
+                try
+                {
+                    var h = pool.Acquire(file);
+                    byte[] buf = new byte[4];
+                    h.ReadAt(0, buf, buf.Length, out _);
+                    h.Release();
+                    return h;
+                }
+                catch (ObjectDisposedException)
+                {
+                    return null;
+                }
+            })).ToArray();
+
+            var disposeTask = Task.Run(() =>
+            {
+                gate.Wait();
+                pool.Dispose();
+            });
+
+            gate.Set();
+            await Task.WhenAll(acquireTasks);
+            await disposeTask;
+
+            Assert.Equal(0, pool.Count);
+            foreach (var t in acquireTasks)
+            {
+                if (t.Result is not null) Assert.False(t.Result.TryAddRef());
+            }
+        }
+    }
 }
