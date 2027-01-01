@@ -24,6 +24,10 @@ export function isDeviceRegistryPublicPath(pathname: string): boolean {
   );
 }
 
+export function isDeviceRotationPath(pathname: string): boolean {
+  return pathname === "/v1/devices/rotate";
+}
+
 function toStandardBase64(bytes: Uint8Array): string {
   if (bytes.byteLength === 0) return "";
   let bin = "";

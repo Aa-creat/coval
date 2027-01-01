@@ -84,3 +84,27 @@
   - `GET /v1/pair/status?requestId=<id>`：仅同 `sub` 且 `callerDeviceId == caller`（或目标设备查询状态）可调用，返回当前状态（`pending` / `accepted` / `rejected` / `cancelled`，超时或不存在返回 `404`）及 `accepted` 时的响应方临时公钥与可选 `kemCiphertextB64`；发起方读取一次 `accepted` 或 `rejected` 后，服务端立即从内存删除该记录及全部临时密钥材料（读取即焚）；
   - `POST /v1/pair/reject` 与 `POST /v1/pair/cancel`：目标设备可随时拒绝、发起方可随时取消；触发后立即销毁临时公钥，双方均不得写入本地 `TrustStore`；
   - **超时自毁**：满 180 秒未完成或全部会话结束时由 Alarm 清空内存并调用 `deleteAll()`。
+
+### 2.8 `POST /v1/devices/rotate` — 零中断双签名设备密钥轮换（#133 / #116）
+- **定位**：支持已注册设备在不重新执行 Cloudflare Access 浏览器登录的前提下，原子轮换设备身份公钥（如 `ES256 → ES256` 定期轮换或 `ES256 → ML-DSA-65/87` 后量子平滑迁移），且不增加账号下活跃设备配额计数。
+- **鉴权门禁**：**严格要求**携带当前（旧）设备密钥的 `coval-edge-req-v1` PoP 请求头（不接受仅 Bearer Token，缺少 PoP 头返回 `401 device_pop_required`），Worker 校验通过后剥离外部头并以受信任内部头转发至 `DeviceRegistryDO(/internal/devices/rotate)`。
+- **请求体（双持有证明 Dual-PoP）**：
+  ```json
+  {
+    "oldDeviceId": "<64-lowercase-hex-matching-authenticated-device>",
+    "newDeviceId": "<64-lowercase-hex-sha256-of-new-spki>",
+    "newAlg": "ES256 | ML-DSA-65 | ML-DSA-87",
+    "newDevicePubKeyB64": "<standard-base64-new-spki>",
+    "timestampMs": 1797998400000,
+    "nonceHex": "<32-lowercase-hex>",
+    "oldPopSignatureB64Url": "<base64url-signature-by-old-key>",
+    "newPopSignatureB64Url": "<base64url-signature-by-new-key>",
+    "label": "optional updated label (default preserves old label)",
+    "reason": "optional revoke reason for old key (default key_rotated)"
+  }
+  ```
+- **双签名原文（UTF-8）**：`coval-device-rotate-v1|{oldDeviceId}|{newDeviceId}|{newAlg}|{timestampMs}|{nonceHex}|{newDeviceId}`。
+- **原子状态迁移与失败语义**：
+  1. 校验 `oldDeviceId == 已鉴权设备`、`oldDeviceId != newDeviceId`、`newDeviceId == sha256Hex(newSpkiBytes)`、`|now - timestampMs| <= 60_000` 及 `newDeviceId` 未被占用；
+  2. 分别使用旧公钥与新公钥验证 `oldPopSignatureB64Url` 与 `newPopSignatureB64Url`（支持 `ES256` 原生 WebCrypto 及 `ML-DSA-65`/`ML-DSA-87` 可插拔 `pqcVerifier`）；
+  3. 在单次 `enqueueMutation` 事务中将旧设备标记为 `revoked`（保留审计记录且永不复活）并写入新设备记录（继承原 `subject` 与默认 `label`）；持久化失败时内存态完整回滚并返回 `500 storage_persist_failed`；成功后旧密钥立即失效（后续 PoP 请求返回 `403 device_revoked`），新密钥立即可用于全部 Edge 端点。
