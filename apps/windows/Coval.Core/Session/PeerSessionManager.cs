@@ -96,7 +96,8 @@ public sealed class PeerSessionManager
         string authenticatedPeerDeviceId,
         ReadOnlySpan<byte> peerCurrentSpkiDer,
         long nowUnixMs,
-        long nowMonoMs)
+        long nowMonoMs,
+        Action? persistTrustStore = null)
     {
         IdentityRotateControlOutcome outcome = _cryptoControl.HandleIdentityRotateEnvelope(
             envelope,
@@ -105,7 +106,8 @@ public sealed class PeerSessionManager
             nowUnixMs,
             nowMonoMs,
             (type, ackPayload, monoMs, replyTo) =>
-                CreateEnvelope(type, ackPayload, CovalJsonContext.Default.IdentityRotateAckPayload, monoMs, replyTo));
+                CreateEnvelope(type, ackPayload, CovalJsonContext.Default.IdentityRotateAckPayload, monoMs, replyTo),
+            persistTrustStore);
 
         if (outcome.Result.Applied &&
             !string.IsNullOrEmpty(outcome.Result.OldDeviceId) &&

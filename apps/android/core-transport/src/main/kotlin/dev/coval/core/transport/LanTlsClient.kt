@@ -24,6 +24,7 @@ data class LiveTlsPeer(
         cipherSuite = cipherSuite,
         peerDeviceId = remoteDeviceId,
     ),
+    val remoteSpkiDer: ByteArray = ByteArray(0),
 ) {
     fun negotiatedTlsSummary(): String = "$protocol/$cipherSuite"
 
@@ -75,6 +76,7 @@ class LanTlsClient internal constructor(
             remoteDeviceId: String,
             remoteSpkiFingerprint: ByteArray,
             session: SSLSession,
+            remoteSpkiDer: ByteArray = ByteArray(0),
         ): LiveTlsPeer {
             val telemetrySnapshot = TlsHandshakeTelemetry.fromSslSession(
                 session = session,
@@ -87,6 +89,7 @@ class LanTlsClient internal constructor(
                 protocol = telemetrySnapshot.protocol,
                 cipherSuite = telemetrySnapshot.cipherSuite,
                 telemetrySnapshot = telemetrySnapshot,
+                remoteSpkiDer = remoteSpkiDer,
             )
         }
 
@@ -99,13 +102,15 @@ class LanTlsClient internal constructor(
             timeoutMs: Int = 8_000
         ): LanTlsClient {
             var capturedFp: ByteArray? = null
+            var capturedSpkiDer: ByteArray? = null
 
             val trustManager = object : X509TrustManager {
                 override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
                 override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
                     val leaf = chain?.firstOrNull()
                         ?: throw SecurityException("Remote peer presented no certificate.")
-                    val fp = computeSpkiFingerprint(leaf)
+                    val spkiDer = leaf.publicKey.encoded
+                    val fp = MessageDigest.getInstance("SHA-256").digest(spkiDer)
                     val id = fp.toLowerHex()
                     if (isRevoked(id)) {
                         throw SecurityException("Remote peer $id is revoked.")
@@ -114,6 +119,7 @@ class LanTlsClient internal constructor(
                         throw SecurityException("Remote peer fingerprint mismatch.")
                     }
                     capturedFp = fp
+                    capturedSpkiDer = spkiDer.copyOf()
                 }
 
                 override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
@@ -139,10 +145,13 @@ class LanTlsClient internal constructor(
 
                 val fp = capturedFp
                     ?: throw SecurityException("mTLS handshake completed without server SPKI fingerprint.")
+                val spkiDer = capturedSpkiDer
+                    ?: throw SecurityException("mTLS handshake completed without server SPKI.")
                 val peer = buildVerifiedPeer(
                     remoteDeviceId = fp.toLowerHex(),
                     remoteSpkiFingerprint = fp,
                     session = socket.session,
+                    remoteSpkiDer = spkiDer,
                 )
                 return LanTlsClient(socket, peer, ROLE_LAN_CLIENT)
             } catch (t: Throwable) {

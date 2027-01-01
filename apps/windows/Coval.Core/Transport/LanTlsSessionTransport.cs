@@ -22,6 +22,7 @@ public sealed class LanTlsSessionTransport : ISessionTransport
     public string PeerDeviceId { get; }
     public string RemoteDeviceId => PeerDeviceId;
     public byte[] RemoteSpkiFingerprint { get; }
+    public byte[] RemoteSpkiDer { get; }
     public string RemoteHostAddress => (_tcpClient.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? string.Empty;
     public Stream RawStream => _sslStream;
     public bool IsMediaStreamingActive { get; set; }
@@ -43,6 +44,7 @@ public sealed class LanTlsSessionTransport : ISessionTransport
         SslStream sslStream,
         TransportLinkKind linkKind,
         byte[] remoteSpkiFp,
+        byte[] remoteSpkiDer,
         string handshakeRole)
     {
         _tcpClient = tcpClient;
@@ -50,6 +52,7 @@ public sealed class LanTlsSessionTransport : ISessionTransport
         _readStream = sslStream;
         LinkKind = linkKind;
         RemoteSpkiFingerprint = remoteSpkiFp;
+        RemoteSpkiDer = remoteSpkiDer;
         PeerDeviceId = Convert.ToHexStringLower(remoteSpkiFp);
         NegotiatedProtocol = sslStream.SslProtocol;
         NegotiatedCipherSuite = sslStream.NegotiatedCipherSuite;
@@ -80,12 +83,13 @@ public sealed class LanTlsSessionTransport : ISessionTransport
         {
             await tcp.ConnectAsync(host, port, connectCts.Token).ConfigureAwait(false);
             byte[]? capturedRemoteFp = null;
+            byte[]? capturedRemoteSpkiDer = null;
 
             ssl = new SslStream(
                 tcp.GetStream(),
                 leaveInnerStreamOpen: false,
                 userCertificateValidationCallback: (_, cert, _, _) =>
-                    ValidatePeerCertificate(cert, trustStore, expectedRemoteDeviceId, out capturedRemoteFp));
+                    ValidatePeerCertificate(cert, trustStore, expectedRemoteDeviceId, out capturedRemoteFp, out capturedRemoteSpkiDer));
 
             var clientCertContext = SslStreamCertificateContext.Create(
                 localIdentity.Certificate,
@@ -103,11 +107,11 @@ public sealed class LanTlsSessionTransport : ISessionTransport
             };
 
             await ssl.AuthenticateAsClientAsync(options, connectCts.Token).ConfigureAwait(false);
-            if (capturedRemoteFp is null)
+            if (capturedRemoteFp is null || capturedRemoteSpkiDer is null)
             {
                 throw new AuthenticationException("Remote peer did not present a valid certificate.");
             }
-            return new LanTlsSessionTransport(tcp, ssl, linkKind, capturedRemoteFp, handshakeRole: "lan-client");
+            return new LanTlsSessionTransport(tcp, ssl, linkKind, capturedRemoteFp, capturedRemoteSpkiDer, handshakeRole: "lan-client");
         }
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
@@ -138,12 +142,13 @@ public sealed class LanTlsSessionTransport : ISessionTransport
         try
         {
             byte[]? capturedRemoteFp = null;
+            byte[]? capturedRemoteSpkiDer = null;
 
             ssl = new SslStream(
                 acceptedClient.GetStream(),
                 leaveInnerStreamOpen: false,
                 userCertificateValidationCallback: (_, cert, _, _) =>
-                    ValidatePeerCertificate(cert, trustStore, expectedDeviceId: null, out capturedRemoteFp));
+                    ValidatePeerCertificate(cert, trustStore, expectedDeviceId: null, out capturedRemoteFp, out capturedRemoteSpkiDer));
 
             var serverCertContext = SslStreamCertificateContext.Create(
                 localIdentity.Certificate,
@@ -162,11 +167,11 @@ public sealed class LanTlsSessionTransport : ISessionTransport
             using var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             handshakeCts.CancelAfter(TimeSpan.FromSeconds(10));
             await ssl.AuthenticateAsServerAsync(options, handshakeCts.Token).ConfigureAwait(false);
-            if (capturedRemoteFp is null)
+            if (capturedRemoteFp is null || capturedRemoteSpkiDer is null)
             {
                 throw new AuthenticationException("Client did not present a valid mTLS certificate.");
             }
-            return new LanTlsSessionTransport(acceptedClient, ssl, linkKind, capturedRemoteFp, handshakeRole: "lan-server");
+            return new LanTlsSessionTransport(acceptedClient, ssl, linkKind, capturedRemoteFp, capturedRemoteSpkiDer, handshakeRole: "lan-server");
         }
         catch
         {
@@ -258,9 +263,11 @@ public sealed class LanTlsSessionTransport : ISessionTransport
         X509Certificate? cert,
         TrustStore trustStore,
         string? expectedDeviceId,
-        out byte[]? spkiFp)
+        out byte[]? spkiFp,
+        out byte[]? spkiDerOut)
     {
         spkiFp = null;
+        spkiDerOut = null;
         if (cert is null) return false;
 
         using var x509 = new X509Certificate2(cert);
@@ -278,6 +285,7 @@ public sealed class LanTlsSessionTransport : ISessionTransport
         }
 
         spkiFp = fp;
+        spkiDerOut = spkiDer;
         return true;
     }
 

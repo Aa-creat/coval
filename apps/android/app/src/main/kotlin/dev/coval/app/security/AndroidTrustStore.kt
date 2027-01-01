@@ -170,6 +170,33 @@ object AndroidTrustStore {
         persistRevoked(context, updated)
     }
 
+    /**
+     * Atomically migrates a trusted peer's [oldDeviceId] to [newDeviceId] after cryptographic
+     * identity-rotation verification (#133), preserving [TrustedPeer.pairSecretHex] and metadata.
+     */
+    @Synchronized
+    fun rotateDeviceId(
+        context: Context,
+        oldDeviceId: String,
+        newDeviceId: String,
+        displayName: String? = null,
+    ): Boolean {
+        val normOld = oldDeviceId.trim().lowercase(java.util.Locale.ROOT)
+        val normNew = newDeviceId.trim().lowercase(java.util.Locale.ROOT)
+        if (normOld.length != 64 || normNew.length != 64 || normOld == normNew) return false
+        if (isRevoked(context, normOld) || isRevoked(context, normNew)) return false
+        val existing = loadAll(context)
+        if (existing.any { it.deviceId.equals(normNew, ignoreCase = true) }) return false
+        val oldPeer = existing.firstOrNull { it.deviceId.equals(normOld, ignoreCase = true) } ?: return false
+        val rotated = oldPeer.copy(
+            deviceId = normNew,
+            deviceName = displayName?.takeIf { it.isNotBlank() } ?: oldPeer.deviceName,
+        )
+        val updated = existing.filterNot { it.deviceId.equals(normOld, ignoreCase = true) } + rotated
+        persistPeers(context, updated)
+        return true
+    }
+
     private fun persistPeers(context: Context, peers: List<TrustedPeer>) {
         cachedPeers = peers
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

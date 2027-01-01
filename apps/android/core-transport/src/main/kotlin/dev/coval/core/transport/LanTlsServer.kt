@@ -69,6 +69,7 @@ class LanTlsServer private constructor(
             sock.startHandshake()
             val peerCert = sock.session.peerCertificates.firstOrNull() as? X509Certificate
                 ?: throw SecurityException("Accepted mTLS peer presented no X.509 certificate.")
+            val spkiDer = peerCert.publicKey.encoded.copyOf()
             val fp = LanTlsClient.computeSpkiFingerprint(peerCert)
             val id = fp.toLowerHex()
             if (isRevoked(id)) {
@@ -78,6 +79,7 @@ class LanTlsServer private constructor(
                 remoteDeviceId = id,
                 remoteSpkiFingerprint = fp,
                 session = sock.session,
+                remoteSpkiDer = spkiDer,
             )
             return LanTlsClient(sock, peer, LanTlsClient.ROLE_LAN_SERVER)
         } catch (t: Throwable) {

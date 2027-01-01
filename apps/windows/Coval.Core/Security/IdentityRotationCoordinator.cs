@@ -6,7 +6,8 @@ public sealed record IdentityRotationApplyResult(
     string? OldDeviceId = null,
     string? NewDeviceId = null,
     string? NewAlg = null,
-    bool PreservedPairSecret = false);
+    bool PreservedPairSecret = false,
+    byte[]? NewSpkiDer = null);
 
 /// <summary>
 /// Thread-safe coordinator that signs and applies verified identity key rotations
@@ -98,7 +99,8 @@ public sealed class IdentityRotationCoordinator
         ReadOnlySpan<byte> oldSpkiDer,
         long nowMs,
         long monoMs,
-        IdentitySignatureVerifier? customVerifier = null)
+        IdentitySignatureVerifier? customVerifier = null,
+        Action? persistTrustStore = null)
     {
         IdentityRotationVerificationResult verification = IdentityRotationCodec.Verify(
             payload,
@@ -131,14 +133,29 @@ public sealed class IdentityRotationCoordinator
             if (!rotation.Rotated)
                 return Fail(rotation.ErrorCode ?? "rotation_failed");
 
+            if (persistTrustStore is not null)
+            {
+                try
+                {
+                    persistTrustStore();
+                }
+                catch
+                {
+                    _trustStore.RotateTrusted(newId, oldId, monoMs);
+                    return Fail("trust_store_persist_failed");
+                }
+            }
+
             RecordReplayKeyLocked(replayKey, expiresAtMs, nowMs);
+            IdentityRotationCodec.TryDecodeBase64UrlStrict(payload.NewSpkiBase64Url, out byte[] newSpkiDer);
 
             return new IdentityRotationApplyResult(
                 Applied: true,
                 OldDeviceId: oldId,
                 NewDeviceId: newId,
                 NewAlg: newAlg,
-                PreservedPairSecret: !string.IsNullOrWhiteSpace(rotation.MigratedRecord?.PairSecretHex));
+                PreservedPairSecret: !string.IsNullOrWhiteSpace(rotation.MigratedRecord?.PairSecretHex),
+                NewSpkiDer: newSpkiDer);
         }
     }
 
