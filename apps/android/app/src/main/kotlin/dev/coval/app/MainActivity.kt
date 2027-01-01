@@ -97,6 +97,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AndroidTrustStore.init(applicationContext)
+        dev.coval.app.network.AndroidQuickPairRuntime.start(applicationContext)
         dev.coval.app.network.WifiLanSocketBinder.install(this)
         enableEdgeToEdge()
         val logger = BlackBoxLogger(File(filesDir, "blackbox"))
@@ -312,6 +313,11 @@ class MainActivity : ComponentActivity() {
                                     scope.launch { snackbarHostState.showSnackbar("已取消与「${peer.deviceName}」的配对") }
                                 },
                                 onOpenAddDevice = openAddDevice,
+                                sameAccountSection = {
+                                    dev.coval.app.ui.SameAccountDevicesSection { msg ->
+                                        scope.launch { snackbarHostState.showSnackbar(msg) }
+                                    }
+                                },
                                 widthClass = widthClass,
                                 isExpandedScreen = isExpandedScreen
                             )
@@ -379,6 +385,10 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
+                    dev.coval.app.ui.QuickPairConsentOverlay(
+                        onTrustChanged = { trustedPeers = AndroidTrustStore.loadAll(this@MainActivity) },
+                        onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+                    )
                     pendingSas?.let { prompt ->
                         SasConfirmDialog(
                             peerName = prompt.peerName,

@@ -56,9 +56,20 @@ fun DevicesTab(
     onDisconnectTrustedPeer: (TrustedPeer) -> Unit,
     onRemoveTrustedPeer: (TrustedPeer) -> Unit,
     onOpenAddDevice: () -> Unit,
+    sameAccountSection: @Composable () -> Unit = {},
     widthClass: CovalWindowWidthClass = CovalWindowWidthClass.COMPACT,
     isExpandedScreen: Boolean = widthClass.usesNavigationRail
 ) {
+    val renderPeerCard: @Composable (TrustedPeer) -> Unit = { peer ->
+        PairedDeviceHeroCard(
+            peer = peer,
+            isConnected = connectedIds.contains(peer.deviceId),
+            linkKind = peerLinkKinds[peer.deviceId] ?: "Wi-Fi",
+            onConnect = { onConnectTrustedPeer(peer) },
+            onDisconnect = { onDisconnectTrustedPeer(peer) },
+            onRemove = { onRemoveTrustedPeer(peer) }
+        )
+    }
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useTwoPane = widthClass.usesTwoPaneDevices && maxWidth >= 600.dp
         val peerColumns = if (widthClass.devicesPeerColumns > 1 && maxWidth >= 1100.dp) widthClass.devicesPeerColumns else 1
@@ -92,35 +103,18 @@ fun DevicesTab(
                                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                                 ) {
                                     rowPeers.forEach { peer ->
-                                        Box(modifier = Modifier.weight(1f)) {
-                                            PairedDeviceHeroCard(
-                                                peer = peer,
-                                                isConnected = connectedIds.contains(peer.deviceId),
-                                                linkKind = peerLinkKinds[peer.deviceId] ?: "Wi-Fi",
-                                                onConnect = { onConnectTrustedPeer(peer) },
-                                                onDisconnect = { onDisconnectTrustedPeer(peer) },
-                                                onRemove = { onRemoveTrustedPeer(peer) }
-                                            )
-                                        }
+                                        Box(modifier = Modifier.weight(1f)) { renderPeerCard(peer) }
                                     }
                                     if (rowPeers.size == 1) Spacer(modifier = Modifier.weight(1f))
                                 }
                             }
                         } else {
-                            trustedPeers.forEach { peer ->
-                                PairedDeviceHeroCard(
-                                    peer = peer,
-                                    isConnected = connectedIds.contains(peer.deviceId),
-                                    linkKind = peerLinkKinds[peer.deviceId] ?: "Wi-Fi",
-                                    onConnect = { onConnectTrustedPeer(peer) },
-                                    onDisconnect = { onDisconnectTrustedPeer(peer) },
-                                    onRemove = { onRemoveTrustedPeer(peer) }
-                                )
-                            }
+                            trustedPeers.forEach { peer -> renderPeerCard(peer) }
                         }
                     } else {
                         EmptyDevicesCard(onOpenAddDevice = onOpenAddDevice)
                     }
+                    sameAccountSection()
                 }
                 Column(
                     modifier = Modifier.weight(1f),
@@ -160,19 +154,11 @@ fun DevicesTab(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(start = 4.dp)
                 )
-                trustedPeers.forEach { peer ->
-                    PairedDeviceHeroCard(
-                        peer = peer,
-                        isConnected = connectedIds.contains(peer.deviceId),
-                        linkKind = peerLinkKinds[peer.deviceId] ?: "Wi-Fi",
-                        onConnect = { onConnectTrustedPeer(peer) },
-                        onDisconnect = { onDisconnectTrustedPeer(peer) },
-                        onRemove = { onRemoveTrustedPeer(peer) }
-                    )
-                }
+                trustedPeers.forEach { peer -> renderPeerCard(peer) }
             } else {
                 EmptyDevicesCard(onOpenAddDevice = onOpenAddDevice)
             }
+            sameAccountSection()
 
             if (isExpandedScreen) {
                 LocalHostStatusCard(

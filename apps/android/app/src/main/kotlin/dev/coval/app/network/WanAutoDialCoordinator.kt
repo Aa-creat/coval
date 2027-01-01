@@ -174,7 +174,8 @@ object WanAutoDialCoordinator {
                         LivePeerRegistry.markDisconnected(pid)
                     }
                     notifyStateChanged()
-                }
+                },
+                popSigner = AndroidQuickPairRuntime.createOptionalPopSigner(appCtx)
             )
             if (p2p != null) {
                 sessionRef.set(p2p)
@@ -216,6 +217,7 @@ object WanAutoDialCoordinator {
                 pairKey32 = pairKey,
                 bearerToken = cfg.issueToken.takeIf { it.isNotBlank() },
                 clientPfxFile = pfx,
+                popSigner = AndroidQuickPairRuntime.createOptionalPopSigner(appCtx),
                 onPlaintextMessage = { json ->
                     runCatching {
                         if (!dev.coval.app.security.AndroidTrustStore.isTrusted(appCtx, peerId)) {
