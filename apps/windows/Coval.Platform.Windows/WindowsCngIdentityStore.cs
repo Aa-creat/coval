@@ -102,30 +102,30 @@ public static partial class WindowsCngIdentityStore
             KeyCreationOptions = CngKeyCreationOptions.OverwriteExistingKey
         };
 
-        CngKey cngKey = CngKey.Create(CngAlgorithm.ECDsaP256, candidateKeyName, createParams);
+        bool succeeded = false;
         try
         {
+            using CngKey cngKey = CngKey.Create(CngAlgorithm.ECDsaP256, candidateKeyName, createParams);
             using var ecdsa = new ECDsaCng(cngKey);
             byte[] publicDer = CreateSelfSignedPublicCertDer(ecdsa, commonName ?? Environment.MachineName);
             using X509Certificate2 pubCert = X509CertificateLoader.LoadCertificate(publicDer);
             X509Certificate2 bound = pubCert.CopyWithPrivateKey(ecdsa);
-            return new StagedCngIdentity(candidateKeyName, publicDer, new DeviceIdentity(bound));
-        }
-        catch
-        {
-            cngKey.Dispose();
-            DeleteCngKeyIfExists(candidateKeyName);
-            throw;
+            var result = new StagedCngIdentity(candidateKeyName, publicDer, new DeviceIdentity(bound));
+            succeeded = true;
+            return result;
         }
         finally
         {
-            cngKey.Dispose();
+            if (!succeeded)
+            {
+                DeleteCngKeyIfExists(candidateKeyName);
+            }
         }
     }
 
     /// <summary>
     /// Atomically promotes a staged CNG identity to active identity.cer / identity.cng
-    /// and deletes the superseded CNG key container on a best-effort basis.
+    /// with backup-and-restore on failure, and deletes the superseded CNG key container best-effort.
     /// </summary>
     public static DeviceIdentity CommitStagedCngIdentity(string dataDir, StagedCngIdentity staged)
     {
@@ -136,11 +136,28 @@ public static partial class WindowsCngIdentityStore
         string? oldKeyName = File.Exists(cngMetaPath)
             ? File.ReadAllText(cngMetaPath, Encoding.UTF8).Trim()
             : null;
+        byte[]? previousCer = File.Exists(cerPath) ? File.ReadAllBytes(cerPath) : null;
 
-        WriteAtomicBytes(cerPath, staged.PublicCertDer);
-        WriteAtomicText(cngMetaPath, staged.KeyName);
+        DeviceIdentity committed;
+        try
+        {
+            WriteAtomicBytes(cerPath, staged.PublicCertDer);
+            WriteAtomicText(cngMetaPath, staged.KeyName);
+            committed = LoadFromCngContainer(cngMetaPath, cerPath);
+        }
+        catch
+        {
+            if (previousCer is not null)
+            {
+                try { WriteAtomicBytes(cerPath, previousCer); } catch { }
+            }
+            if (!string.IsNullOrWhiteSpace(oldKeyName))
+            {
+                try { WriteAtomicText(cngMetaPath, oldKeyName); } catch { }
+            }
+            throw;
+        }
 
-        DeviceIdentity committed = LoadFromCngContainer(cngMetaPath, cerPath);
         if (!string.IsNullOrWhiteSpace(oldKeyName) &&
             !string.Equals(oldKeyName, staged.KeyName, StringComparison.Ordinal))
         {

@@ -32,6 +32,7 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
     private readonly CancellationTokenSource _lifetimeCts = new();
     private readonly ConcurrentDictionary<string, byte> _promptedRequestIds = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _inFlightQuickPairs = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentBag<DeviceIdentity> _retiredIdentities = [];
     private readonly object _stateLock = new();
 
     private SameAccountDirectorySnapshot? _lastDirectory;
@@ -398,7 +399,8 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
             _keyRotationOrchestrator, current, cfg.BaseUrl, AppLocalState.GetDataDir(), reason, ct).ConfigureAwait(false);
         if (outcome.Ok && committed is not null)
         {
-            Interlocked.Exchange(ref _identity, committed);
+            DeviceIdentity previous = Interlocked.Exchange(ref _identity, committed);
+            if (!ReferenceEquals(previous, committed)) _retiredIdentities.Add(previous);
             ResetCachedState();
             await RefreshAsync(ct).ConfigureAwait(false);
         }
@@ -451,6 +453,10 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
         _keyExchange.Dispose();
         _quickPairClient.Dispose();
         _directoryClient.Dispose();
+        while (_retiredIdentities.TryTake(out DeviceIdentity? retired))
+        {
+            try { retired.Dispose(); } catch { }
+        }
     }
 
     private sealed class AppTrustStorePersistence : ITrustStorePersistence

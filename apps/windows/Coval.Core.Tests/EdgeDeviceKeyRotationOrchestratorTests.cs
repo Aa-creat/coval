@@ -243,6 +243,46 @@ public sealed class EdgeDeviceKeyRotationOrchestratorTests
         }
     }
 
+    [Fact]
+    public void WindowsCngIdentityStore_CommitFailure_RestoresPreviousCertificateAndMetadata()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"coval-cng-rollback-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            using DeviceIdentity initial = WindowsCngIdentityStore.LoadOrCreatePersistentIdentity(
+                dir, "rollback-host", "Coval-TestRollback");
+            string cerPath = Path.Combine(dir, WindowsCngIdentityStore.PublicCertFileName);
+            string metaPath = Path.Combine(dir, WindowsCngIdentityStore.CngKeyFileName);
+            byte[] initialCer = File.ReadAllBytes(cerPath);
+            string initialKeyName = File.ReadAllText(metaPath, Encoding.UTF8).Trim();
+
+            using WindowsCngIdentityStore.StagedCngIdentity staged = WindowsCngIdentityStore.StageCandidateCngIdentity(
+                dir, "rollback-host", "Coval-TestRollback");
+            // Simulate missing candidate CNG container during commit so LoadFromCngContainer throws after cerPath write.
+            WindowsCngIdentityStore.DeleteCngKeyIfExists(staged.KeyName);
+
+            Assert.Throws<InvalidOperationException>(() => WindowsCngIdentityStore.CommitStagedCngIdentity(dir, staged));
+
+            Assert.Equal(initialCer, File.ReadAllBytes(cerPath));
+            Assert.Equal(initialKeyName, File.ReadAllText(metaPath, Encoding.UTF8).Trim());
+            using DeviceIdentity reloaded = WindowsCngIdentityStore.LoadOrCreatePersistentIdentity(
+                dir, "rollback-host", "Coval-TestRollback");
+            Assert.Equal(initial.DeviceId, reloaded.DeviceId);
+        }
+        finally
+        {
+            try
+            {
+                string meta = Path.Combine(dir, WindowsCngIdentityStore.CngKeyFileName);
+                if (File.Exists(meta))
+                    WindowsCngIdentityStore.DeleteCngKeyIfExists(File.ReadAllText(meta, Encoding.UTF8).Trim());
+            }
+            catch { }
+            try { if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
     private sealed class DelegateHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
