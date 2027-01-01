@@ -119,17 +119,18 @@ public sealed class PqcRuntimeProviderRegistryTests
         using X25519QuickPairKeyExchange initiator = withKem.CreateQuickPairKeyExchange();
         using X25519QuickPairKeyExchange responder = withKem.CreateQuickPairKeyExchange();
 
+        string requestId = "0123456789abcdef0123456789abcdef";
         string aliceId = new('a', 64);
         string bobId = new('b', 64);
         QuickPairInitiatorOffer offer = initiator.CreateOffer(QuickPairKeyDerivation.AlgX25519MlKem768);
         QuickPairResponderAnswer answer = responder.Respond(
-            "req-01",
+            requestId,
             QuickPairKeyDerivation.AlgX25519MlKem768,
             aliceId,
             bobId,
             offer.CallerEphemeralPubKeyB64);
         string initiatorSecret = initiator.CompleteInitiator(
-            "req-01",
+            requestId,
             QuickPairKeyDerivation.AlgX25519MlKem768,
             aliceId,
             bobId,
