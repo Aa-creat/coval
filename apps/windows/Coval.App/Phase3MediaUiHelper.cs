@@ -49,7 +49,9 @@ internal static class Phase3MediaUiHelper
         WindowsScreenCastSender? s;
         lock (SenderLock) { s = _activeSender; }
         if (s is null || !s.IsRunning) return null;
-        string name = hub.TrustStore.ListTrusted().FirstOrDefault(p => p.DeviceId == s.PeerId)?.DisplayName ?? s.PeerId[..Math.Min(8, s.PeerId.Length)];
+        string name = Phase3MediaPolicy.ResolvePeerDisplayTitle(
+            hub.TrustStore.ListTrusted().FirstOrDefault(p => p.DeviceId == s.PeerId)?.DisplayName,
+            s.PeerId);
         return (s.PeerId, name);
     }
 
@@ -75,8 +77,8 @@ internal static class Phase3MediaUiHelper
         CancellationToken ct)
     {
         string peerId = transport.PeerDeviceId;
-        string titleName = string.IsNullOrWhiteSpace(peerDisplayName) ? peerId[..Math.Min(8, peerId.Length)] : peerDisplayName;
-        LogDiag($"Incoming CVMD stream from {titleName} ({peerId[..Math.Min(8, peerId.Length)]})");
+        string titleName = Phase3MediaPolicy.ResolvePeerDisplayTitle(peerDisplayName, peerId);
+        LogDiag($"Incoming CVMD stream from {titleName} ({Phase3MediaPolicy.ResolvePeerDisplayTitle(null, peerId)})");
         var dq = hub.UiDispatcher;
         if (dq is null) { LogDiag("Incoming CVMD aborted: UiDispatcher is null"); return; }
 
@@ -115,17 +117,14 @@ internal static class Phase3MediaUiHelper
                     viewer.OpenPlaceholderWindow();
                     hub.TriggerUiRefresh();
                 }
-                if (frame.Value.Width > 0 && frame.Value.Height > 0)
+                byte codecFlag = CvmdStreamProtocol.GetCodecFlag(frame.Value.Flags);
+                if (Phase3MediaPolicy.ShouldRestartDecodePipeline(frame.Value.Width, frame.Value.Height, codecFlag, lastW, lastH, lastCodec))
                 {
-                    byte codecFlag = CvmdStreamProtocol.GetCodecFlag(frame.Value.Flags);
-                    if (frame.Value.Width != lastW || frame.Value.Height != lastH || codecFlag != lastCodec)
-                    {
-                        lastW = frame.Value.Width;
-                        lastH = frame.Value.Height;
-                        lastCodec = codecFlag;
-                        LogDiag($"CVMD stream format ({titleName}): {lastW}x{lastH} flags=0x{frame.Value.Flags:X2} len={frame.Value.Payload.Length}");
-                        viewer.StartDecodePipeline(lastW, lastH, codecFlag);
-                    }
+                    lastW = frame.Value.Width;
+                    lastH = frame.Value.Height;
+                    lastCodec = codecFlag;
+                    LogDiag($"CVMD stream format ({titleName}): {lastW}x{lastH} flags=0x{frame.Value.Flags:X2} len={frame.Value.Payload.Length}");
+                    viewer.StartDecodePipeline(lastW, lastH, codecFlag);
                 }
                 if (!viewer.IsClosed) viewer.EnqueueFrame(frame.Value);
                 else if ((frame.Value.Flags & MediaFragmentFlags.CodecCsd) != 0) viewer.CacheCsd(frame.Value.Payload);
@@ -149,7 +148,7 @@ internal static class Phase3MediaUiHelper
         _attachedHub = hub;
         _onRemoteInput = (_, evt) =>
         {
-            if (evt.Kind is "mouse_move" or "mouse_abs" or "mouse_btn" or "mouse_wheel" or "key_down" or "key_up")
+            if (Phase3MediaPolicy.IsInjectableRemoteInputKind(evt.Kind))
                 WindowsInputInjector.ApplyEvent(evt);
             if (hub.MediaHub.HasActiveInputGuards && DeadmanWake.CurrentCount == 0) try { DeadmanWake.Release(); } catch { }
         };
@@ -181,7 +180,7 @@ internal static class Phase3MediaUiHelper
             }
             if (sig.Kind == "telemetry")
             {
-                if (sig.WindowId is { } wid && wid.StartsWith("res:", StringComparison.Ordinal) && int.TryParse(wid[4..], out int edge))
+                if (Phase3MediaPolicy.TryParseResolutionTelemetry(sig.WindowId, out int edge))
                 {
                     _selectedMaxEdge = edge;
                     lock (SenderLock) { _activeSender?.ReconfigureResolution(edge); }
@@ -232,7 +231,7 @@ internal static class Phase3MediaUiHelper
         }
         StopLocalScreenCast();
         int maxEdge = _selectedMaxEdge;
-        int initBitrate = maxEdge switch { 1280 => 3_500_000, 1920 => 7_500_000, _ => 11_000_000 };
+        int initBitrate = Phase3MediaPolicy.SelectInitialBitrateBps(maxEdge);
         var sender = new WindowsScreenCastSender(
             peer.DeviceId, ep.Value.Host, ep.Value.Port, hub.Identity, hub.TrustStore,
             maxLongEdge: maxEdge, fps: 60, initialBitrateBps: initBitrate,
@@ -294,7 +293,7 @@ internal static class Phase3MediaUiHelper
         var headerActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         var muteBtn = new Button
         {
-            Content = _incomingAudioMuted ? "声音：静音" : "声音：开启",
+            Content = Phase3MediaPolicy.FormatMuteButtonLabel(_incomingAudioMuted, compact: true),
             FontSize = 12,
             Padding = new Thickness(10, 4, 10, 4),
             CornerRadius = new CornerRadius(8)
@@ -334,7 +333,7 @@ internal static class Phase3MediaUiHelper
                 castBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
                 castBtn.Content = new TextBlock
                 {
-                    Text = active ? $"打开「{cap.DisplayName}」窗口" : $"查看「{cap.DisplayName}」屏幕",
+                    Text = Phase3MediaPolicy.FormatGlobalCastButtonLabel(active, cap.DisplayName),
                     TextTrimming = TextTrimming.CharacterEllipsis
                 };
                 castBtn.Click += async (_, _) =>
@@ -372,10 +371,7 @@ internal static class Phase3MediaUiHelper
         lock (SenderLock) { sender = _activeSender; }
         bool isSendingToPeer = sender is not null && sender.IsRunning && sender.PeerId == activePeer.DeviceId;
 
-        string statusText = isSendingToPeer
-            ? (_senderStatus ?? $"正在向「{activePeer.DisplayName}」共享电脑屏幕")
-            : (!string.IsNullOrWhiteSpace(_senderStatus) ? _senderStatus : $"已就绪：点击下方按钮可将电脑屏幕实时共享到「{activePeer.DisplayName}」。");
-
+        string statusText = Phase3MediaPolicy.FormatMediaSectionStatus(isSendingToPeer, _senderStatus, activePeer.DisplayName);
         panel.Children.Add(new TextBlock { Text = statusText, Opacity = 0.82, TextWrapping = TextWrapping.Wrap });
 
         // Resolution selector for outgoing Windows screen cast
@@ -423,7 +419,7 @@ internal static class Phase3MediaUiHelper
             actions.Add(stopBtn);
         }
 
-        var muteBtn = new Button { Content = _incomingAudioMuted ? "投屏声音：已静音" : "投屏声音：已开启", CornerRadius = new CornerRadius(8) };
+        var muteBtn = new Button { Content = Phase3MediaPolicy.FormatMuteButtonLabel(_incomingAudioMuted, compact: false), CornerRadius = new CornerRadius(8) };
         muteBtn.Click += (_, _) => { _incomingAudioMuted = !_incomingAudioMuted; hub.TriggerUiRefresh(); };
         actions.Add(muteBtn);
 
