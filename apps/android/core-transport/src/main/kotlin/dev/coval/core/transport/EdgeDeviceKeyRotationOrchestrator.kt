@@ -2,6 +2,7 @@ package dev.coval.core.transport
 
 import java.security.KeyFactory
 import java.security.PrivateKey
+import java.security.SecureRandom
 import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
 import java.util.concurrent.atomic.AtomicBoolean
@@ -87,6 +88,7 @@ class EdgeDeviceKeyRotationOrchestrator(
         rollbackStagedKey: () -> Unit,
         label: String? = null,
         reason: String? = null,
+        onPeerRotationSigned: ((IdentityRotationPayload) -> Unit)? = null,
     ): EdgeRotateDeviceOutcome {
         if (!inFlight.compareAndSet(false, true)) {
             return EdgeRotateDeviceOutcome(
@@ -128,8 +130,24 @@ class EdgeDeviceKeyRotationOrchestrator(
             }
 
             remoteAccepted = true
+            val peerRotation = if (onPeerRotationSigned != null) {
+                val nonceBytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
+                val nonceHex = nonceBytes.joinToString("") { "%02x".format(it) }
+                IdentityRotationCoordinator.createSignedRotation(
+                    oldProvider = oldProvider,
+                    newProvider = newProvider,
+                    issuedAtMs = clockMs(),
+                    nonceHex = nonceHex,
+                )
+            } else {
+                null
+            }
+
             commitStagedKey()
             staged = false
+            if (peerRotation != null && onPeerRotationSigned != null) {
+                try { onPeerRotationSigned(peerRotation) } catch (_: Throwable) {}
+            }
             return outcome
         } catch (ex: Throwable) {
             if (staged && !remoteAccepted) {
