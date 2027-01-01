@@ -8,33 +8,11 @@ import dev.coval.app.security.TrustedPeer
 import dev.coval.app.service.LinkForegroundService
 import dev.coval.app.service.UsbHandshakeRunner
 import dev.coval.app.ui.EdgeRelayConfigStore
-import dev.coval.core.transport.AccountDeviceTrustState
-import dev.coval.core.transport.EdgeAccountDirectoryClient
-import dev.coval.core.transport.EdgeDirectoryEnrollOutcome
-import dev.coval.core.transport.EdgeEnrollmentCoordinator
-import dev.coval.core.transport.EdgeQuickPairClient
-import dev.coval.core.transport.EdgeRequestPopSigner
-import dev.coval.core.transport.EdgeRevokeOutcome
-import dev.coval.core.transport.PqcRuntimeProviderRegistry
-import dev.coval.core.transport.QuickPairConsentSession
-import dev.coval.core.transport.QuickPairDeviceCardModel
-import dev.coval.core.transport.QuickPairIncomingPrompt
-import dev.coval.core.transport.QuickPairKeyDerivation
-import dev.coval.core.transport.QuickPairOrchestrationResult
-import dev.coval.core.transport.QuickPairOrchestrationState
-import dev.coval.core.transport.QuickPairOrchestrator
-import dev.coval.core.transport.QuickPairSessionRefreshResult
-import dev.coval.core.transport.QuickPairTrustStore
-import dev.coval.core.transport.QuickPairTrustStoreBridge
-import dev.coval.core.transport.QuickPairTrustStoreCodec
-import dev.coval.core.transport.QuickPairTrustStorePersistence
-import dev.coval.core.transport.QuickPairUiModel
-import dev.coval.core.transport.QuickPairUiPresenter
-import dev.coval.core.transport.SameAccountDirectorySnapshot
-import dev.coval.core.transport.SameAccountDirectorySyncService
+import dev.coval.core.transport.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -105,10 +83,7 @@ object AndroidQuickPairRuntime {
 
     fun syncConfigIntoState(context: Context) {
         val cfg = EdgeRelayConfigStore.load(context.applicationContext)
-        _state.value = _state.value.copy(
-            isDeviceEnrolled = cfg.isDeviceEnrolled,
-            accountEmail = cfg.accountEmail,
-        )
+        _state.update { it.copy(isDeviceEnrolled = cfg.isDeviceEnrolled, accountEmail = cfg.accountEmail) }
     }
 
     fun createOptionalPopSigner(context: Context): EdgeRequestPopSigner? {
@@ -136,11 +111,13 @@ object AndroidQuickPairRuntime {
         promptedRequestIds.clear()
         synchronized(promptQueueLock) { pendingPromptQueue.clear() }
         val cfg = (context ?: appContext)?.let { EdgeRelayConfigStore.load(it.applicationContext) }
-        _state.value = AndroidQuickPairUiState(
-            isDeviceEnrolled = cfg?.isDeviceEnrolled == true,
-            accountEmail = cfg?.accountEmail.orEmpty(),
-            trustVersion = _state.value.trustVersion + 1L,
-        )
+        _state.update {
+            AndroidQuickPairUiState(
+                isDeviceEnrolled = cfg?.isDeviceEnrolled == true,
+                accountEmail = cfg?.accountEmail.orEmpty(),
+                trustVersion = it.trustVersion + 1L,
+            )
+        }
     }
 
     fun enrollWithAccessJwt(
@@ -158,7 +135,7 @@ object AndroidQuickPairRuntime {
             deviceLabel = AndroidDeviceInfo.getDeviceName(),
         )
         if (!outcome.ok) {
-            _state.value = _state.value.copy(lastError = outcome.error ?: "http_${outcome.statusCode}")
+            _state.update { it.copy(lastError = outcome.error ?: "http_${outcome.statusCode}") }
             return outcome
         }
         val current = EdgeRelayConfigStore.load(ctx)
@@ -182,18 +159,18 @@ object AndroidQuickPairRuntime {
             resetCachedState(ctx)
             return null
         }
-        _state.value = _state.value.copy(isRefreshing = true)
+        _state.update { it.copy(isRefreshing = true) }
         return try {
             val identity = AndroidIdentityStore.loadOrCreate()
-            val (_, _, session) = buildBridgedSession(ctx)
-            val result = session.refresh(
+            val bridged = buildBridgedSession(ctx)
+            val result = bridged.session.refresh(
                 baseUrl = cfg.baseUrl.trim(),
                 localDeviceId = identity.deviceId,
                 privateKey = identity.privateKey,
                 spkiBytes = identity.spkiBytes,
             )
             if (cacheEpoch.get() != epochAtStart) {
-                _state.value = _state.value.copy(isRefreshing = false)
+                _state.update { it.copy(isRefreshing = false) }
                 return null
             }
             val uiModel = result.consentSnapshot?.let { QuickPairUiPresenter.project(it) }
@@ -205,16 +182,15 @@ object AndroidQuickPairRuntime {
             }
 
             val subject = result.directory.subject.orEmpty()
-            if (result.directory.ok && subject.isNotBlank()) {
-                if (cfg.accountEmail != subject || !cfg.isDeviceEnrolled) {
-                    runCatching {
-                        EdgeRelayConfigStore.save(ctx, cfg.copy(accountEmail = subject, isDeviceEnrolled = true))
-                    }
+            val latestCfg = EdgeRelayConfigStore.load(ctx)
+            val sameServer = cacheEpoch.get() == epochAtStart &&
+                latestCfg.baseUrl.trim().equals(cfg.baseUrl.trim(), ignoreCase = true)
+            if (sameServer && result.directory.ok && subject.isNotBlank()) {
+                if (latestCfg.accountEmail != subject || !latestCfg.isDeviceEnrolled) {
+                    runCatching { EdgeRelayConfigStore.save(ctx, latestCfg.copy(accountEmail = subject, isDeviceEnrolled = true)) }
                 }
-            } else if (result.directory.statusCode in setOf(401, 403) && cfg.isDeviceEnrolled) {
-                runCatching {
-                    EdgeRelayConfigStore.save(ctx, cfg.copy(isDeviceEnrolled = false))
-                }
+            } else if (sameServer && result.directory.statusCode in setOf(401, 403) && latestCfg.isDeviceEnrolled) {
+                runCatching { EdgeRelayConfigStore.save(ctx, latestCfg.copy(isDeviceEnrolled = false)) }
             }
 
             result.consentSnapshot?.incomingPrompts?.forEach { prompt ->
@@ -224,22 +200,26 @@ object AndroidQuickPairRuntime {
             }
             val currentPrompt = pickOrAdvancePrompt()
             val updatedCfg = EdgeRelayConfigStore.load(ctx)
-            _state.value = _state.value.copy(
-                uiModel = uiModel,
-                directory = result.directory,
-                activePrompt = currentPrompt,
-                lastError = error,
-                isRefreshing = false,
-                isDeviceEnrolled = updatedCfg.isDeviceEnrolled,
-                accountEmail = updatedCfg.accountEmail,
-                trustVersion = _state.value.trustVersion + 1L,
-            )
+            val bumpTrust = bridged.trustChanged.get()
+            _state.update { cur ->
+                cur.copy(
+                    uiModel = uiModel,
+                    directory = result.directory,
+                    activePrompt = currentPrompt,
+                    lastError = error,
+                    isRefreshing = false,
+                    isDeviceEnrolled = updatedCfg.isDeviceEnrolled,
+                    accountEmail = updatedCfg.accountEmail,
+                    trustVersion = if (bumpTrust) cur.trustVersion + 1L else cur.trustVersion,
+                )
+            }
             result
         } catch (ex: Exception) {
-            _state.value = _state.value.copy(
-                isRefreshing = false,
-                lastError = ex.message ?: ex.javaClass.simpleName,
-            )
+            if (cacheEpoch.get() != epochAtStart) {
+                _state.update { it.copy(isRefreshing = false) }
+            } else {
+                _state.update { it.copy(isRefreshing = false, lastError = ex.message ?: ex.javaClass.simpleName) }
+            }
             null
         }
     }
@@ -256,7 +236,7 @@ object AndroidQuickPairRuntime {
         publishInFlightIds()
         return try {
             val identity = AndroidIdentityStore.loadOrCreate()
-            val (_, _, session) = buildBridgedSession(ctx)
+            val session = buildBridgedSession(ctx).session
             val localPqc = pqcRegistry.probeSupport().mlKem768Supported
             val peerRecord = _state.value.directory?.reconciliation?.devices
                 ?.firstOrNull { it.deviceId.equals(normTarget, ignoreCase = true) }
@@ -294,7 +274,7 @@ object AndroidQuickPairRuntime {
         val cfg = EdgeRelayConfigStore.load(ctx)
         require(cfg.baseUrl.isNotBlank()) { "尚未配置自托管服务地址" }
         val identity = AndroidIdentityStore.loadOrCreate()
-        val (_, _, session) = buildBridgedSession(ctx)
+        val session = buildBridgedSession(ctx).session
         val localPqc = pqcRegistry.probeSupport().mlKem768Supported
         val result = session.approveIncoming(
             baseUrl = cfg.baseUrl.trim(),
@@ -319,7 +299,7 @@ object AndroidQuickPairRuntime {
         advancePromptQueue(dismissedRequestId = requestId)
         if (cfg.baseUrl.isBlank()) return false
         val identity = AndroidIdentityStore.loadOrCreate()
-        val (_, _, session) = buildBridgedSession(ctx)
+        val session = buildBridgedSession(ctx).session
         val ok = runCatching {
             session.rejectIncoming(cfg.baseUrl.trim(), identity.privateKey, identity.spkiBytes, requestId).ok
         }.getOrDefault(false)
@@ -337,7 +317,7 @@ object AndroidQuickPairRuntime {
         val cfg = EdgeRelayConfigStore.load(ctx)
         require(cfg.baseUrl.isNotBlank()) { "尚未配置自托管服务地址" }
         val identity = AndroidIdentityStore.loadOrCreate()
-        val (_, bridge, _) = buildBridgedSession(ctx)
+        val bridge = buildBridgedSession(ctx).bridge
         val outcome = bridge.revokeDeviceAndPersistTrust(
             baseUrl = cfg.baseUrl.trim(),
             privateKey = identity.privateKey,
@@ -348,81 +328,94 @@ object AndroidQuickPairRuntime {
         val isSelf = targetDeviceId.equals(identity.deviceId, ignoreCase = true)
         if (outcome.ok) {
             if (isSelf) {
-                EdgeRelayConfigStore.save(ctx, cfg.copy(accountEmail = "", isDeviceEnrolled = false))
+                val latest = EdgeRelayConfigStore.load(ctx)
+                EdgeRelayConfigStore.save(ctx, latest.copy(accountEmail = "", isDeviceEnrolled = false))
                 resetCachedState(ctx)
             } else {
                 UsbHandshakeRunner.unpairPeer(targetDeviceId)
                 refreshNow(ctx)
             }
         } else if (isSelf && outcome.statusCode in setOf(401, 403, 404)) {
-            EdgeRelayConfigStore.save(ctx, cfg.copy(accountEmail = "", isDeviceEnrolled = false))
+            val latest = EdgeRelayConfigStore.load(ctx)
+            EdgeRelayConfigStore.save(ctx, latest.copy(accountEmail = "", isDeviceEnrolled = false))
             resetCachedState(ctx)
         }
         return outcome
     }
 
-    private fun buildBridgedSession(context: Context): Triple<QuickPairTrustStore, QuickPairTrustStoreBridge, QuickPairConsentSession> {
+    private data class BridgedSession(
+        val bridge: QuickPairTrustStoreBridge,
+        val session: QuickPairConsentSession,
+        val trustChanged: AtomicBoolean,
+    )
+
+    private fun buildBridgedSession(context: Context): BridgedSession {
         val store = QuickPairTrustStore()
+        val baselineTrusted = mutableMapOf<String, Pair<String, String>>()
+        val baselineRevoked = mutableSetOf<String>()
+        val trustChanged = AtomicBoolean(false)
         synchronized(trustSyncLock) {
             AndroidTrustStore.loadAll(context).forEach { peer ->
-                if (!AndroidTrustStore.isRevoked(context, peer.deviceId)) {
+                val normId = peer.deviceId.trim().lowercase(Locale.ROOT)
+                if (normId.isNotBlank() && !AndroidTrustStore.isRevoked(context, normId)) {
+                    val secret = peer.pairSecretHex.takeIf { it.length == 64 }
                     runCatching {
-                        store.trust(
-                            deviceId = peer.deviceId,
-                            displayName = peer.deviceName,
-                            monoMs = System.nanoTime() / 1_000_000L,
-                            pairSecretHex = peer.pairSecretHex.takeIf { it.length == 64 },
-                        )
+                        store.trust(normId, peer.deviceName, System.nanoTime() / 1_000_000L, secret)
+                        baselineTrusted[normId] = peer.deviceName to secret.orEmpty()
                     }
                 }
             }
             AndroidTrustStore.loadRevoked(context).forEach { revokedId ->
-                runCatching { store.revoke(revokedId) }
+                val normId = revokedId.trim().lowercase(Locale.ROOT)
+                if (normId.isNotBlank()) {
+                    runCatching { store.revoke(normId); baselineRevoked.add(normId) }
+                }
             }
         }
         val persistence = object : QuickPairTrustStorePersistence {
             override fun saveRevoked(serializedRevoked: String) {
                 synchronized(trustSyncLock) {
-                    val targetRevoked = QuickPairTrustStoreCodec.deserializeRevoked(serializedRevoked)
-                    val currentRevoked = AndroidTrustStore.loadRevoked(context)
-                    (targetRevoked - currentRevoked).forEach { AndroidTrustStore.revoke(context, it) }
-                    (currentRevoked - targetRevoked).forEach { AndroidTrustStore.clearRevoked(context, it) }
+                    val target = QuickPairTrustStoreCodec.deserializeRevoked(serializedRevoked)
+                        .map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotBlank() }.toSet()
+                    (target - baselineRevoked).forEach { AndroidTrustStore.revoke(context, it); trustChanged.set(true) }
+                    (baselineRevoked - target).forEach { AndroidTrustStore.clearRevoked(context, it); trustChanged.set(true) }
+                    baselineRevoked.clear()
+                    baselineRevoked.addAll(target)
                 }
             }
 
             override fun saveTrusted(serializedTrusted: String) {
                 synchronized(trustSyncLock) {
-                    val targetTrusted = QuickPairTrustStoreCodec.deserializeTrusted(
-                        serializedTrusted,
-                        loadedAtMonoMs = System.nanoTime() / 1_000_000L,
-                    )
-                    val existingById = AndroidTrustStore.loadAll(context).associateBy { it.deviceId.lowercase(Locale.ROOT) }
-                    val targetIds = targetTrusted.map { it.deviceId.lowercase(Locale.ROOT) }.toSet()
-                    existingById.keys.filterNot { it in targetIds }.forEach { AndroidTrustStore.remove(context, it) }
-                    targetTrusted.forEach { rec ->
-                        val normId = rec.deviceId.lowercase(Locale.ROOT)
-                        val existing = existingById[normId]
-                        if (AndroidTrustStore.isRevoked(context, normId)) {
-                            AndroidTrustStore.clearRevoked(context, normId)
+                    val targetList = QuickPairTrustStoreCodec.deserializeTrusted(serializedTrusted, System.nanoTime() / 1_000_000L)
+                    val targetMap = targetList.associateBy { it.deviceId.trim().lowercase(Locale.ROOT) }
+                    (baselineTrusted.keys - targetMap.keys).forEach { AndroidTrustStore.remove(context, it); trustChanged.set(true) }
+                    val existingById = AndroidTrustStore.loadAll(context).associateBy { it.deviceId.trim().lowercase(Locale.ROOT) }
+                    targetMap.forEach { (normId, rec) ->
+                        val nextPair = rec.displayName to rec.pairSecretHex.orEmpty()
+                        if (baselineTrusted[normId] != nextPair) {
+                            val existing = existingById[normId]
+                            if (AndroidTrustStore.isRevoked(context, normId)) AndroidTrustStore.clearRevoked(context, normId)
+                            AndroidTrustStore.saveOrUpdate(
+                                context,
+                                TrustedPeer(
+                                    deviceId = normId,
+                                    deviceName = rec.displayName.ifBlank { existing?.deviceName ?: "跨网设备" },
+                                    platform = existing?.platform ?: "windows",
+                                    lastHostAddress = existing?.lastHostAddress ?: "",
+                                    controlPort = existing?.controlPort ?: 47820,
+                                    pairSecretHex = rec.pairSecretHex.orEmpty().ifBlank { existing?.pairSecretHex.orEmpty() },
+                                ),
+                            )
+                            trustChanged.set(true)
                         }
-                        AndroidTrustStore.saveOrUpdate(
-                            context,
-                            TrustedPeer(
-                                deviceId = normId,
-                                deviceName = rec.displayName.ifBlank { existing?.deviceName ?: "跨网设备" },
-                                platform = existing?.platform ?: "windows",
-                                lastHostAddress = existing?.lastHostAddress ?: "",
-                                controlPort = existing?.controlPort ?: 47820,
-                                pairSecretHex = rec.pairSecretHex.orEmpty().ifBlank { existing?.pairSecretHex.orEmpty() },
-                            ),
-                        )
                     }
+                    baselineTrusted.clear()
+                    targetMap.forEach { (id, rec) -> baselineTrusted[id] = rec.displayName to rec.pairSecretHex.orEmpty() }
                 }
             }
         }
         val bridge = QuickPairTrustStoreBridge(directoryService, store, persistence)
-        val session = QuickPairConsentSession(directoryService, bridge, store, orchestrator)
-        return Triple(store, bridge, session)
+        return BridgedSession(bridge, QuickPairConsentSession(directoryService, bridge, store, orchestrator), trustChanged)
     }
 
     private fun pickOrAdvancePrompt(): QuickPairIncomingPrompt? = synchronized(promptQueueLock) {
@@ -431,16 +424,13 @@ object AndroidQuickPairRuntime {
 
     private fun advancePromptQueue(dismissedRequestId: String) {
         val next = synchronized(promptQueueLock) {
-            if (_state.value.activePrompt?.requestId == dismissedRequestId) {
-                pendingPromptQueue.removeFirstOrNull()
-            } else {
-                _state.value.activePrompt
-            }
+            if (_state.value.activePrompt?.requestId == dismissedRequestId) pendingPromptQueue.removeFirstOrNull()
+            else _state.value.activePrompt
         }
-        _state.value = _state.value.copy(activePrompt = next)
+        _state.update { it.copy(activePrompt = next) }
     }
 
     private fun publishInFlightIds() {
-        _state.value = _state.value.copy(inFlightDeviceIds = inFlightCancellations.keys.toSet())
+        _state.update { it.copy(inFlightDeviceIds = inFlightCancellations.keys.toSet()) }
     }
 }

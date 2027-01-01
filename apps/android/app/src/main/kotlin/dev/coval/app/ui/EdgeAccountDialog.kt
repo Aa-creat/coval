@@ -144,15 +144,7 @@ fun EdgeAccountDialog(onDismiss: () -> Unit) {
                         onCheckedChange = { enabled ->
                             localStandbyEnabled = enabled
                             val cur = EdgeRelayConfigStore.load(context)
-                            val effectiveToken = tokenInput.ifEmpty { savedToken }
-                            EdgeRelayConfigStore.save(
-                                context,
-                                cur.copy(
-                                    baseUrl = baseUrl,
-                                    issueToken = effectiveToken,
-                                    localStandbyListenerEnabled = enabled,
-                                ),
-                            )
+                            EdgeRelayConfigStore.save(context, cur.copy(localStandbyListenerEnabled = enabled))
                             dev.coval.app.service.LinkForegroundService.refreshStandbyListenersNow(context)
                         },
                     )
@@ -164,18 +156,23 @@ fun EdgeAccountDialog(onDismiss: () -> Unit) {
                         shape = CovalShapeTokens.LargeIncreased,
                         onClick = {
                             val cur = EdgeRelayConfigStore.load(context)
+                            val normalizedUrl = baseUrl.trim()
+                            val urlChanged = !normalizedUrl.equals(cur.baseUrl.trim(), ignoreCase = true)
                             val effectiveToken = tokenInput.ifEmpty { savedToken }
                             savedToken = effectiveToken
                             tokenInput = ""
                             EdgeRelayConfigStore.save(
                                 context,
                                 cur.copy(
-                                    baseUrl = baseUrl,
+                                    baseUrl = normalizedUrl,
                                     issueToken = effectiveToken,
                                     localStandbyListenerEnabled = localStandbyEnabled,
+                                    accountEmail = if (urlChanged) "" else cur.accountEmail,
+                                    isDeviceEnrolled = if (urlChanged) false else cur.isDeviceEnrolled,
                                 ),
                             )
-                            statusText = if (baseUrl.isBlank()) "已恢复纯局域网模式" else "配置已保存"
+                            if (urlChanged) AndroidQuickPairRuntime.resetCachedState(context)
+                            statusText = if (normalizedUrl.isBlank()) "已恢复纯局域网模式" else "配置已保存"
                         },
                     ) { Text("保存配置") }
                     OutlinedButton(
