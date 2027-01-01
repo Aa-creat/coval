@@ -91,6 +91,25 @@ public sealed class CvdtReadHandlePoolTests : IDisposable
     }
 
     [Fact]
+    public void Evict_IgnoresNullOrEmptyPathWithoutRemovingEntries()
+    {
+        string file = CreateFile("keep.txt", "keep");
+        using var pool = new CvdtReadHandlePool(maxPoolSize: 4, idleTtlMs: 5_000);
+
+        var h = pool.Acquire(file);
+        try
+        {
+            pool.Evict(null!);
+            pool.Evict(string.Empty);
+            Assert.Equal(1, pool.Count);
+        }
+        finally
+        {
+            h.Release();
+        }
+    }
+
+    [Fact]
     public void Acquire_AtCapacity_EvictsExpiredAndOldestEntries()
     {
         long now = 1_000;
