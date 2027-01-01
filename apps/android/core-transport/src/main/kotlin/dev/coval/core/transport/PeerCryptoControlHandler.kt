@@ -16,7 +16,7 @@ data class IdentityRotateControlOutcome(
  */
 class PeerCryptoControlHandler(
     trustStore: QuickPairTrustStore,
-    private val providerRegistry: PqcRuntimeProviderRegistry = PqcRuntimeProviderRegistry.DEFAULT,
+    private val providerRegistry: PqcRuntimeProviderRegistry = PqcRuntimeProviderRegistry(),
     private val rotationCoordinator: IdentityRotationCoordinator = IdentityRotationCoordinator(trustStore),
 ) {
     fun buildLocalCapabilities(): CryptoCapabilities =

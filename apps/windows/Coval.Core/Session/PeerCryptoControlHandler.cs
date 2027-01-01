@@ -21,15 +21,18 @@ public sealed class PeerCryptoControlHandler
 
     private readonly PqcRuntimeProviderRegistry _providerRegistry;
     private readonly IdentityRotationCoordinator _rotationCoordinator;
+    private readonly IdentitySignatureVerifier? _rotationVerifier;
 
     public PeerCryptoControlHandler(
         TrustStore trustStore,
         PqcRuntimeProviderRegistry? providerRegistry = null,
-        IdentityRotationCoordinator? rotationCoordinator = null)
+        IdentityRotationCoordinator? rotationCoordinator = null,
+        IdentitySignatureVerifier? rotationVerifier = null)
     {
         ArgumentNullException.ThrowIfNull(trustStore);
         _providerRegistry = providerRegistry ?? PqcRuntimeProviderRegistry.Default;
         _rotationCoordinator = rotationCoordinator ?? new IdentityRotationCoordinator(trustStore);
+        _rotationVerifier = rotationVerifier;
     }
 
     public CryptoCapabilities BuildLocalCapabilities() =>
@@ -95,7 +98,7 @@ public sealed class PeerCryptoControlHandler
             peerCurrentSpkiDer,
             nowUnixMs,
             nowMonoMs,
-            _providerRegistry.CreateRotationVerifier());
+            _rotationVerifier ?? _providerRegistry.CreateRotationVerifier());
 
         var ackPayload = result.Applied
             ? new IdentityRotateAckPayload(

@@ -57,8 +57,8 @@ public sealed class PeerCryptoControlHandlerTests
     {
         var trustStore = new TrustStore();
         var classicalRegistry = new PqcRuntimeProviderRegistry(
-            mlDsaSupportedProbe: () => false,
-            mlKem768SupportedProbe: () => false);
+            mlDsaProbe: () => false,
+            mlKem768Probe: () => false);
         var classicalHandler = new PeerCryptoControlHandler(trustStore, classicalRegistry);
 
         Assert.True(classicalHandler.TryNegotiateHelloCapabilities(null, out NegotiatedCryptoSuite? legacySuite, out string? err));
@@ -69,8 +69,8 @@ public sealed class PeerCryptoControlHandlerTests
         Assert.False(legacySuite.IsHybridPqc);
 
         var pqcRegistry = new PqcRuntimeProviderRegistry(
-            mlDsaSupportedProbe: () => true,
-            mlKem768SupportedProbe: () => true);
+            mlDsaProbe: () => true,
+            mlKem768Probe: () => true);
         var pqcHandler = new PeerCryptoControlHandler(trustStore, pqcRegistry);
 
         Assert.True(pqcHandler.TryNegotiateHelloCapabilities(
@@ -129,7 +129,8 @@ public sealed class PeerCryptoControlHandlerTests
         Assert.Equal(IdentityRotationCodec.AlgEs256, ack.NewAlg);
         Assert.True(trustStore.IsTrusted(newKey.DeviceId));
         Assert.False(trustStore.IsTrusted(oldKey.DeviceId));
-        Assert.Equal(SamplePairSecret, trustStore.GetPairSecretHex(newKey.DeviceId));
+        Assert.True(trustStore.TryGetPairSecret(newKey.DeviceId, out byte[] migratedSecret));
+        Assert.Equal(SamplePairSecret, Convert.ToHexStringLower(migratedSecret));
     }
 
     [Fact]
@@ -142,14 +143,16 @@ public sealed class PeerCryptoControlHandlerTests
         trustStore.Trust(oldKey.DeviceId, "Tab Ultra", 100L, SamplePairSecret);
 
         var pqcRegistry = new PqcRuntimeProviderRegistry(
-            mlDsaSupportedProbe: () => true,
-            mlKem768SupportedProbe: () => false,
-            mlDsaVerifier: (alg, spki, msg, sig) =>
+            mlDsaProbe: () => true,
+            mlKem768Probe: () => false);
+
+        var handler = new PeerCryptoControlHandler(
+            trustStore,
+            pqcRegistry,
+            rotationVerifier: (alg, spki, msg, sig) =>
                 alg == IdentityRotationCodec.AlgMlDsa65 &&
                 spki.SequenceEqual(mlDsaSpki) &&
                 newPqcKey.VerifyData(msg, sig));
-
-        var handler = new PeerCryptoControlHandler(trustStore, pqcRegistry);
         IdentityRotationPayload rotation = IdentityRotationCoordinator.CreateSignedRotation(
             oldKey,
             newPqcKey,
@@ -269,7 +272,7 @@ public sealed class PeerCryptoControlHandlerTests
     [Fact]
     public void HelloPayload_RoundTripsWithOptionalCryptoCapabilities()
     {
-        using var id = DeviceIdentity.CreateEphemeral();
+        using var id = DeviceIdentity.Generate("test-win");
         var manifest = new CapabilityManifest(
             id.DeviceId,
             "WinPC",

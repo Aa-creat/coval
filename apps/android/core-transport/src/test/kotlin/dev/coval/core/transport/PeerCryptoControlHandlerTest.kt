@@ -28,8 +28,8 @@ class PeerCryptoControlHandlerTest {
     fun negotiateHelloCapabilitiesFallsBackToLegacyAndUpgradesToHybridPqc() {
         val trustStore = QuickPairTrustStore()
         val classicalRegistry = PqcRuntimeProviderRegistry(
-            mlDsaSupportedProbe = { false },
-            mlKem768SupportedProbe = { false },
+            mlDsaProbe = { false },
+            mlKem768Probe = { false },
         )
         val classicalHandler = PeerCryptoControlHandler(trustStore, classicalRegistry)
 
@@ -41,8 +41,8 @@ class PeerCryptoControlHandlerTest {
         assertFalse(legacySuite.isHybridPqc)
 
         val pqcRegistry = PqcRuntimeProviderRegistry(
-            mlDsaSupportedProbe = { true },
-            mlKem768SupportedProbe = { true },
+            mlDsaProbe = { true },
+            mlKem768Probe = { true },
         )
         val pqcHandler = PeerCryptoControlHandler(trustStore, pqcRegistry)
         val hybridJson = CryptoCapabilitiesCodec.serialize(CryptoCapabilities.HYBRID_PQC_DEFAULT)
@@ -95,10 +95,10 @@ class PeerCryptoControlHandlerTest {
         trustStore.trust(oldKey.deviceId, "Tab Ultra", 100L, samplePairSecret)
 
         val pqcRegistry = PqcRuntimeProviderRegistry(
-            mlDsaSupportedProbe = { true },
-            mlKem768SupportedProbe = { false },
+            mlDsaProbe = { true },
+            mlKem768Probe = { false },
             mlDsaVerifier = { alg, spki, msg, sig ->
-                alg == IdentityRotationCodec.ALG_ML_DSA_65 &&
+                alg == IdentityKeyAlgorithm.ML_DSA_65 &&
                     spki.contentEquals(mlDsaSpki) &&
                     newPqcKey.verifyData(msg, sig)
             },
