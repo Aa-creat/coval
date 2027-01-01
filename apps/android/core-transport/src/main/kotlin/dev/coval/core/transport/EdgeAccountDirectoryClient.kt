@@ -63,6 +63,18 @@ private data class EdgeRevokeDeviceResponseDto(
     val error: String? = null,
 )
 
+@Serializable
+private data class EdgeRotateDeviceResponseDto(
+    val ok: Boolean = false,
+    val oldDeviceId: String? = null,
+    val newDeviceId: String? = null,
+    val alg: String? = null,
+    val rotatedAtMs: Long? = null,
+    val record: EdgeEnrolledDeviceRecord? = null,
+    val error: String? = null,
+    val retryAfterSec: Int? = null,
+)
+
 data class EdgeDirectoryEnrollOutcome(
     val statusCode: Int,
     val ok: Boolean,
@@ -190,6 +202,39 @@ class EdgeAccountDirectoryClient(
         )
     }
 
+    fun rotateDeviceKey(
+        baseUrl: String,
+        request: EdgeRotateDeviceRequest,
+        popSigner: EdgeRequestPopSigner? = null,
+    ): EdgeRotateDeviceOutcome {
+        val endpoint = buildEndpointUrl(baseUrl, ROTATE_PATH)
+        val normalized = EdgeDeviceRotationCodec.validateRequest(request)
+        val effectiveSigner = popSigner ?: defaultPopSigner
+        requireNotNull(effectiveSigner) {
+            "POST /v1/devices/rotate requires single-device PoP authentication (popSigner)."
+        }
+
+        val bodyBytes = json.encodeToString(EdgeRotateDeviceRequest.serializer(), normalized)
+            .toByteArray(Charsets.UTF_8)
+        val headers = buildAuthHeaders("POST", ROTATE_PATH, bodyBytes, accessJwt = null, popSigner = effectiveSigner) +
+            ("Content-Type" to JSON_CONTENT_TYPE)
+        val resp = transport.execute("POST", endpoint, headers, bodyBytes)
+        val dto = parseOrNull(resp.bodyText, EdgeRotateDeviceResponseDto.serializer())
+        val ok = resp.statusCode in 200..299 && (dto?.ok == true)
+        val retryAfterSec = dto?.retryAfterSec?.takeIf { it > 0 } ?: resp.retryAfterSec?.takeIf { it > 0 }
+        return EdgeRotateDeviceOutcome(
+            statusCode = resp.statusCode,
+            ok = ok,
+            oldDeviceId = dto?.oldDeviceId,
+            newDeviceId = dto?.newDeviceId,
+            alg = dto?.alg,
+            rotatedAtMs = dto?.rotatedAtMs,
+            record = dto?.record,
+            error = if (ok) null else resolveError(resp.statusCode, dto != null, dto?.error),
+            retryAfterSec = if (ok) null else retryAfterSec,
+        )
+    }
+
     private fun buildAuthHeaders(
         method: String,
         path: String,
@@ -220,11 +265,12 @@ class EdgeAccountDirectoryClient(
         const val ENROLL_PATH = "/v1/enroll"
         const val DEVICES_PATH = "/v1/devices"
         const val REVOKE_PATH = "/v1/devices/revoke"
+        const val ROTATE_PATH = "/v1/devices/rotate"
         const val MAX_REASON_LENGTH = 128
         const val MAX_LABEL_LENGTH = 64
         private const val MAX_ERROR_LENGTH = 128
         private const val JSON_CONTENT_TYPE = "application/json; charset=utf-8"
-        private val SUPPORTED_ENROLL_ALGS = setOf("ES256", "ML-DSA-65")
+        private val SUPPORTED_ENROLL_ALGS = setOf("ES256", "ML-DSA-65", "ML-DSA-87")
 
         private val json = Json {
             ignoreUnknownKeys = true

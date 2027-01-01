@@ -80,6 +80,11 @@
 
 ## 5. 最近会话摘要（详细归档见 [docs/PROJECT_HISTORY.md](docs/PROJECT_HISTORY.md)）
 
+- **2027-01-01（`#133` / `#116` 双端 Edge 零中断设备密钥轮换客户端与跨平台黄金向量 — `feat/edge-device-key-rotation-clients`）**：
+  - **跨平台黄金测试向量**：新增 [edge-device-rotation-vectors.json](spec/test-vectors/edge-device-rotation-vectors.json)，逐字节锁定 `POST /v1/devices/rotate`（`coval-device-rotate-v1`）在 `ES256 → ES256`、`ES256 → ML-DSA-65` 与 `ES256 → ML-DSA-87` 下的规范转录本与 SHA-256 哈希。
+  - **Windows & Android 对称轮换编解码与客户端接线**：新增零反射 [EdgeDeviceRotationCodec.cs](apps/windows/Coval.Core/Doorbell/EdgeDeviceRotationCodec.cs) 与对称 [EdgeDeviceRotationCodec.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/EdgeDeviceRotationCodec.kt)（双密钥持有证明签名与本地验签、严格 SPKI/DeviceId 绑定及字段校验），并在 [EdgeAccountDirectoryClient.cs](apps/windows/Coval.Core/Doorbell/EdgeAccountDirectoryClient.cs) 与 [EdgeAccountDirectoryClient.kt](apps/android/core-transport/src/main/kotlin/dev/coval/core/transport/EdgeAccountDirectoryClient.kt) 接入强制单设备 `coval-edge-req-v1` PoP 鉴权的 `RotateDeviceKeyAsync` / `rotateDeviceKey`（同步将 Android 注册算法白名单补齐至含 `ML-DSA-87`）。
+  - **双端测试覆盖**：新增 [EdgeDeviceRotationClientTests.cs](apps/windows/Coval.Core.Tests/EdgeDeviceRotationClientTests.cs) 与 [EdgeDeviceRotationClientTest.kt](apps/android/core-transport/src/test/kotlin/dev/coval/core/transport/EdgeDeviceRotationClientTest.kt)。
+
 - **2027-01-01（`#133` / `#116` Edge 零中断双签名设备密钥轮换 `POST /v1/devices/rotate` — `feat/edge-device-key-rotation`）**：
   - **协议契约与双持有证明校验**：更新 [spec/edge-doorbell.md](spec/edge-doorbell.md)（§2.8）并新增 [device-rotation.ts](infra/coval-edge/src/device-rotation.ts)，定义 `coval-device-rotate-v1` 双签名原文（旧密钥授权交接 + 新密钥持有证明），支持 `ES256` 原生 WebCrypto 与 `ML-DSA-65`/`ML-DSA-87` 可插拔 `pqcVerifier`，并校验 `oldDeviceId` 绑定、`newDeviceId == sha256(spki)`、时间窗与防重复占用。
   - **Worker PoP 强门禁与 DO 原子持久化**：扩展 [worker-device-auth.ts](infra/coval-edge/src/worker-device-auth.ts)、[index.ts](infra/coval-edge/src/index.ts) 与 [device-registry-do.ts](infra/coval-edge/src/device-registry-do.ts)，`POST /v1/devices/rotate` 强制单设备 `coval-edge-req-v1` PoP 鉴权（拒绝纯 Bearer Token），通过受信任内部路由 `/internal/devices/rotate` 在单次 `enqueueMutation` 事务中将旧设备标为 `revoked` 并写入新记录（不增加活跃设备配额计数，持久化失败时内存完整回滚）。
