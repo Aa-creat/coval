@@ -28,6 +28,15 @@ class ClipboardDedupHistoryTest {
     }
 
     @Test
+    fun formatPreview_backsOffBeforeHighSurrogateBoundary() {
+        val rocket = "\uD83D\uDE80" // 🚀 (2 UTF-16 code units)
+        val text = "aaa${rocket}b"
+        assertEquals("aaa...", ClipboardDedupHistory.formatPreview(text, maxLen = 4))
+        assertEquals("aaa${rocket}...", ClipboardDedupHistory.formatPreview(text, maxLen = 5))
+        assertEquals("...", ClipboardDedupHistory.formatPreview(text, maxLen = 0))
+    }
+
+    @Test
     fun sha256Hex_matchesKnownVectorAndBytesOverload() {
         val expected = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
         assertEquals(expected, ClipboardDedupHistory.sha256Hex("hello"))

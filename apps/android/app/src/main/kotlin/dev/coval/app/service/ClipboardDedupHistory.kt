@@ -20,7 +20,9 @@ object ClipboardDedupHistory {
     fun formatPreview(text: String, maxLen: Int = MAX_PREVIEW_CHARS): String {
         require(maxLen >= 0) { "maxLen must be >= 0" }
         val cleaned = text.replace('\r', ' ').replace('\n', ' ').trim()
-        return if (cleaned.length > maxLen) cleaned.take(maxLen) + "..." else cleaned
+        if (cleaned.length <= maxLen) return cleaned
+        val cut = if (maxLen > 0 && Character.isHighSurrogate(cleaned[maxLen - 1])) maxLen - 1 else maxLen
+        return cleaned.take(cut) + "..."
     }
 
     fun sha256Hex(text: String): String =
