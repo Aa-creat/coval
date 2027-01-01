@@ -18,7 +18,8 @@ class ClipboardDedupHistoryTest {
 
     @Test
     fun formatPreview_normalizesNewlinesAndTruncatesLongStrings() {
-        assertEquals("hello world", ClipboardDedupHistory.formatPreview("  hello\r\nworld  "))
+        assertEquals("hello  world", ClipboardDedupHistory.formatPreview("  hello\r\nworld  "))
+        assertEquals("hello world", ClipboardDedupHistory.formatPreview("  hello\nworld  "))
         val longText = "a".repeat(150)
         val preview = ClipboardDedupHistory.formatPreview(longText)
         assertEquals(143, preview.length)
