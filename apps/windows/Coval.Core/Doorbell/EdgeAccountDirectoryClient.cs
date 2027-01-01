@@ -253,8 +253,13 @@ public sealed class EdgeAccountDirectoryClient : IDisposable
             normalized,
             EdgeDeviceRotationJsonContext.Default.EdgeRotateDeviceRequest);
 
+        EdgeDeviceRequestHeaders pop = effectiveSigner("POST", RotatePath, bodyBytes);
+        if (!string.Equals(pop.DeviceId?.Trim(), normalized.OldDeviceId, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Outer PoP X-Coval-Device-Id must match request.OldDeviceId.", nameof(popSigner));
+
         using var msg = new HttpRequestMessage(HttpMethod.Post, endpoint);
-        ApplyAuthHeaders(msg, "POST", RotatePath, bodyBytes, accessJwt: null, effectiveSigner);
+        foreach (KeyValuePair<string, string> kv in pop.ToHeaderDictionary())
+            msg.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
         msg.Content = new ByteArrayContent(bodyBytes);
         msg.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json")
         {
@@ -269,7 +274,12 @@ public sealed class EdgeAccountDirectoryClient : IDisposable
             .ConfigureAwait(false);
         var dto = TryDeserialize(raw, EdgeDeviceRotationJsonContext.Default.EdgeRotateDeviceResponseDto);
         int code = (int)resp.StatusCode;
-        bool ok = resp.IsSuccessStatusCode && (dto?.Ok ?? false);
+        bool rawOk = resp.IsSuccessStatusCode && (dto?.Ok ?? false);
+        bool newIdMatches = string.Equals(dto?.NewDeviceId?.Trim(), normalized.NewDeviceId, StringComparison.OrdinalIgnoreCase);
+        bool ok = rawOk && newIdMatches;
+        string? error = ok
+            ? null
+            : (rawOk ? "response_new_device_id_mismatch" : ResolveError(resp.IsSuccessStatusCode, code, dto is not null, dto?.Error));
         int? retryAfter = ResolveRetryAfter(dto?.RetryAfterSec, resp);
         return new EdgeRotateDeviceOutcome(
             code,
@@ -279,7 +289,7 @@ public sealed class EdgeAccountDirectoryClient : IDisposable
             dto?.Alg,
             dto?.RotatedAtMs,
             dto?.Record,
-            ok ? null : ResolveError(resp.IsSuccessStatusCode, code, dto is not null, dto?.Error),
+            error,
             ok ? null : retryAfter);
     }
 

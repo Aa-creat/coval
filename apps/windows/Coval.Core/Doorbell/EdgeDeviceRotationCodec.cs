@@ -222,7 +222,15 @@ public static class EdgeDeviceRotationCodec
             }
         }
 
-        return pqcVerifier is not null && pqcVerifier(alg, spkiDer, data, sig);
+        if (pqcVerifier is null) return false;
+        try
+        {
+            return pqcVerifier(alg, spkiDer, data, sig);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static string GenerateNonceHex()

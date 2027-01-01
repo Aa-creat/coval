@@ -200,6 +200,7 @@ public sealed class EdgeDeviceRotationClientTests
 
         Assert.True(EdgeDeviceRotationCodec.VerifyDualProof(req, oldKey.ExportSubjectPublicKeyInfo(), "ES256", VerifyPqc));
         Assert.False(EdgeDeviceRotationCodec.VerifyDualProof(req, oldKey.ExportSubjectPublicKeyInfo(), "ES256", pqcVerifier: null));
+        Assert.False(EdgeDeviceRotationCodec.VerifyDualProof(req, oldKey.ExportSubjectPublicKeyInfo(), "ES256", (_, _, _, _) => throw new InvalidOperationException("boom")));
 
         EdgeRotateDeviceRequest tamperedOld = req with { OldPopSignatureB64Url = Convert.ToBase64String(new byte[64]).TrimEnd('=').Replace('+', '-').Replace('/', '_') };
         Assert.False(EdgeDeviceRotationCodec.VerifyDualProof(tamperedOld, oldKey.ExportSubjectPublicKeyInfo(), "ES256", VerifyPqc));
@@ -239,6 +240,25 @@ public sealed class EdgeDeviceRotationClientTests
         Assert.Equal(429, outcome.StatusCode);
         Assert.Equal("rate_limited", outcome.Error);
         Assert.Equal(42, outcome.RetryAfterSec);
+
+        // Outer PoP deviceId mismatch fails fast before sending HTTP request.
+        using ECDsa wrongEcdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        int transportHits = 0;
+        using var wrongPopHandler = new StubHttpHandler((_, _) => { transportHits++; return new HttpResponseMessage(HttpStatusCode.OK); });
+        EdgeRequestPopSigner wrongSigner = (m, p, b) => EdgeDeviceAuthSigner.SignEs256(wrongEcdsa, m, p, b, 1_767_225_600_000L);
+        using var wrongPopClient = new EdgeAccountDirectoryClient(new HttpClient(wrongPopHandler), ownsHttp: true, defaultPopSigner: wrongSigner);
+        await Assert.ThrowsAsync<ArgumentException>(() => wrongPopClient.RotateDeviceKeyAsync(BaseUrl, req, ct: TestContext.Current.CancellationToken));
+        Assert.Equal(0, transportHits);
+
+        // Server 200 OK with mismatched newDeviceId fails closed.
+        using var badEchoHandler = new StubHttpHandler((_, _) => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent($$"""{"ok":true,"oldDeviceId":"{{oldKey.DeviceId}}","newDeviceId":"{{new string('a', 64)}}","alg":"ES256"}""", Encoding.UTF8, "application/json"),
+        });
+        using var badEchoClient = new EdgeAccountDirectoryClient(new HttpClient(badEchoHandler), ownsHttp: true, defaultPopSigner: signer);
+        EdgeRotateDeviceOutcome badEcho = await badEchoClient.RotateDeviceKeyAsync(BaseUrl, req, ct: TestContext.Current.CancellationToken);
+        Assert.False(badEcho.Ok);
+        Assert.Equal("response_new_device_id_mismatch", badEcho.Error);
     }
 
     private static string LocateRepoFile(string relativePath)

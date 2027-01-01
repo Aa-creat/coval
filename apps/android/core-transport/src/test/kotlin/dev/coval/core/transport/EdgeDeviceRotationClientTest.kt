@@ -177,6 +177,9 @@ class EdgeDeviceRotationClientTest {
 
             val badNew = req.copy(newPopSignatureB64Url = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(128)))
             assertFalse(EdgeDeviceRotationCodec.verifyDualProof(badNew, oldKey.exportSubjectPublicKeyInfo(), "ES256", verifier))
+
+            val throwingVerifier = EdgeDeviceRotationPqcVerifier { _, _, _, _ -> throw IllegalStateException("boom") }
+            assertFalse(EdgeDeviceRotationCodec.verifyDualProof(req, oldKey.exportSubjectPublicKeyInfo(), "ES256", throwingVerifier))
         }
     }
 
@@ -220,6 +223,28 @@ class EdgeDeviceRotationClientTest {
         assertEquals(429, outcome.statusCode)
         assertEquals("rate_limited", outcome.error)
         assertEquals(42, outcome.retryAfterSec)
+
+        // Outer PoP deviceId mismatch fails fast before hitting transport.
+        val wrongKp = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+        val wrongSpki = EcdsaP256IdentityKeyProvider(wrongKp).exportSubjectPublicKeyInfo()
+        var transportHits = 0
+        val wrongPopClient = EdgeAccountDirectoryClient(
+            defaultPopSigner = { m, p, b -> EdgeDeviceAuthSigner.signEs256(wrongKp.private, wrongSpki, m, p, b, 1_767_225_600_000L) },
+            transport = EdgeDirectoryHttpTransport { _, _, _, _ -> transportHits++; EdgeDirectoryHttpRawResponse(200, """{"ok":true}""") },
+        )
+        assertThrows(IllegalArgumentException::class.java) { wrongPopClient.rotateDeviceKey(baseUrl, req) }
+        assertEquals(0, transportHits)
+
+        // Server 200 OK with mismatched newDeviceId fails closed.
+        val badEchoClient = EdgeAccountDirectoryClient(
+            defaultPopSigner = signer,
+            transport = EdgeDirectoryHttpTransport { _, _, _, _ ->
+                EdgeDirectoryHttpRawResponse(200, """{"ok":true,"oldDeviceId":"${oldKey.deviceId}","newDeviceId":"${"a".repeat(64)}","alg":"ES256"}""")
+            },
+        )
+        val badEcho = badEchoClient.rotateDeviceKey(baseUrl, req)
+        assertFalse(badEcho.ok)
+        assertEquals("response_new_device_id_mismatch", badEcho.error)
     }
 
     private fun locateRepoFile(relativePath: String): File {

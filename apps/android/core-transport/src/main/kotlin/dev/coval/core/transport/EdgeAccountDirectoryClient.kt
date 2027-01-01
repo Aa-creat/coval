@@ -216,11 +216,21 @@ class EdgeAccountDirectoryClient(
 
         val bodyBytes = json.encodeToString(EdgeRotateDeviceRequest.serializer(), normalized)
             .toByteArray(Charsets.UTF_8)
-        val headers = buildAuthHeaders("POST", ROTATE_PATH, bodyBytes, accessJwt = null, popSigner = effectiveSigner) +
-            ("Content-Type" to JSON_CONTENT_TYPE)
+        val popHeaders = effectiveSigner("POST", ROTATE_PATH, bodyBytes)
+        require(popHeaders.deviceId.trim().equals(normalized.oldDeviceId, ignoreCase = true)) {
+            "Outer PoP X-Coval-Device-Id must match request.oldDeviceId."
+        }
+        val headers = popHeaders.toHeaderMap() + ("Content-Type" to JSON_CONTENT_TYPE)
         val resp = transport.execute("POST", endpoint, headers, bodyBytes)
         val dto = parseOrNull(resp.bodyText, EdgeRotateDeviceResponseDto.serializer())
-        val ok = resp.statusCode in 200..299 && (dto?.ok == true)
+        val rawOk = resp.statusCode in 200..299 && (dto?.ok == true)
+        val newIdMatches = dto?.newDeviceId?.trim().equals(normalized.newDeviceId, ignoreCase = true)
+        val ok = rawOk && newIdMatches
+        val error = when {
+            ok -> null
+            rawOk -> "response_new_device_id_mismatch"
+            else -> resolveError(resp.statusCode, dto != null, dto?.error)
+        }
         val retryAfterSec = dto?.retryAfterSec?.takeIf { it > 0 } ?: resp.retryAfterSec?.takeIf { it > 0 }
         return EdgeRotateDeviceOutcome(
             statusCode = resp.statusCode,
@@ -230,7 +240,7 @@ class EdgeAccountDirectoryClient(
             alg = dto?.alg,
             rotatedAtMs = dto?.rotatedAtMs,
             record = dto?.record,
-            error = if (ok) null else resolveError(resp.statusCode, dto != null, dto?.error),
+            error = error,
             retryAfterSec = if (ok) null else retryAfterSec,
         )
     }

@@ -195,7 +195,7 @@ object EdgeDeviceRotationCodec {
                 verifier.verify(ieeeP1363ToDer(sig, 32))
             }.getOrDefault(false)
         }
-        return pqcVerifier?.verify(alg, spkiDer, data, sig) == true
+        return runCatching { pqcVerifier?.verify(alg, spkiDer, data, sig) == true }.getOrDefault(false)
     }
 
     private fun generateNonceHex(): String {
