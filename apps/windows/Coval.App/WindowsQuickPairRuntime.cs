@@ -16,11 +16,12 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
     private const int PollIntervalSeconds = 25;
     private static volatile WindowsQuickPairRuntime? _activeInstance;
 
-    private readonly DeviceIdentity _identity;
+    private DeviceIdentity _identity;
     private readonly TrustStore _trustStore;
     private readonly Action<string, string> _onPeerPaired;
     private readonly Action<string, string> _onPeerRevoked;
     private readonly EdgeAccountDirectoryClient _directoryClient;
+    private readonly EdgeDeviceKeyRotationOrchestrator _keyRotationOrchestrator;
     private readonly EdgeQuickPairClient _quickPairClient;
     private readonly EdgeEnrollmentCoordinator _enrollmentCoordinator;
     private readonly X25519QuickPairKeyExchange _keyExchange;
@@ -31,6 +32,7 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
     private readonly CancellationTokenSource _lifetimeCts = new();
     private readonly ConcurrentDictionary<string, byte> _promptedRequestIds = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _inFlightQuickPairs = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentBag<DeviceIdentity> _retiredIdentities = [];
     private readonly object _stateLock = new();
 
     private SameAccountDirectorySnapshot? _lastDirectory;
@@ -42,7 +44,7 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
     public event Action? StateChanged;
     public event Action<QuickPairIncomingPrompt>? IncomingConsentRequested;
 
-    public string LocalDeviceId => _identity.DeviceId;
+    public string LocalDeviceId => Volatile.Read(ref _identity).DeviceId;
     public static string? ActiveDeviceId => _activeInstance?.LocalDeviceId;
 
     public WindowsQuickPairRuntime(
@@ -58,6 +60,7 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
 
         _pqcSupport = PqcRuntimeProviderRegistry.Default.ProbeSupport();
         _directoryClient = new EdgeAccountDirectoryClient();
+        _keyRotationOrchestrator = new EdgeDeviceKeyRotationOrchestrator(_directoryClient);
         _quickPairClient = new EdgeQuickPairClient();
         _enrollmentCoordinator = new EdgeEnrollmentCoordinator(_directoryClient);
         _keyExchange = PqcRuntimeProviderRegistry.Default.CreateQuickPairKeyExchange();
@@ -128,25 +131,18 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
     }
 
     public async Task<EdgeEnrollOutcome> EnrollWithBrowserCallbackAsync(
-        string baseUrl,
-        Action<string> openAuthorizeUrl,
-        CancellationToken ct = default)
+        string baseUrl, Action<string> openAuthorizeUrl, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(openAuthorizeUrl);
         string cleanBaseUrl = baseUrl.Trim();
         using var listener = new LoopbackAuthCallbackListener();
         EdgeAccessAuthSession session = EdgeAccessAuthFlow.CreateSession(
-            edgeBaseUrl: cleanBaseUrl,
-            redirectUri: listener.RedirectUri,
-            nowMonoMs: Environment.TickCount64,
-            deviceId: _identity.DeviceId);
-
+            cleanBaseUrl, listener.RedirectUri, Environment.TickCount64, deviceId: LocalDeviceId);
         openAuthorizeUrl(session.AuthorizeUrl);
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token, ct);
         linkedCts.CancelAfter(TimeSpan.FromMilliseconds(EdgeAccessAuthFlow.DefaultSessionTtlMs));
         EdgeAccessCallbackResult callback = await listener
-            .WaitForCallbackAsync(session, () => Environment.TickCount64, linkedCts.Token)
-            .ConfigureAwait(false);
+            .WaitForCallbackAsync(session, () => Environment.TickCount64, linkedCts.Token).ConfigureAwait(false);
         if (!callback.IsSuccess || string.IsNullOrWhiteSpace(callback.AuthorizationCode) || string.IsNullOrWhiteSpace(callback.CodeVerifier))
         {
             string err = callback.ErrorCode ?? callback.Status.ToString();
@@ -157,43 +153,28 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
         using var browserClient = new EdgeBrowserEnrollClient();
         using ECDsa key = GetDeviceEcdsaPrivateKey();
         EdgeEnrollOutcome outcome = await browserClient.CompleteEs256Async(
-            baseUrl: cleanBaseUrl,
-            authorizationCode: callback.AuthorizationCode,
-            codeVerifier: callback.CodeVerifier,
-            redirectUri: listener.RedirectUri,
-            deviceIdentityKey: key,
-            deviceLabel: Environment.MachineName,
-            ct: linkedCts.Token).ConfigureAwait(false);
-        if (!outcome.Ok)
-        {
-            SetLastError(outcome.Error ?? $"http_{outcome.StatusCode}");
-            return outcome;
-        }
-
-        EdgeRelaySettings current = EdgeSettingsStore.Load();
-        EdgeSettingsStore.Save(current with { BaseUrl = cleanBaseUrl, IsDeviceEnrolled = true });
-        await RefreshAsync(ct).ConfigureAwait(false);
-        return outcome;
+            cleanBaseUrl, callback.AuthorizationCode, callback.CodeVerifier, listener.RedirectUri,
+            key, Environment.MachineName, linkedCts.Token).ConfigureAwait(false);
+        return await FinalizeEnrollmentAsync(cleanBaseUrl, outcome, ct).ConfigureAwait(false);
     }
 
     public async Task<EdgeEnrollOutcome> EnrollWithAccessJwtAsync(string baseUrl, string transientAccessJwt, CancellationToken ct = default)
     {
         using ECDsa key = GetDeviceEcdsaPrivateKey();
         EdgeEnrollOutcome outcome = await _enrollmentCoordinator.EnrollEs256Async(
-            baseUrl: baseUrl,
-            transientAccessJwt: transientAccessJwt,
-            deviceIdentityKey: key,
-            deviceLabel: Environment.MachineName,
-            ct: ct).ConfigureAwait(false);
+            baseUrl, transientAccessJwt, key, Environment.MachineName, ct).ConfigureAwait(false);
+        return await FinalizeEnrollmentAsync(baseUrl.Trim(), outcome, ct).ConfigureAwait(false);
+    }
 
+    private async Task<EdgeEnrollOutcome> FinalizeEnrollmentAsync(string cleanBaseUrl, EdgeEnrollOutcome outcome, CancellationToken ct)
+    {
         if (!outcome.Ok)
         {
             SetLastError(outcome.Error ?? $"http_{outcome.StatusCode}");
             return outcome;
         }
-
         EdgeRelaySettings current = EdgeSettingsStore.Load();
-        EdgeSettingsStore.Save(current with { BaseUrl = baseUrl.Trim(), IsDeviceEnrolled = true });
+        EdgeSettingsStore.Save(current with { BaseUrl = cleanBaseUrl, IsDeviceEnrolled = true });
         await RefreshAsync(ct).ConfigureAwait(false);
         return outcome;
     }
@@ -383,8 +364,29 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
         return outcome;
     }
 
+    public async Task<EdgeRotateDeviceOutcome> RotateDeviceKeyAsync(
+        string? reason = "user_requested_rotation",
+        CancellationToken ct = default)
+    {
+        EdgeRelaySettings cfg = EdgeSettingsStore.Load();
+        if (!cfg.IsDeviceEnrolled || string.IsNullOrWhiteSpace(cfg.BaseUrl))
+            throw new InvalidOperationException("请先配置服务地址并完成本机设备绑定后再轮换密钥。");
+
+        DeviceIdentity current = Volatile.Read(ref _identity);
+        (EdgeRotateDeviceOutcome outcome, DeviceIdentity? committed) = await WindowsDeviceKeyRotator.RotateAsync(
+            _keyRotationOrchestrator, current, cfg.BaseUrl, AppLocalState.GetDataDir(), reason, ct).ConfigureAwait(false);
+        if (outcome.Ok && committed is not null)
+        {
+            DeviceIdentity previous = Interlocked.Exchange(ref _identity, committed);
+            if (!ReferenceEquals(previous, committed)) _retiredIdentities.Add(previous);
+            ResetCachedState();
+            await RefreshAsync(ct).ConfigureAwait(false);
+        }
+        return outcome;
+    }
+
     private ECDsa GetDeviceEcdsaPrivateKey() =>
-        _identity.Certificate.GetECDsaPrivateKey()
+        Volatile.Read(ref _identity).Certificate.GetECDsaPrivateKey()
         ?? throw new InvalidOperationException("Local device identity does not expose an ECDSA P-256 private key.");
 
     private void SetLastError(string error)
@@ -429,6 +431,10 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
         _keyExchange.Dispose();
         _quickPairClient.Dispose();
         _directoryClient.Dispose();
+        while (_retiredIdentities.TryTake(out DeviceIdentity? retired))
+        {
+            try { retired.Dispose(); } catch { }
+        }
     }
 
     private sealed class AppTrustStorePersistence : ITrustStorePersistence

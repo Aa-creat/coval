@@ -62,6 +62,7 @@ object AndroidQuickPairRuntime {
     fun start(context: Context) {
         val ctx = context.applicationContext
         appContext = ctx
+        AndroidIdentityStore.initialize(ctx)
         syncConfigIntoState(ctx)
         if (!started.compareAndSet(false, true)) return
         Thread({

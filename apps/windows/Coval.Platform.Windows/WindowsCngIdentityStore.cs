@@ -58,6 +58,132 @@ public static partial class WindowsCngIdentityStore
         catch { }
     }
 
+    public sealed class StagedCngIdentity : IDisposable
+    {
+        private int _disposed;
+
+        internal StagedCngIdentity(string keyName, byte[] publicCertDer, DeviceIdentity identity)
+        {
+            KeyName = keyName;
+            PublicCertDer = publicCertDer;
+            Identity = identity;
+        }
+
+        public string KeyName { get; }
+        public byte[] PublicCertDer { get; }
+        public DeviceIdentity Identity { get; }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            Identity.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Generates a brand-new non-exportable CNG ECDSA P-256 key and self-signed cert in a unique
+    /// container without modifying active identity.cng / identity.cer files (two-phase rotation).
+    /// </summary>
+    public static StagedCngIdentity StageCandidateCngIdentity(
+        string dataDir,
+        string? commonName = null,
+        string? keyNamePrefix = null)
+    {
+        Directory.CreateDirectory(dataDir);
+        string baseName = BuildKeyName(keyNamePrefix, dataDir);
+        Span<byte> rand = stackalloc byte[4];
+        RandomNumberGenerator.Fill(rand);
+        string candidateKeyName = $"{baseName}-rot-{Convert.ToHexStringLower(rand)}";
+        var createParams = new CngKeyCreationParameters
+        {
+            ExportPolicy = CngExportPolicies.None,
+            KeyUsage = CngKeyUsages.Signing | CngKeyUsages.KeyAgreement,
+            Provider = CngProvider.MicrosoftSoftwareKeyStorageProvider,
+            KeyCreationOptions = CngKeyCreationOptions.OverwriteExistingKey
+        };
+
+        bool succeeded = false;
+        try
+        {
+            using CngKey cngKey = CngKey.Create(CngAlgorithm.ECDsaP256, candidateKeyName, createParams);
+            using var ecdsa = new ECDsaCng(cngKey);
+            byte[] publicDer = CreateSelfSignedPublicCertDer(ecdsa, commonName ?? Environment.MachineName);
+            using X509Certificate2 pubCert = X509CertificateLoader.LoadCertificate(publicDer);
+            X509Certificate2 bound = pubCert.CopyWithPrivateKey(ecdsa);
+            var result = new StagedCngIdentity(candidateKeyName, publicDer, new DeviceIdentity(bound));
+            succeeded = true;
+            return result;
+        }
+        finally
+        {
+            if (!succeeded)
+            {
+                DeleteCngKeyIfExists(candidateKeyName);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Atomically promotes a staged CNG identity to active identity.cer / identity.cng
+    /// with backup-and-restore on failure, and deletes the superseded CNG key container best-effort.
+    /// </summary>
+    public static DeviceIdentity CommitStagedCngIdentity(string dataDir, StagedCngIdentity staged)
+    {
+        ArgumentNullException.ThrowIfNull(staged);
+        Directory.CreateDirectory(dataDir);
+        string cngMetaPath = Path.Combine(dataDir, CngKeyFileName);
+        string cerPath = Path.Combine(dataDir, PublicCertFileName);
+        string? oldKeyName = File.Exists(cngMetaPath)
+            ? File.ReadAllText(cngMetaPath, Encoding.UTF8).Trim()
+            : null;
+        byte[]? previousCer = File.Exists(cerPath) ? File.ReadAllBytes(cerPath) : null;
+
+        DeviceIdentity committed;
+        try
+        {
+            WriteAtomicBytes(cerPath, staged.PublicCertDer);
+            WriteAtomicText(cngMetaPath, staged.KeyName);
+            committed = LoadFromCngContainer(cngMetaPath, cerPath);
+        }
+        catch
+        {
+            if (previousCer is not null)
+            {
+                try { WriteAtomicBytes(cerPath, previousCer); } catch { }
+            }
+            else
+            {
+                try { if (File.Exists(cerPath)) File.Delete(cerPath); } catch { }
+            }
+            if (!string.IsNullOrWhiteSpace(oldKeyName))
+            {
+                try { WriteAtomicText(cngMetaPath, oldKeyName); } catch { }
+            }
+            else
+            {
+                try { if (File.Exists(cngMetaPath)) File.Delete(cngMetaPath); } catch { }
+            }
+            throw;
+        }
+
+        if (!string.IsNullOrWhiteSpace(oldKeyName) &&
+            !string.Equals(oldKeyName, staged.KeyName, StringComparison.Ordinal))
+        {
+            DeleteCngKeyIfExists(oldKeyName);
+        }
+        return committed;
+    }
+
+    /// <summary>
+    /// Disposes and deletes a staged candidate CNG key container without touching the active identity.
+    /// </summary>
+    public static void RollbackStagedCngIdentity(StagedCngIdentity staged)
+    {
+        ArgumentNullException.ThrowIfNull(staged);
+        staged.Dispose();
+        DeleteCngKeyIfExists(staged.KeyName);
+    }
+
     public static unsafe byte[] ProtectDpapiBytes(byte[] plain)
     {
         if (plain.Length == 0) return [];
@@ -214,7 +340,15 @@ public static partial class WindowsCngIdentityStore
 
         using CngKey cngKey = CngKey.Create(CngAlgorithm.ECDsaP256, keyName, createParams);
         using var ecdsa = new ECDsaCng(cngKey);
+        byte[] publicDer = CreateSelfSignedPublicCertDer(ecdsa, commonName);
+        WriteAtomicBytes(cerPath, publicDer);
+        WriteAtomicText(cngMetaPath, keyName);
 
+        return LoadFromCngContainer(cngMetaPath, cerPath);
+    }
+
+    private static byte[] CreateSelfSignedPublicCertDer(ECDsa ecdsa, string commonName)
+    {
         string safeCn = new string(commonName.Where(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.').ToArray());
         if (string.IsNullOrWhiteSpace(safeCn)) safeCn = "coval-device";
 
@@ -229,11 +363,7 @@ public static partial class WindowsCngIdentityStore
 
         DateTimeOffset now = DateTimeOffset.UtcNow;
         using X509Certificate2 selfSigned = request.CreateSelfSigned(now.AddMinutes(-5), now.AddYears(10));
-        byte[] publicDer = selfSigned.Export(X509ContentType.Cert);
-        WriteAtomicBytes(cerPath, publicDer);
-        WriteAtomicText(cngMetaPath, keyName);
-
-        return LoadFromCngContainer(cngMetaPath, cerPath);
+        return selfSigned.Export(X509ContentType.Cert);
     }
 
     private static byte[] BuildEccPrivateBlobP256(ECParameters ecParams)
