@@ -20,6 +20,7 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
     private readonly TrustStore _trustStore;
     private readonly Action<string, string> _onPeerPaired;
     private readonly Action<string, string> _onPeerRevoked;
+    private readonly Action<IdentityRotationPayload>? _onPeerRotationSigned;
     private readonly EdgeAccountDirectoryClient _directoryClient;
     private readonly EdgeDeviceKeyRotationOrchestrator _keyRotationOrchestrator;
     private readonly EdgeQuickPairClient _quickPairClient;
@@ -48,15 +49,15 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
     public static string? ActiveDeviceId => _activeInstance?.LocalDeviceId;
 
     public WindowsQuickPairRuntime(
-        DeviceIdentity identity,
-        TrustStore trustStore,
-        Action<string, string> onPeerPaired,
-        Action<string, string> onPeerRevoked)
+        DeviceIdentity identity, TrustStore trustStore,
+        Action<string, string> onPeerPaired, Action<string, string> onPeerRevoked,
+        Action<IdentityRotationPayload>? onPeerRotationSigned = null)
     {
         _identity = identity ?? throw new ArgumentNullException(nameof(identity));
         _trustStore = trustStore ?? throw new ArgumentNullException(nameof(trustStore));
         _onPeerPaired = onPeerPaired ?? throw new ArgumentNullException(nameof(onPeerPaired));
         _onPeerRevoked = onPeerRevoked ?? throw new ArgumentNullException(nameof(onPeerRevoked));
+        _onPeerRotationSigned = onPeerRotationSigned;
 
         _pqcSupport = PqcRuntimeProviderRegistry.Default.ProbeSupport();
         _directoryClient = new EdgeAccountDirectoryClient();
@@ -374,7 +375,7 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
 
         DeviceIdentity current = Volatile.Read(ref _identity);
         (EdgeRotateDeviceOutcome outcome, DeviceIdentity? committed) = await WindowsDeviceKeyRotator.RotateAsync(
-            _keyRotationOrchestrator, current, cfg.BaseUrl, AppLocalState.GetDataDir(), reason, ct).ConfigureAwait(false);
+            _keyRotationOrchestrator, current, cfg.BaseUrl, AppLocalState.GetDataDir(), reason, ct, _onPeerRotationSigned).ConfigureAwait(false);
         if (outcome.Ok && committed is not null)
         {
             DeviceIdentity previous = Interlocked.Exchange(ref _identity, committed);
