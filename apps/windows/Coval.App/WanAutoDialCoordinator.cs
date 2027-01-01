@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net.NetworkInformation;
 using System.Net.WebSockets;
-using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
@@ -106,27 +105,11 @@ internal static class WanAutoDialCoordinator
         foreach (string peerId in ActiveP2pSessions.Keys.Union(ActiveRelays.Keys).ToList()) CloseWanSession(peerId);
     }
 
-    public static byte[]? TryDerivePairKey32(string localDeviceId, string remoteDeviceId, Coval.Core.Security.TrustStore? trustStore = null)
-    {
-        string a = string.CompareOrdinal(localDeviceId, remoteDeviceId) <= 0 ? localDeviceId : remoteDeviceId;
-        string b = string.CompareOrdinal(localDeviceId, remoteDeviceId) <= 0 ? remoteDeviceId : localDeviceId;
-        byte[] salt = SHA256.HashData(Encoding.UTF8.GetBytes($"coval-pair-v5|{a}|{b}"));
-        Coval.Core.Security.TrustStore? effectiveStore = trustStore ?? AppLocalState.ActiveTrustStore;
-        if (effectiveStore is not null && effectiveStore.TryGetPairSecret(remoteDeviceId, out byte[] secret32))
-        {
-            return HKDF.DeriveKey(HashAlgorithmName.SHA256, secret32, 32, salt, "coval-wan-key-v5"u8.ToArray());
-        }
-        return null;
-    }
+    public static byte[]? TryDerivePairKey32(string localDeviceId, string remoteDeviceId, Coval.Core.Security.TrustStore? trustStore = null) =>
+        EdgeRelayFrameCodec.TryDerivePairKey32(localDeviceId, remoteDeviceId, trustStore ?? AppLocalState.ActiveTrustStore);
 
-    public static string DeriveRoomId(byte[] pairKey32)
-    {
-        byte[] prefix = Encoding.ASCII.GetBytes("coval-relay-v5");
-        byte[] combined = new byte[prefix.Length + pairKey32.Length];
-        Buffer.BlockCopy(prefix, 0, combined, 0, prefix.Length);
-        Buffer.BlockCopy(pairKey32, 0, combined, prefix.Length, pairKey32.Length);
-        return Convert.ToHexStringLower(SHA256.HashData(combined));
-    }
+    public static string DeriveRoomId(byte[] pairKey32) =>
+        EdgeRelayFrameCodec.DeriveRoomId(pairKey32);
 
     public static async Task<bool> TryConnectFallbackAsync(
         WindowsBleDoorbellClient bleClient,
@@ -406,32 +389,9 @@ internal static class WanAutoDialCoordinator
         finally { relay.SendGate.Release(); }
     }
 
-    private static byte[] EncryptFrame(byte[] key32, string roomId, byte[] plain)
-    {
-        byte[] nonce = RandomNumberGenerator.GetBytes(12);
-        byte[] tag = new byte[16];
-        byte[] ct = new byte[plain.Length];
-        byte[] aad = Encoding.UTF8.GetBytes($"coval-relay-v5|{roomId}");
-        using var aes = new AesGcm(key32, 16);
-        aes.Encrypt(nonce, plain, ct, tag, aad);
-        byte[] outBuf = new byte[28 + ct.Length];
-        Buffer.BlockCopy(nonce, 0, outBuf, 0, 12);
-        Buffer.BlockCopy(tag, 0, outBuf, 12, 16);
-        Buffer.BlockCopy(ct, 0, outBuf, 28, ct.Length);
-        return outBuf;
-    }
+    private static byte[] EncryptFrame(byte[] key32, string roomId, byte[] plain) =>
+        EdgeRelayFrameCodec.EncryptFrame(key32, roomId, plain);
 
-    private static string? TryDecryptFrame(byte[] key32, string roomId, byte[] raw)
-    {
-        if (raw.Length < 28) return null;
-        try
-        {
-            byte[] aad = Encoding.UTF8.GetBytes($"coval-relay-v5|{roomId}");
-            byte[] plain = new byte[raw.Length - 28];
-            using var aes = new AesGcm(key32, 16);
-            aes.Decrypt(raw.AsSpan(0, 12), raw.AsSpan(28), raw.AsSpan(12, 16), plain, aad);
-            return Encoding.UTF8.GetString(plain);
-        }
-        catch { return null; }
-    }
+    private static string? TryDecryptFrame(byte[] key32, string roomId, byte[] raw) =>
+        EdgeRelayFrameCodec.TryDecryptFrame(key32, roomId, raw);
 }
