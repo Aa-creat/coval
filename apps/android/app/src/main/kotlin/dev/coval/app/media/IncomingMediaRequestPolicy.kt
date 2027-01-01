@@ -82,4 +82,21 @@ object IncomingMediaRequestPolicy {
 
     fun parseRequestKind(raw: String?): IncomingMediaRequestKind? =
         IncomingMediaRequestKind.entries.firstOrNull { it.wireValue == raw }
+
+    fun matchesPendingScreenCast(currentPendingPeerId: String?, intentPeerId: String): Boolean {
+        val normIntent = intentPeerId.trim()
+        return normIntent.isNotEmpty() && currentPendingPeerId == normIntent
+    }
+
+    fun matchesPendingVirtualCam(
+        currentPendingPeerId: String?,
+        currentPendingSessionId: String?,
+        intentPeerId: String,
+        intentSessionId: String,
+    ): Boolean {
+        val normPeer = intentPeerId.trim()
+        val normSession = intentSessionId.trim()
+        if (normPeer.isEmpty() || currentPendingPeerId != normPeer) return false
+        return normSession.isEmpty() || currentPendingSessionId == normSession
+    }
 }

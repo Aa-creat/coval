@@ -21,7 +21,7 @@ class IncomingMediaRequestActionReceiver : BroadcastReceiver() {
             IncomingMediaRequestKind.SCREEN_CAST -> {
                 IncomingMediaRequestNotifier.cancelScreenCastNotification(context)
                 val currentPeer = AndroidMediaSessionHub.pendingCastRequestPeerId.value
-                if (peerId.isNotEmpty() && currentPeer == peerId) {
+                if (IncomingMediaRequestPolicy.matchesPendingScreenCast(currentPeer, peerId)) {
                     val effectiveSessionId = sessionId.ifBlank {
                         AndroidMediaSessionHub.currentPendingCastSessionId()
                     }
@@ -39,8 +39,12 @@ class IncomingMediaRequestActionReceiver : BroadcastReceiver() {
                 IncomingMediaRequestNotifier.cancelVirtualCamNotification(context)
                 val currentReq = AndroidMediaSessionHub.pendingVcamRequest.value
                 if (currentReq != null &&
-                    currentReq.peerId == peerId &&
-                    (sessionId.isBlank() || currentReq.sessionId == sessionId)
+                    IncomingMediaRequestPolicy.matchesPendingVirtualCam(
+                        currentPendingPeerId = currentReq.peerId,
+                        currentPendingSessionId = currentReq.sessionId,
+                        intentPeerId = peerId,
+                        intentSessionId = sessionId,
+                    )
                 ) {
                     AndroidMediaSessionHub.consumePendingVcamRequest()
                     AndroidMediaSessionHub.sendVcamResponse(

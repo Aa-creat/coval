@@ -66,25 +66,16 @@ class IncomingMediaRequestPolicyTest {
     }
 
     @Test
-    fun mediaSessionHub_tracksAndClearsPendingCastAndVcamRequests() {
-        AndroidMediaSessionHub.consumePendingCastRequest()
-        AndroidMediaSessionHub.consumePendingVcamRequest()
+    fun rejectionMatchers_guardAgainstStalePeerOrSessionNotificationTaps() {
+        assertTrue(IncomingMediaRequestPolicy.matchesPendingScreenCast("peer-a", "peer-a"))
+        assertFalse(IncomingMediaRequestPolicy.matchesPendingScreenCast("peer-b", "peer-a"))
+        assertFalse(IncomingMediaRequestPolicy.matchesPendingScreenCast(null, "peer-a"))
+        assertFalse(IncomingMediaRequestPolicy.matchesPendingScreenCast("peer-a", "   "))
 
-        AndroidMediaSessionHub.setPendingCastRequest(peerId = "peer-alpha-01", sessionId = "cast-req-42")
-        assertEquals("peer-alpha-01", AndroidMediaSessionHub.pendingCastRequestPeerId.value)
-        assertEquals("cast-req-42", AndroidMediaSessionHub.currentPendingCastSessionId())
-
-        AndroidMediaSessionHub.consumePendingCastRequest()
-        assertNull(AndroidMediaSessionHub.pendingCastRequestPeerId.value)
-        assertEquals("", AndroidMediaSessionHub.currentPendingCastSessionId())
-
-        AndroidMediaSessionHub.setPendingVcamRequest(peerId = "peer-beta-02", sessionId = "vcam-req-99", useFront = true)
-        val pendingVcam = AndroidMediaSessionHub.pendingVcamRequest.value
-        assertEquals("peer-beta-02", pendingVcam?.peerId)
-        assertEquals("vcam-req-99", pendingVcam?.sessionId)
-        assertEquals(true, pendingVcam?.useFront)
-
-        AndroidMediaSessionHub.consumePendingVcamRequest()
-        assertNull(AndroidMediaSessionHub.pendingVcamRequest.value)
+        assertTrue(IncomingMediaRequestPolicy.matchesPendingVirtualCam("peer-a", "sess-1", "peer-a", "sess-1"))
+        assertTrue(IncomingMediaRequestPolicy.matchesPendingVirtualCam("peer-a", "sess-1", "peer-a", ""))
+        assertFalse(IncomingMediaRequestPolicy.matchesPendingVirtualCam("peer-a", "sess-2", "peer-a", "sess-1"))
+        assertFalse(IncomingMediaRequestPolicy.matchesPendingVirtualCam("peer-b", "sess-1", "peer-a", "sess-1"))
+        assertFalse(IncomingMediaRequestPolicy.matchesPendingVirtualCam(null, null, "peer-a", "sess-1"))
     }
 }
