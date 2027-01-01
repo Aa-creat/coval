@@ -22,7 +22,7 @@ public sealed class CvdtReadHandlePoolTests : IDisposable
     private string CreateFile(string name, string content)
     {
         string path = Path.Combine(_tempDir, name);
-        File.WriteAllText(path, content, Encoding.UTF8);
+        File.WriteAllBytes(path, Encoding.UTF8.GetBytes(content));
         return path;
     }
 
