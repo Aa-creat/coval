@@ -36,6 +36,7 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
     private SameAccountDirectorySnapshot? _lastDirectory;
     private QuickPairUiModel? _lastUiModel;
     private string? _lastError;
+    private int _cacheEpoch;
     private int _disposed;
 
     public event Action? StateChanged;
@@ -150,6 +151,7 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
 
     public async Task<QuickPairSessionRefreshResult?> RefreshAsync(CancellationToken ct = default)
     {
+        int epoch = Volatile.Read(ref _cacheEpoch);
         EdgeRelaySettings cfg = EdgeSettingsStore.Load();
         if (string.IsNullOrWhiteSpace(cfg.BaseUrl))
         {
@@ -164,6 +166,9 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
             deviceIdentityKey: key,
             ct: ct).ConfigureAwait(false);
 
+        if (Volatile.Read(ref _cacheEpoch) != epoch)
+            return null;
+
         QuickPairUiModel? uiModel = result.ConsentSnapshot is not null
             ? QuickPairUiPresenter.Project(result.ConsentSnapshot)
             : null;
@@ -175,17 +180,21 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
         {
             if (!string.Equals(cfg.AccountEmail, result.Directory.Subject, StringComparison.Ordinal) || !cfg.IsDeviceEnrolled)
             {
+                if (Volatile.Read(ref _cacheEpoch) != epoch) return null;
                 try { EdgeSettingsStore.Save(cfg with { AccountEmail = result.Directory.Subject, IsDeviceEnrolled = true }); } catch { }
             }
         }
         else if (result.Directory.StatusCode is 401 or 403 && cfg.IsDeviceEnrolled)
         {
+            if (Volatile.Read(ref _cacheEpoch) != epoch) return null;
             try { EdgeSettingsStore.Save(cfg with { IsDeviceEnrolled = false }); } catch { }
         }
 
         List<QuickPairIncomingPrompt> newPrompts = [];
         lock (_stateLock)
         {
+            if (Volatile.Read(ref _cacheEpoch) != epoch)
+                return null;
             _lastDirectory = result.Directory;
             _lastUiModel = uiModel;
             _lastError = error;
@@ -342,6 +351,7 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
 
     public void ResetCachedState()
     {
+        Interlocked.Increment(ref _cacheEpoch);
         foreach (CancellationTokenSource cts in _inFlightQuickPairs.Values)
         {
             try { cts.Cancel(); } catch { }
