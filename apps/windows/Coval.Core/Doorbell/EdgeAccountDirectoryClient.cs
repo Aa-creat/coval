@@ -95,6 +95,7 @@ public sealed class EdgeAccountDirectoryClient : IDisposable
     public const string EnrollPath = "/v1/enroll";
     public const string DevicesPath = "/v1/devices";
     public const string RevokePath = "/v1/devices/revoke";
+    public const string RotatePath = "/v1/devices/rotate";
     public const int MaxReasonLength = 128;
     private const int MaxErrorLength = 128;
 
@@ -233,6 +234,63 @@ public sealed class EdgeAccountDirectoryClient : IDisposable
             dto?.Record,
             ok ? null : ResolveError(resp.IsSuccessStatusCode, code, dto is not null, dto?.Error),
             retryAfter);
+    }
+
+    public async Task<EdgeRotateDeviceOutcome> RotateDeviceKeyAsync(
+        string baseUrl,
+        EdgeRotateDeviceRequest request,
+        EdgeRequestPopSigner? popSigner = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        Uri endpoint = BuildEndpointUrl(baseUrl, RotatePath);
+        EdgeRotateDeviceRequest normalized = EdgeDeviceRotationCodec.ValidateRequest(request);
+        EdgeRequestPopSigner? effectiveSigner = popSigner ?? _defaultPopSigner;
+        if (effectiveSigner is null)
+            throw new ArgumentException("POST /v1/devices/rotate requires single-device PoP authentication (popSigner).", nameof(popSigner));
+
+        byte[] bodyBytes = JsonSerializer.SerializeToUtf8Bytes(
+            normalized,
+            EdgeDeviceRotationJsonContext.Default.EdgeRotateDeviceRequest);
+
+        EdgeDeviceRequestHeaders pop = effectiveSigner("POST", RotatePath, bodyBytes);
+        if (!string.Equals(pop.DeviceId?.Trim(), normalized.OldDeviceId, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Outer PoP X-Coval-Device-Id must match request.OldDeviceId.", nameof(popSigner));
+
+        using var msg = new HttpRequestMessage(HttpMethod.Post, endpoint);
+        foreach (KeyValuePair<string, string> kv in pop.ToHeaderDictionary())
+            msg.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
+        msg.Content = new ByteArrayContent(bodyBytes);
+        msg.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json")
+        {
+            CharSet = "utf-8",
+        };
+
+        using HttpResponseMessage resp = await _http
+            .SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, ct)
+            .ConfigureAwait(false);
+        string raw = await EdgeEnrollmentHttpClient
+            .ReadBoundedUtf8Async(resp.Content, EdgeEnrollmentHttpClient.MaxResponseBodyBytes, ct)
+            .ConfigureAwait(false);
+        var dto = TryDeserialize(raw, EdgeDeviceRotationJsonContext.Default.EdgeRotateDeviceResponseDto);
+        int code = (int)resp.StatusCode;
+        bool rawOk = resp.IsSuccessStatusCode && (dto?.Ok ?? false);
+        bool newIdMatches = string.Equals(dto?.NewDeviceId?.Trim(), normalized.NewDeviceId, StringComparison.OrdinalIgnoreCase);
+        bool ok = rawOk && newIdMatches;
+        string? error = ok
+            ? null
+            : (rawOk ? "response_new_device_id_mismatch" : ResolveError(resp.IsSuccessStatusCode, code, dto is not null, dto?.Error));
+        int? retryAfter = ResolveRetryAfter(dto?.RetryAfterSec, resp);
+        return new EdgeRotateDeviceOutcome(
+            code,
+            ok,
+            dto?.OldDeviceId,
+            dto?.NewDeviceId,
+            dto?.Alg,
+            dto?.RotatedAtMs,
+            dto?.Record,
+            error,
+            ok ? null : retryAfter);
     }
 
     private static Uri BuildEndpointUrl(string baseUrl, string path)

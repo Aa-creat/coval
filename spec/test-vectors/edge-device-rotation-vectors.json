@@ -1,0 +1,37 @@
+{
+  "schema": "coval-edge-device-rotation-vectors-v1",
+  "description": "Cross-platform golden test vectors locking POST /v1/devices/rotate (coval-device-rotate-v1) canonical transcripts across Edge, Windows, and Android.",
+  "transcriptPrefix": "coval-device-rotate-v1",
+  "vectors": [
+    {
+      "name": "es256_to_es256",
+      "oldDeviceId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "newDeviceId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "newAlg": "ES256",
+      "timestampMs": 1735689600000,
+      "nonceHex": "0123456789abcdef0123456789abcdef",
+      "expectedTranscript": "coval-device-rotate-v1|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb|ES256|1735689600000|0123456789abcdef0123456789abcdef|bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "expectedTranscriptSha256Hex": "136549888db2594754182b1d2c473b3c1d4cb28638f23270716e27c0590b5f59"
+    },
+    {
+      "name": "es256_to_mldsa65",
+      "oldDeviceId": "1111111111111111111111111111111111111111111111111111111111111111",
+      "newDeviceId": "2222222222222222222222222222222222222222222222222222222222222222",
+      "newAlg": "ML-DSA-65",
+      "timestampMs": 1767225600123,
+      "nonceHex": "fedcba9876543210fedcba9876543210",
+      "expectedTranscript": "coval-device-rotate-v1|1111111111111111111111111111111111111111111111111111111111111111|2222222222222222222222222222222222222222222222222222222222222222|ML-DSA-65|1767225600123|fedcba9876543210fedcba9876543210|2222222222222222222222222222222222222222222222222222222222222222",
+      "expectedTranscriptSha256Hex": "e7680dfa5348fd10decde45c0d2c912b30ce0715f18ad25fce75fe3b3676d387"
+    },
+    {
+      "name": "es256_to_mldsa87",
+      "oldDeviceId": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+      "newDeviceId": "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+      "newAlg": "ML-DSA-87",
+      "timestampMs": 1798761600999,
+      "nonceHex": "00112233445566778899aabbccddeeff",
+      "expectedTranscript": "coval-device-rotate-v1|0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f|f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0|ML-DSA-87|1798761600999|00112233445566778899aabbccddeeff|f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+      "expectedTranscriptSha256Hex": "667bd0bc39118745fa307000b4034ff480c109207be48dbb5f236f9e42e44cd5"
+    }
+  ]
+}
