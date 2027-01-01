@@ -48,6 +48,7 @@ import androidx.compose.ui.window.DialogProperties
 import dev.coval.app.network.AndroidBrowserEnrollController
 import dev.coval.app.network.AndroidQuickPairRuntime
 import dev.coval.app.network.BrowserEnrollPhase
+import dev.coval.app.security.AndroidDeviceKeyRotator
 import dev.coval.app.ui.theme.CovalShapeTokens
 import dev.coval.core.transport.EdgeDoorbellClient
 import dev.coval.core.transport.QuickPairUiPresenter
@@ -302,6 +303,27 @@ fun EdgeAccountDialog(onDismiss: () -> Unit) {
                                         }
                                     },
                                 ) { Text("刷新账号设备") }
+                                OutlinedButton(
+                                    enabled = !busy,
+                                    shape = CovalShapeTokens.LargeIncreased,
+                                    onClick = {
+                                        busy = true
+                                        statusText = "正在生成新硬件密钥并执行双证明无缝轮换…"
+                                        scope.launch {
+                                            val outcome = withContext(Dispatchers.IO) {
+                                                runCatching { AndroidDeviceKeyRotator.rotateLocalDeviceKey(context) }
+                                                    .getOrElse { e -> dev.coval.core.transport.EdgeRotateDeviceOutcome(statusCode = 0, ok = false, error = e.message) }
+                                            }
+                                            busy = false
+                                            statusText = if (outcome.ok) {
+                                                val fp = QuickPairUiPresenter.formatShortFingerprint(outcome.newDeviceId ?: AndroidQuickPairRuntime.localDeviceId)
+                                                "本机密钥轮换成功（新指纹 $fp · ${outcome.alg ?: "ES256"}）"
+                                            } else {
+                                                "密钥轮换失败：${outcome.error ?: "状态码 ${outcome.statusCode}"}"
+                                            }
+                                        }
+                                    },
+                                ) { Text("轮换本机密钥") }
                             }
                         }
 

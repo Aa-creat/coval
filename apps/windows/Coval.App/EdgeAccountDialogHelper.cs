@@ -262,6 +262,23 @@ internal static class EdgeAccountDialogHelper
             finally { refreshDirBtn.IsEnabled = true; }
         };
 
+        var rotateKeyBtn = new Button { Content = "轮换本机密钥" };
+        rotateKeyBtn.Click += async (_, _) =>
+        {
+            rotateKeyBtn.IsEnabled = false;
+            statusText.Text = "正在生成新 CNG 不可导出密钥并执行双证明无缝轮换…";
+            try
+            {
+                EdgeRotateDeviceOutcome r = await runtime.RotateDeviceKeyAsync("user_requested_rotation");
+                statusText.Text = r.Ok
+                    ? $"本机密钥轮换成功（新指纹 {QuickPairUiPresenter.FormatShortFingerprint(r.NewDeviceId ?? runtime.LocalDeviceId)} · {r.Alg ?? "ES256"}）。"
+                    : $"密钥轮换失败（HTTP {r.StatusCode}）：{r.Error}";
+                rebuild();
+            }
+            catch (Exception ex) { statusText.Text = $"密钥轮换异常：{ex.Message}"; }
+            finally { rotateKeyBtn.IsEnabled = true; }
+        };
+
         var signOutBtn = new Button { Content = "退出此设备" };
         signOutBtn.Click += async (_, _) =>
         {
@@ -276,7 +293,7 @@ internal static class EdgeAccountDialogHelper
             catch (Exception ex) { statusText.Text = $"退出异常：{ex.Message}"; }
             finally { signOutBtn.IsEnabled = true; }
         };
-        host.Children.Add(UiLayoutHelpers.CreateFlowGroup([refreshDirBtn, signOutBtn], maxPerRow: 2));
+        host.Children.Add(UiLayoutHelpers.CreateFlowGroup([refreshDirBtn, rotateKeyBtn, signOutBtn], maxPerRow: 3));
 
         (_, SameAccountDirectorySnapshot? dir, _) = runtime.GetSnapshot();
         if (dir?.Reconciliation is null) return;

@@ -16,11 +16,12 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
     private const int PollIntervalSeconds = 25;
     private static volatile WindowsQuickPairRuntime? _activeInstance;
 
-    private readonly DeviceIdentity _identity;
+    private DeviceIdentity _identity;
     private readonly TrustStore _trustStore;
     private readonly Action<string, string> _onPeerPaired;
     private readonly Action<string, string> _onPeerRevoked;
     private readonly EdgeAccountDirectoryClient _directoryClient;
+    private readonly EdgeDeviceKeyRotationOrchestrator _keyRotationOrchestrator;
     private readonly EdgeQuickPairClient _quickPairClient;
     private readonly EdgeEnrollmentCoordinator _enrollmentCoordinator;
     private readonly X25519QuickPairKeyExchange _keyExchange;
@@ -42,7 +43,7 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
     public event Action? StateChanged;
     public event Action<QuickPairIncomingPrompt>? IncomingConsentRequested;
 
-    public string LocalDeviceId => _identity.DeviceId;
+    public string LocalDeviceId => Volatile.Read(ref _identity).DeviceId;
     public static string? ActiveDeviceId => _activeInstance?.LocalDeviceId;
 
     public WindowsQuickPairRuntime(
@@ -58,6 +59,7 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
 
         _pqcSupport = PqcRuntimeProviderRegistry.Default.ProbeSupport();
         _directoryClient = new EdgeAccountDirectoryClient();
+        _keyRotationOrchestrator = new EdgeDeviceKeyRotationOrchestrator(_directoryClient);
         _quickPairClient = new EdgeQuickPairClient();
         _enrollmentCoordinator = new EdgeEnrollmentCoordinator(_directoryClient);
         _keyExchange = PqcRuntimeProviderRegistry.Default.CreateQuickPairKeyExchange();
@@ -383,8 +385,28 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
         return outcome;
     }
 
+    public async Task<EdgeRotateDeviceOutcome> RotateDeviceKeyAsync(
+        string? reason = "user_requested_rotation",
+        CancellationToken ct = default)
+    {
+        EdgeRelaySettings cfg = EdgeSettingsStore.Load();
+        if (!cfg.IsDeviceEnrolled || string.IsNullOrWhiteSpace(cfg.BaseUrl))
+            throw new InvalidOperationException("请先配置服务地址并完成本机设备绑定后再轮换密钥。");
+
+        DeviceIdentity current = Volatile.Read(ref _identity);
+        (EdgeRotateDeviceOutcome outcome, DeviceIdentity? committed) = await WindowsDeviceKeyRotator.RotateAsync(
+            _keyRotationOrchestrator, current, cfg.BaseUrl, AppLocalState.GetDataDir(), reason, ct).ConfigureAwait(false);
+        if (outcome.Ok && committed is not null)
+        {
+            Interlocked.Exchange(ref _identity, committed);
+            ResetCachedState();
+            await RefreshAsync(ct).ConfigureAwait(false);
+        }
+        return outcome;
+    }
+
     private ECDsa GetDeviceEcdsaPrivateKey() =>
-        _identity.Certificate.GetECDsaPrivateKey()
+        Volatile.Read(ref _identity).Certificate.GetECDsaPrivateKey()
         ?? throw new InvalidOperationException("Local device identity does not expose an ECDSA P-256 private key.");
 
     private void SetLastError(string error)
