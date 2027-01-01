@@ -47,6 +47,7 @@ private data class EdgeDeviceListResponseDto(
     val subject: String? = null,
     val devices: List<EdgeEnrolledDeviceRecord> = emptyList(),
     val error: String? = null,
+    val retryAfterSec: Int? = null,
 )
 
 @Serializable
@@ -77,6 +78,7 @@ data class EdgeDeviceListOutcome(
     val subject: String? = null,
     val devices: List<EdgeEnrolledDeviceRecord> = emptyList(),
     val error: String? = null,
+    val retryAfterSec: Int? = null,
 )
 
 data class EdgeRevokeOutcome(
@@ -89,6 +91,7 @@ data class EdgeRevokeOutcome(
 data class EdgeDirectoryHttpRawResponse(
     val statusCode: Int,
     val bodyText: String,
+    val retryAfterSec: Int? = null,
 )
 
 fun interface EdgeDirectoryHttpTransport {
@@ -147,12 +150,14 @@ class EdgeAccountDirectoryClient(
         val resp = transport.execute("GET", endpoint, headers, null)
         val dto = parseOrNull(resp.bodyText, EdgeDeviceListResponseDto.serializer())
         val ok = resp.statusCode in 200..299 && (dto?.ok == true)
+        val retryAfterSec = dto?.retryAfterSec?.takeIf { it > 0 } ?: resp.retryAfterSec?.takeIf { it > 0 }
         return EdgeDeviceListOutcome(
             statusCode = resp.statusCode,
             ok = ok,
             subject = dto?.subject,
             devices = dto?.devices.orEmpty(),
             error = if (ok) null else resolveError(resp.statusCode, dto != null, dto?.error),
+            retryAfterSec = if (ok) null else retryAfterSec,
         )
     }
 
@@ -327,11 +332,12 @@ class EdgeAccountDirectoryClient(
                     conn.outputStream.use { it.write(bodyBytes) }
                 }
                 val code = conn.responseCode
+                val retryAfterSec = conn.getHeaderField("Retry-After")?.trim()?.toIntOrNull()?.takeIf { it > 0 }
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
                 val text = stream?.use {
                     EdgeEnrollmentHttpClient.readBoundedUtf8(it, EdgeEnrollmentHttpClient.MAX_RESPONSE_BODY_BYTES)
                 }.orEmpty()
-                EdgeDirectoryHttpRawResponse(code, text)
+                EdgeDirectoryHttpRawResponse(code, text, retryAfterSec)
             } finally {
                 conn.disconnect()
             }

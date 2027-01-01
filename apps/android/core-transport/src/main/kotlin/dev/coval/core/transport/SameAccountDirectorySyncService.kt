@@ -10,6 +10,7 @@ data class SameAccountDirectorySnapshot(
     val subject: String?,
     val reconciliation: AccountTrustReconciliationResult?,
     val error: String? = null,
+    val retryAfterSec: Int? = null,
 )
 
 /**
@@ -73,6 +74,7 @@ class SameAccountDirectorySyncService(
                 subject = listOutcome.subject,
                 reconciliation = null,
                 error = listOutcome.error ?: "http_${listOutcome.statusCode}",
+                retryAfterSec = listOutcome.retryAfterSec,
             )
         }
 
