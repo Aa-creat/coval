@@ -26,6 +26,16 @@ class PqcRuntimeProviderRegistryTest {
             ByteArray(32) { (it + 1).toByte() }
     }
 
+    private class StubIdentityKeyProvider(
+        override val algorithm: IdentityKeyAlgorithm,
+    ) : IdentityKeyProvider {
+        private val spki = ByteArray(32) { (it + 7).toByte() }
+        override val deviceId: String = IdentityKeyAlgorithm.computeDeviceId(spki)
+        override fun exportSubjectPublicKeyInfo(): ByteArray = spki.copyOf()
+        override fun signData(data: ByteArray): ByteArray = ByteArray(16) { 0x5A }
+        override fun verifyData(data: ByteArray, signature: ByteArray): Boolean = true
+    }
+
     @Test
     fun buildLocalCapabilitiesReflectsProbedMlDsaAndMlKemSupport() {
         val fullPqc = PqcRuntimeProviderRegistry(
@@ -76,6 +86,51 @@ class PqcRuntimeProviderRegistryTest {
         assertEquals(CryptoCapabilitiesCodec.IDENTITY_ML_DSA_87, hybrid.identityAlg)
         assertEquals(CryptoCapabilitiesCodec.KEM_X25519_MLKEM768, hybrid.kemSuite)
         assertTrue(hybrid.isHybridPqc)
+
+        // Asymmetric probe: ML-DSA only (no ML-KEM-768).
+        val dsaOnly = PqcRuntimeProviderRegistry(
+            mlDsaProbe = { true },
+            mlKem768Probe = { false },
+        )
+        val dsaOnlySupport = dsaOnly.probeSupport()
+        assertTrue(dsaOnlySupport.mlDsaSupported)
+        assertFalse(dsaOnlySupport.mlKem768Supported)
+        assertTrue(dsaOnlySupport.anyPqcSupported)
+        val dsaOnlyCaps = dsaOnly.buildLocalCapabilities()
+        assertEquals(
+            listOf(
+                CryptoCapabilitiesCodec.IDENTITY_ML_DSA_87,
+                CryptoCapabilitiesCodec.IDENTITY_ML_DSA_65,
+                CryptoCapabilitiesCodec.IDENTITY_ES256,
+            ),
+            dsaOnlyCaps.identityAlgs,
+        )
+        assertEquals(
+            listOf(CryptoCapabilitiesCodec.KEM_X25519, CryptoCapabilitiesCodec.KEM_P256),
+            dsaOnlyCaps.kemSuites,
+        )
+
+        // Asymmetric probe: ML-KEM-768 only (no ML-DSA).
+        val kemOnly = PqcRuntimeProviderRegistry(
+            mlDsaProbe = { false },
+            mlKem768Probe = { true },
+            mlKemFactory = { StubMlKem768() },
+        )
+        val kemOnlySupport = kemOnly.probeSupport()
+        assertFalse(kemOnlySupport.mlDsaSupported)
+        assertTrue(kemOnlySupport.mlKem768Supported)
+        assertTrue(kemOnlySupport.anyPqcSupported)
+        val kemOnlyCaps = kemOnly.buildLocalCapabilities()
+        assertEquals(listOf(CryptoCapabilitiesCodec.IDENTITY_ES256), kemOnlyCaps.identityAlgs)
+        assertEquals(
+            listOf(
+                CryptoCapabilitiesCodec.KEM_X25519_MLKEM768,
+                CryptoCapabilitiesCodec.KEM_P256_MLKEM768,
+                CryptoCapabilitiesCodec.KEM_X25519,
+                CryptoCapabilitiesCodec.KEM_P256,
+            ),
+            kemOnlyCaps.kemSuites,
+        )
     }
 
     @Test
@@ -124,6 +179,25 @@ class PqcRuntimeProviderRegistryTest {
             threw87 = true
         }
         assertTrue(threw87)
+
+        // Positive mlDsaProbe branch: preferPqcWhenAuto = false keeps ES256;
+        // preferPqcWhenAuto = true auto-provisions ML_DSA_65.
+        val requestedAlgs = mutableListOf<IdentityKeyAlgorithm>()
+        val withDsa = PqcRuntimeProviderRegistry(
+            mlDsaProbe = { true },
+            mlKem768Probe = { false },
+            mlDsaFactory = { alg ->
+                requestedAlgs.add(alg)
+                StubIdentityKeyProvider(alg)
+            },
+        )
+        val keepClassical = withDsa.createIdentityProvider(requested = null, preferPqcWhenAuto = false)
+        assertEquals(IdentityKeyAlgorithm.ES256, keepClassical.algorithm)
+        assertTrue(requestedAlgs.isEmpty())
+
+        val autoPqc = withDsa.createIdentityProvider(requested = null, preferPqcWhenAuto = true)
+        assertEquals(IdentityKeyAlgorithm.ML_DSA_65, autoPqc.algorithm)
+        assertEquals(listOf(IdentityKeyAlgorithm.ML_DSA_65), requestedAlgs)
     }
 
     @Test
@@ -207,5 +281,22 @@ class PqcRuntimeProviderRegistryTest {
 
         assertTrue(result.applied)
         assertTrue(trustStore.isTrusted(newKey.deviceId))
+
+        // Positive mlDsaProbe branch: dispatches ML-DSA-65/87 to mlDsaVerifier and rejects ES256/unknown.
+        val verifiedAlgs = mutableListOf<IdentityKeyAlgorithm>()
+        val withDsa = PqcRuntimeProviderRegistry(
+            mlDsaProbe = { true },
+            mlKem768Probe = { false },
+            mlDsaVerifier = { alg, _, _, _ ->
+                verifiedAlgs.add(alg)
+                true
+            },
+        )
+        val pqcVerifier = withDsa.createRotationVerifier()
+        assertTrue(pqcVerifier.verify(IdentityRotationCodec.ALG_ML_DSA_65, ByteArray(16), ByteArray(8), ByteArray(8)))
+        assertTrue(pqcVerifier.verify(IdentityRotationCodec.ALG_ML_DSA_87, ByteArray(16), ByteArray(8), ByteArray(8)))
+        assertFalse(pqcVerifier.verify(IdentityRotationCodec.ALG_ES256, ByteArray(16), ByteArray(8), ByteArray(8)))
+        assertFalse(pqcVerifier.verify("UNKNOWN-ALG", ByteArray(16), ByteArray(8), ByteArray(8)))
+        assertEquals(listOf(IdentityKeyAlgorithm.ML_DSA_65, IdentityKeyAlgorithm.ML_DSA_87), verifiedAlgs)
     }
 }

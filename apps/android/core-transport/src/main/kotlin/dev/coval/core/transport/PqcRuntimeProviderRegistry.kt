@@ -31,6 +31,12 @@ class PqcRuntimeProviderRegistry(
     private val mlKemFactory: () -> QuickPairPqcKemProvider = {
         JcaMlKem768Provider(provider)
     },
+    private val mlDsaFactory: (IdentityKeyAlgorithm) -> IdentityKeyProvider = { alg ->
+        JcaMlDsaIdentityKeyProvider.createEphemeral(alg, provider)
+    },
+    private val mlDsaVerifier: (IdentityKeyAlgorithm, ByteArray, ByteArray, ByteArray) -> Boolean = { alg, spkiDer, message, signature ->
+        JcaMlDsaIdentityKeyProvider.verifyWithSpki(alg, spkiDer, message, signature, provider)
+    },
 ) {
     fun probeSupport(): PqcRuntimeSupport = PqcRuntimeSupport(
         mlDsaSupported = mlDsaProbe(),
@@ -87,7 +93,11 @@ class PqcRuntimeProviderRegistry(
     /**
      * Creates an ephemeral [IdentityKeyProvider]. Fails closed with [UnsupportedOperationException]
      * if a post-quantum algorithm is explicitly requested on a runtime without ML-DSA support;
-     * gracefully falls back to `ES256` when [requested] is `null`.
+     * gracefully falls back to `ES256` when [requested] is `null`. When auto-selecting PQC
+     * ([preferPqcWhenAuto] is `true`), intentionally defaults to `ML_DSA_65` (NIST Category 3)
+     * to minimize key/signature overhead on mobile and Edge handshakes while
+     * [buildLocalCapabilities] still advertises `ML-DSA-87` first for peers that explicitly
+     * negotiate Category 5 (symmetric with Windows `PqcRuntimeProviderRegistry.cs`).
      */
     fun createIdentityProvider(
         requested: IdentityKeyAlgorithm? = null,
@@ -95,7 +105,9 @@ class PqcRuntimeProviderRegistry(
     ): IdentityKeyProvider {
         if (requested == null) {
             return if (preferPqcWhenAuto && mlDsaProbe()) {
-                JcaMlDsaIdentityKeyProvider.createEphemeral(IdentityKeyAlgorithm.ML_DSA_65, provider)
+                // Intentionally default auto-provisioning to ML-DSA-65 (smaller key/signature footprint);
+                // callers needing NIST Category 5 request IdentityKeyAlgorithm.ML_DSA_87 explicitly.
+                mlDsaFactory(IdentityKeyAlgorithm.ML_DSA_65)
             } else {
                 EcdsaP256IdentityKeyProvider.createEphemeral()
             }
@@ -127,7 +139,7 @@ class PqcRuntimeProviderRegistry(
                 if (!mlDsaProbe()) {
                     false
                 } else {
-                    JcaMlDsaIdentityKeyProvider.verifyWithSpki(parsedAlg, spkiDer, message, signature, provider)
+                    mlDsaVerifier(parsedAlg, spkiDer, message, signature)
                 }
             } else {
                 false
@@ -140,7 +152,7 @@ class PqcRuntimeProviderRegistry(
                 "Identity key algorithm '${alg.wireName}' is not supported on this runtime.",
             )
         }
-        return JcaMlDsaIdentityKeyProvider.createEphemeral(alg, provider)
+        return mlDsaFactory(alg)
     }
 
     companion object {
