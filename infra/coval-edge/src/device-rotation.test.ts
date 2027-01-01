@@ -128,10 +128,7 @@ describe("POST /v1/devices/rotate — zero-downtime dual-proof device key rotati
     const enrollRes = await worker.fetch(
       new Request(`${ORIGIN}/v1/enroll`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Cf-Access-Jwt-Assertion": jwt,
-        },
+        headers: { "Content-Type": "application/json", "Cf-Access-Jwt-Assertion": jwt },
         body: JSON.stringify(await oldDev.buildEnrollBody(nowMs, "11".repeat(16), "Workstation")),
       }),
       env,
@@ -142,10 +139,7 @@ describe("POST /v1/devices/rotate — zero-downtime dual-proof device key rotati
     const bearerRes = await worker.fetch(
       new Request(`${ORIGIN}/v1/devices/rotate`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: "Bearer legacy-bearer",
-        },
+        headers: { "Content-Type": "application/json", Authorization: "Bearer legacy-bearer" },
         body: "{}",
       }),
       env,
@@ -155,13 +149,7 @@ describe("POST /v1/devices/rotate — zero-downtime dual-proof device key rotati
 
     // 3. Rotate oldDev -> newDev with dual-PoP body + oldDev outer PoP headers
     const rotateNonce = "22".repeat(16);
-    const transcript = buildDeviceRotateTranscript(
-      oldDev.deviceId,
-      newDev.deviceId,
-      "ES256",
-      nowMs,
-      rotateNonce,
-    );
+    const transcript = buildDeviceRotateTranscript(oldDev.deviceId, newDev.deviceId, "ES256", nowMs, rotateNonce);
     const rotateBody = JSON.stringify({
       oldDeviceId: oldDev.deviceId,
       newDeviceId: newDev.deviceId,
@@ -172,13 +160,7 @@ describe("POST /v1/devices/rotate — zero-downtime dual-proof device key rotati
       oldPopSignatureB64Url: await oldDev.signRaw(transcript),
       newPopSignatureB64Url: await newDev.signRaw(transcript),
     });
-    const rotateHeaders = await oldDev.signHeaders(
-      "POST",
-      "/v1/devices/rotate",
-      rotateBody,
-      nowMs,
-      "33".repeat(16),
-    );
+    const rotateHeaders = await oldDev.signHeaders("POST", "/v1/devices/rotate", rotateBody, nowMs, "33".repeat(16));
     const rotateRes = await worker.fetch(
       new Request(`${ORIGIN}/v1/devices/rotate`, {
         method: "POST",
@@ -189,11 +171,7 @@ describe("POST /v1/devices/rotate — zero-downtime dual-proof device key rotati
     );
     assert.equal(rotateRes.status, 200);
     const rotatedJson = (await rotateRes.json()) as {
-      ok: boolean;
-      oldDeviceId: string;
-      newDeviceId: string;
-      alg: string;
-      record: { label?: string; subject: string };
+      ok: boolean; oldDeviceId: string; newDeviceId: string; alg: string; record: { label?: string; subject: string };
     };
     assert.equal(rotatedJson.ok, true);
     assert.equal(rotatedJson.oldDeviceId, oldDev.deviceId);
@@ -223,13 +201,14 @@ describe("POST /v1/devices/rotate — zero-downtime dual-proof device key rotati
   it("supports ES256 -> ML-DSA-65 PQC migration via pluggable pqcVerifier and allows rotation at maxDevicesPerSubject", async () => {
     const nowMs = Date.now();
     const oldDev = await createEs256Device();
-    const pqcSpki = new Uint8Array([0x30, 0x82, 0x07, 0xb2, 0x01, 0x02, 0x03, 0x04]);
+    // Realistic ML-DSA-87 sizes (2614B SPKI + 4627B sigs) to also prove >16 KiB Worker body cap (32 KiB)
+    const pqcSpki = new Uint8Array(2614).fill(0x87);
     const pqcDeviceId = await sha256Hex(pqcSpki);
     const pqcSpkiB64 = toB64(pqcSpki);
-    const pqcSigBytes = new Uint8Array([0xde, 0xad, 0xbe, 0xef, 0x65]);
+    const pqcSigBytes = new Uint8Array(4627).fill(0x65);
 
     const pqcVerifier: PqcPopVerifier = (alg, spki, _transcript, sig) =>
-      alg === "ML-DSA-65" &&
+      (alg === "ML-DSA-65" || alg === "ML-DSA-87") &&
       spki.byteLength === pqcSpki.byteLength &&
       sig.byteLength === pqcSigBytes.byteLength &&
       sig[4] === 0x65;
@@ -265,39 +244,52 @@ describe("POST /v1/devices/rotate — zero-downtime dual-proof device key rotati
       nowMs,
       nonce,
     );
-    const rotateRes = await doInst.fetch(
-      new Request(`${ORIGIN}/internal/devices/rotate`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Coval-Subject": "user-pqc",
-          "X-Coval-Device-Id": oldDev.deviceId,
-        },
-        body: JSON.stringify({
-          oldDeviceId: oldDev.deviceId,
-          newDeviceId: pqcDeviceId,
-          newAlg: "ML-DSA-65",
-          newDevicePubKeyB64: pqcSpkiB64,
-          timestampMs: nowMs,
-          nonceHex: nonce,
-          oldPopSignatureB64Url: await oldDev.signRaw(transcript),
-          newPopSignatureB64Url: toB64Url(pqcSigBytes),
-          label: "Phone-PQC",
-          reason: "pqc_migration",
-        }),
+    const env: Env = {
+      WAKE_GATE_DO: createStubDoNamespace(),
+      SIGNAL_BOX_DO: createStubDoNamespace(),
+      DEVICE_REGISTRY_DO: createMemoryDoNamespace(doInst),
+    };
+    const body1 = JSON.stringify({
+      oldDeviceId: oldDev.deviceId, newDeviceId: pqcDeviceId, newAlg: "ML-DSA-65",
+      newDevicePubKeyB64: pqcSpkiB64, timestampMs: nowMs, nonceHex: nonce,
+      oldPopSignatureB64Url: await oldDev.signRaw(transcript), newPopSignatureB64Url: toB64Url(pqcSigBytes),
+      label: "Phone-PQC", reason: "pqc_migration",
+    });
+    const hdr1 = await oldDev.signHeaders("POST", "/v1/devices/rotate", body1, nowMs, "78".repeat(16));
+    const rotateRes = await worker.fetch(
+      new Request(`${ORIGIN}/v1/devices/rotate`, {
+        method: "POST", headers: { "Content-Type": "application/json", ...hdr1 }, body: body1,
       }),
+      env,
     );
     assert.equal(rotateRes.status, 200);
-    const body = (await rotateRes.json()) as {
-      ok: boolean;
-      newDeviceId: string;
-      alg: string;
-      record: { label?: string };
-    };
+    const body = (await rotateRes.json()) as { ok: boolean; newDeviceId: string; alg: string; record: { label?: string } };
     assert.equal(body.ok, true);
     assert.equal(body.newDeviceId, pqcDeviceId);
     assert.equal(body.alg, "ML-DSA-65");
     assert.equal(body.record.label, "Phone-PQC");
+    const pqcSpki2 = new Uint8Array(2614).fill(0x88);
+    const pqcId2 = await sha256Hex(pqcSpki2);
+    const body2 = JSON.stringify({
+      oldDeviceId: pqcDeviceId, newDeviceId: pqcId2, newAlg: "ML-DSA-87",
+      newDevicePubKeyB64: toB64(pqcSpki2), timestampMs: nowMs, nonceHex: "79".repeat(16),
+      oldPopSignatureB64Url: toB64Url(pqcSigBytes), newPopSignatureB64Url: toB64Url(pqcSigBytes),
+    });
+    assert.ok(new TextEncoder().encode(body2).byteLength > 16 * 1024, "ML-DSA-87 rotation body exceeds 16 KiB");
+    const rotate87 = await worker.fetch(
+      new Request(`${ORIGIN}/v1/devices/rotate`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Coval-Device-Id": pqcDeviceId, "X-Coval-Key-Alg": "ML-DSA-65",
+          "X-Coval-Timestamp": String(nowMs), "X-Coval-Nonce": "7a".repeat(16),
+          "X-Coval-Signature": toB64Url(pqcSigBytes),
+        },
+        body: body2,
+      }),
+      env,
+    );
+    assert.equal(rotate87.status, 200);
   });
 
   it("rejects tampered new PoP, mismatched oldDeviceId binding, duplicate newDeviceId, and rolls back on storage failure", async () => {

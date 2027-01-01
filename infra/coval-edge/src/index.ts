@@ -82,6 +82,7 @@ const DECIMAL_INT_RE = /^\d+$/;
 const MAX_TICKET_BODY_BYTES = 4 * 1024;
 const MAX_WAKE_BODY_BYTES = 8 * 1024;
 const MAX_QUICK_PAIR_BODY_BYTES = 16 * 1024;
+const MAX_DEVICE_ROTATE_BODY_BYTES = 32 * 1024;
 const MAX_SIGNAL_BODY_BYTES = 20 * 1024;
 const MAX_DEFAULT_POP_BODY_BYTES = 20 * 1024;
 const UTF8_DECODER = new TextDecoder();
@@ -89,7 +90,8 @@ const UTF8_DECODER = new TextDecoder();
 function maxBodyBytesForPath(pathname: string): number {
   if (pathname === "/v1/ticket/issue") return MAX_TICKET_BODY_BYTES;
   if (pathname === "/v1/wake") return MAX_WAKE_BODY_BYTES;
-  if (isQuickPairPath(pathname) || isDeviceRotationPath(pathname)) return MAX_QUICK_PAIR_BODY_BYTES;
+  if (isQuickPairPath(pathname)) return MAX_QUICK_PAIR_BODY_BYTES;
+  if (isDeviceRotationPath(pathname)) return MAX_DEVICE_ROTATE_BODY_BYTES;
   if (pathname.startsWith("/v1/signal/")) return MAX_SIGNAL_BODY_BYTES;
   return MAX_DEFAULT_POP_BODY_BYTES;
 }

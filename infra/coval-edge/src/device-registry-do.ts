@@ -55,7 +55,7 @@ export interface DeviceRegistryDOOptions {
 }
 
 const STORAGE_KEY_DEVICES = "devices_v1";
-const DEFAULT_MAX_BODY_BYTES = 32 * 1024;
+const DEFAULT_MAX_BODY_BYTES = 64 * 1024;
 
 /**
  * Durable Object storing per-user enrolled device public keys (ES256 / PQC ML-DSA)
