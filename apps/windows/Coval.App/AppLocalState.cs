@@ -3,6 +3,7 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 using Coval.Core.Security;
+using Coval.Core.Session;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -37,61 +38,27 @@ internal static class AppLocalState
     public static AppSettings LoadSettings()
     {
         string path = Path.Combine(GetDataDir(), "settings.txt");
-        string backdrop = "mica";
-        ElementTheme theme = ElementTheme.Default;
-        int winX = int.MinValue, winY = int.MinValue, winW = 1060, winH = 720;
-        bool paneOpen = true;
-        string lastPage = "devices";
-        float tintOp = 0.25f, lumOp = 0.55f;
-        if (!File.Exists(path))
+        AppSettingsData data = File.Exists(path)
+            ? AppSettingsCodec.Parse(File.ReadAllLines(path))
+            : AppSettingsCodec.CreateDefault();
+        ElementTheme theme = data.ThemeMode switch
         {
-            return new AppSettings(backdrop, theme, winX, winY, winW, winH, paneOpen, lastPage, tintOp, lumOp);
-        }
-
-        foreach (string line in File.ReadAllLines(path))
-        {
-            int sep = line.IndexOf('=');
-            if (sep <= 0) continue;
-            string key = line[..sep].Trim();
-            string val = line[(sep + 1)..].Trim();
-            switch (key)
-            {
-                case "backdrop" when val is "mica" or "mica_alt" or "acrylic":
-                    backdrop = val;
-                    break;
-                case "theme":
-                    theme = val switch
-                    {
-                        "light" => ElementTheme.Light,
-                        "dark" => ElementTheme.Dark,
-                        _ => ElementTheme.Default
-                    };
-                    break;
-                case "win_x" when int.TryParse(val, out int x): winX = x; break;
-                case "win_y" when int.TryParse(val, out int y): winY = y; break;
-                case "win_w" when int.TryParse(val, out int w) && w >= 640 && w <= 3840: winW = w; break;
-                case "win_h" when int.TryParse(val, out int h) && h >= 480 && h <= 2160: winH = h; break;
-                case "pane_open" when bool.TryParse(val, out bool po): paneOpen = po; break;
-                case "last_page" when val is "devices" or "features" or "settings": lastPage = val; break;
-                case "tint_opacity" when float.TryParse(val, System.Globalization.CultureInfo.InvariantCulture, out float t): tintOp = Math.Clamp(t, 0f, 1f); break;
-                case "luminosity_opacity" when float.TryParse(val, System.Globalization.CultureInfo.InvariantCulture, out float l): lumOp = Math.Clamp(l, 0f, 1f); break;
-            }
-        }
-        return new AppSettings(backdrop, theme, winX, winY, winW, winH, paneOpen, lastPage, tintOp, lumOp);
+            "light" => ElementTheme.Light,
+            "dark" => ElementTheme.Dark,
+            _ => ElementTheme.Default
+        };
+        return new AppSettings(
+            data.BackdropMode, theme, data.WindowX, data.WindowY, data.WindowWidth,
+            data.WindowHeight, data.IsPaneOpen, data.LastPageTag, data.TintOpacity, data.LuminosityOpacity);
     }
 
     public static void SaveSettings(AppSettings s)
     {
         string path = Path.Combine(GetDataDir(), "settings.txt");
         string themeStr = s.ThemeMode switch { ElementTheme.Light => "light", ElementTheme.Dark => "dark", _ => "default" };
-        List<string> lines =
-        [
-            $"backdrop={s.BackdropMode}", $"theme={themeStr}", $"win_w={s.WindowWidth}", $"win_h={s.WindowHeight}",
-            $"pane_open={s.IsPaneOpen}", $"last_page={s.LastPageTag}",
-            $"tint_opacity={s.TintOpacity.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)}",
-            $"luminosity_opacity={s.LuminosityOpacity.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)}"
-        ];
-        if (s.WindowX > -10000 && s.WindowY > -10000) { lines.Add($"win_x={s.WindowX}"); lines.Add($"win_y={s.WindowY}"); }
+        List<string> lines = AppSettingsCodec.Serialize(new AppSettingsData(
+            s.BackdropMode, themeStr, s.WindowX, s.WindowY, s.WindowWidth,
+            s.WindowHeight, s.IsPaneOpen, s.LastPageTag, s.TintOpacity, s.LuminosityOpacity));
         File.WriteAllLines(path, lines);
     }
 
@@ -111,11 +78,6 @@ internal static class AppLocalState
 
     public static (string Ip, IPAddress? Broadcast) ResolvePhysicalLanIpv4()
     {
-        string[] virtualHints =
-        [
-            "vEthernet", "WSL", "Hyper-V", "VMware", "VirtualBox",
-            "Docker", "Tailscale", "ZeroTier", "TAP", "TUN", "Clash", "Mihomo", "Meta"
-        ];
         string? fallbackIp = null;
         IPAddress? fallbackBcast = null;
 
@@ -127,8 +89,7 @@ internal static class AppLocalState
             {
                 continue;
             }
-            string desc = $"{ni.Name} {ni.Description}";
-            if (virtualHints.Any(h => desc.Contains(h, StringComparison.OrdinalIgnoreCase))) continue;
+            if (AppSettingsCodec.IsVirtualAdapterDescription($"{ni.Name} {ni.Description}")) continue;
 
             IPInterfaceProperties props = ni.GetIPProperties();
             bool hasGateway = props.GatewayAddresses.Any(g =>
@@ -139,24 +100,13 @@ internal static class AppLocalState
                 if (ip.Address.AddressFamily != AddressFamily.InterNetwork || IPAddress.IsLoopback(ip.Address)) continue;
                 string ipStr = ip.Address.ToString();
                 if (ipStr.StartsWith("169.254.", StringComparison.Ordinal)) continue;
-                IPAddress? bcast = ComputeSubnetBroadcast(ip.Address, ip.IPv4Mask);
+                IPAddress? bcast = AppSettingsCodec.ComputeSubnetBroadcast(ip.Address, ip.IPv4Mask);
                 if (hasGateway) return (ipStr, bcast);
                 fallbackIp ??= ipStr;
                 fallbackBcast ??= bcast;
             }
         }
         return (fallbackIp ?? "127.0.0.1", fallbackBcast);
-    }
-
-    private static IPAddress? ComputeSubnetBroadcast(IPAddress address, IPAddress? mask)
-    {
-        if (mask is null) return null;
-        byte[] ipBytes = address.GetAddressBytes();
-        byte[] maskBytes = mask.GetAddressBytes();
-        if (ipBytes.Length != 4 || maskBytes.Length != 4) return null;
-        byte[] bcast = new byte[4];
-        for (int i = 0; i < 4; i++) bcast[i] = (byte)(ipBytes[i] | ~maskBytes[i]);
-        return new IPAddress(bcast);
     }
 
     public static ElementTheme CurrentEffectiveTheme { get; set; } = ElementTheme.Default;
