@@ -20,11 +20,6 @@ interface SignalSlot {
   answerBlob?: string;
 }
 
-interface HibernatableWebSocket extends WebSocket {
-  serializeAttachment?(attachment: unknown): void;
-  deserializeAttachment?(): unknown;
-}
-
 export interface DOStateLike {
   storage: {
     get?<T = unknown>(key: string): Promise<T | undefined>;
@@ -51,10 +46,9 @@ export class SignalBoxDO {
 
   private writeSocketMeta(ws: WebSocket, meta: SocketMeta): void {
     this.socketMeta.set(ws, meta);
-    const hibernatable = ws as HibernatableWebSocket;
-    if (typeof hibernatable.serializeAttachment === "function") {
+    if (typeof ws.serializeAttachment === "function") {
       try {
-        hibernatable.serializeAttachment(meta);
+        ws.serializeAttachment(meta);
       } catch {
         // Fallback to in-memory WeakMap when attachment serialization is unsupported.
       }
@@ -66,10 +60,9 @@ export class SignalBoxDO {
     if (cached) {
       return cached;
     }
-    const hibernatable = ws as HibernatableWebSocket;
-    if (typeof hibernatable.deserializeAttachment === "function") {
+    if (typeof ws.deserializeAttachment === "function") {
       try {
-        const raw = hibernatable.deserializeAttachment() as Partial<SocketMeta> | null | undefined;
+        const raw = ws.deserializeAttachment() as Partial<SocketMeta> | null | undefined;
         if (raw && raw.mode === "signal" && (raw.role === "offer" || raw.role === "answer")) {
           const parsed: SocketMeta = { mode: "signal", role: raw.role };
           this.socketMeta.set(ws, parsed);
