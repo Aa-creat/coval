@@ -153,7 +153,7 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
         EdgeRelaySettings cfg = EdgeSettingsStore.Load();
         if (string.IsNullOrWhiteSpace(cfg.BaseUrl))
         {
-            ClearCachedState();
+            ResetCachedState();
             return null;
         }
 
@@ -309,7 +309,7 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
             if (isSelf)
             {
                 EdgeSettingsStore.Save(cfg with { AccountEmail = string.Empty, IsDeviceEnrolled = false });
-                ClearCachedState();
+                ResetCachedState();
             }
             else
             {
@@ -320,7 +320,7 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
         else if (isSelf && outcome.StatusCode is 401 or 403 or 404)
         {
             EdgeSettingsStore.Save(cfg with { AccountEmail = string.Empty, IsDeviceEnrolled = false });
-            ClearCachedState();
+            ResetCachedState();
         }
         return outcome;
     }
@@ -335,8 +335,17 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
         StateChanged?.Invoke();
     }
 
-    private void ClearCachedState()
+    public void ReleasePromptedRequest(string requestId)
     {
+        if (!string.IsNullOrWhiteSpace(requestId)) _promptedRequestIds.TryRemove(requestId, out _);
+    }
+
+    public void ResetCachedState()
+    {
+        foreach (CancellationTokenSource cts in _inFlightQuickPairs.Values)
+        {
+            try { cts.Cancel(); } catch { }
+        }
         lock (_stateLock)
         {
             _lastDirectory = null;

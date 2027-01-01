@@ -171,6 +171,34 @@ internal static class QuickPairUiHelper
         };
     }
 
+    private static readonly SemaphoreSlim ConsentDialogGate = new(1, 1);
+
+    public static async Task TryShowIncomingConsentDialogAsync(
+        Func<bool> isWindowVisible,
+        Func<XamlRoot?> getXamlRoot,
+        WindowsQuickPairRuntime runtime,
+        QuickPairIncomingPrompt prompt)
+    {
+        await ConsentDialogGate.WaitAsync();
+        try
+        {
+            if (!isWindowVisible() || getXamlRoot() is not XamlRoot root)
+            {
+                runtime.ReleasePromptedRequest(prompt.RequestId);
+                return;
+            }
+            await ShowIncomingConsentDialogAsync(root, runtime, prompt);
+        }
+        catch
+        {
+            runtime.ReleasePromptedRequest(prompt.RequestId);
+        }
+        finally
+        {
+            ConsentDialogGate.Release();
+        }
+    }
+
     public static async Task ShowIncomingConsentDialogAsync(
         XamlRoot xamlRoot,
         WindowsQuickPairRuntime runtime,
@@ -197,7 +225,16 @@ internal static class QuickPairUiHelper
             XamlRoot = xamlRoot
         };
 
-        ContentDialogResult res = await dialog.ShowAsync();
+        ContentDialogResult res;
+        try
+        {
+            res = await dialog.ShowAsync();
+        }
+        catch
+        {
+            runtime.ReleasePromptedRequest(prompt.RequestId);
+            return;
+        }
         try
         {
             if (res == ContentDialogResult.Primary)

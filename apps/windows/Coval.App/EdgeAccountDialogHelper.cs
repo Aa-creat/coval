@@ -103,6 +103,7 @@ internal static class EdgeAccountDialogHelper
             };
             try { EdgeSettingsStore.Save(updated); }
             catch (Exception ex) { statusText.Text = $"保存失败（凭据加密异常）：{ex.Message}"; return; }
+            if (urlChanged) runtime?.ResetCachedState();
             tokenBox.Password = string.Empty;
             tokenBox.PlaceholderText = string.IsNullOrEmpty(updated.IssueToken) ? EmptyTokenPlaceholder : SavedTokenPlaceholder;
             statusText.Text = string.IsNullOrEmpty(trimmedUrl) ? "已清空并切回纯局域网模式" : "已保存自托管配置";
@@ -136,10 +137,12 @@ internal static class EdgeAccountDialogHelper
         var clearBtn = new Button { Content = "清空停用" };
         clearBtn.Click += (_, _) =>
         {
+            try { EdgeSettingsStore.Save(new EdgeRelaySettings(string.Empty, string.Empty, localStandbyToggle.IsOn)); }
+            catch (Exception ex) { statusText.Text = $"清空失败：{ex.Message}"; return; }
+            runtime?.ResetCachedState();
             urlBox.Text = string.Empty;
             tokenBox.Password = string.Empty;
             tokenBox.PlaceholderText = EmptyTokenPlaceholder;
-            EdgeSettingsStore.Save(new EdgeRelaySettings(string.Empty, string.Empty, localStandbyToggle.IsOn));
             statusText.Text = "已清空并切回纯局域网模式";
             RebuildAccountSection();
         };
