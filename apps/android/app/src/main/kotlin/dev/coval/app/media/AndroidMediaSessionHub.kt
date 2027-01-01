@@ -349,91 +349,37 @@ object AndroidMediaSessionHub {
         dx: Float = 0f, dy: Float = 0f,
         x: Float = 0f, y: Float = 0f,
         coordSpace: String? = null
-    ): String {
-        val payload = JSONObject().apply {
-            put("kind", kind)
-            if (code != 0) put("code", code)
-            if (down) put("down", true)
-            if (dx != 0f) put("dx", dx.toDouble())
-            if (dy != 0f) put("dy", dy.toDouble())
-            if (coordSpace != null || kind == "mouse_abs" || x != 0f || y != 0f) {
-                put("x", x.toDouble())
-                put("y", y.toDouble())
-            }
-            if (coordSpace != null) put("coordSpace", coordSpace)
-            put("seq", SystemClock.elapsedRealtimeNanos())
-        }
-        return JSONObject().apply {
-            put("v", 5)
-            put("id", "inp-${SystemClock.elapsedRealtimeNanos()}")
-            put("monoMs", SystemClock.elapsedRealtime())
-            put("type", "input_event")
-            put("payload", payload)
-        }.toString()
-    }
+    ): String = MediaEnvelopeBuilder.buildInputEnvelope(
+        kind = kind,
+        code = code,
+        down = down,
+        dx = dx,
+        dy = dy,
+        x = x,
+        y = y,
+        coordSpace = coordSpace,
+        seq = SystemClock.elapsedRealtimeNanos(),
+        idNanos = SystemClock.elapsedRealtimeNanos(),
+        monoMs = SystemClock.elapsedRealtime()
+    )
 
     private val imeInputSeq = AtomicLong(0L)
 
-    fun buildImeCommitEnvelope(text: String, monoMs: Long = SystemClock.elapsedRealtime()): String {
-        val seq = imeInputSeq.incrementAndGet()
-        val payload = JSONObject().apply {
-            put("castSessionId", "cast")
-            put("inputSeq", seq)
-            put("text", text)
-        }
-        return JSONObject().apply {
-            put("v", 5)
-            put("id", "imec-$seq")
-            put("monoMs", monoMs)
-            put("type", "ime_commit")
-            put("payload", payload)
-        }.toString()
-    }
+    fun buildImeCommitEnvelope(text: String, monoMs: Long = SystemClock.elapsedRealtime()): String =
+        MediaEnvelopeBuilder.buildImeCommitEnvelope(text, imeInputSeq.incrementAndGet(), monoMs)
 
     fun buildImeKeyEnvelope(
         key: String,
         mods: List<String>? = null,
         monoMs: Long = SystemClock.elapsedRealtime()
-    ): String {
-        val seq = imeInputSeq.incrementAndGet()
-        val payload = JSONObject().apply {
-            put("castSessionId", "cast")
-            put("inputSeq", seq)
-            put("key", key)
-            if (!mods.isNullOrEmpty()) put("mods", org.json.JSONArray(mods))
-        }
-        return JSONObject().apply {
-            put("v", 5)
-            put("id", "imek-$seq")
-            put("monoMs", monoMs)
-            put("type", "ime_key")
-            put("payload", payload)
-        }.toString()
-    }
+    ): String = MediaEnvelopeBuilder.buildImeKeyEnvelope(key, mods, imeInputSeq.incrementAndGet(), monoMs)
 
-    fun buildSignalEnvelope(signal: RtcSignalPayload): String {
-        val payload = JSONObject().apply {
-            put("sessionId", signal.sessionId)
-            put("kind", signal.kind)
-            signal.sdp?.let { put("sdp", it) }
-            signal.candidate?.let { put("candidate", it) }
-            signal.mid?.let { put("mid", it) }
-            signal.windowId?.let { put("windowId", it) }
-            signal.streamEpoch?.let { put("streamEpoch", it) }
-            signal.srttMs?.let { put("srttMs", it) }
-            signal.bitrateBps?.let { put("bitrateBps", it) }
-            signal.accepted?.let { put("accepted", it) }
-            signal.error?.let { put("error", it) }
-            signal.useFront?.let { put("useFront", it) }
-        }
-        return JSONObject().apply {
-            put("v", 5)
-            put("id", "rtc-${SystemClock.elapsedRealtimeNanos()}")
-            put("monoMs", SystemClock.elapsedRealtime())
-            put("type", "rtc_signal")
-            put("payload", payload)
-        }.toString()
-    }
+    fun buildSignalEnvelope(signal: RtcSignalPayload): String =
+        MediaEnvelopeBuilder.buildSignalEnvelope(
+            signal = signal,
+            idNanos = SystemClock.elapsedRealtimeNanos(),
+            monoMs = SystemClock.elapsedRealtime()
+        )
 
     private fun updateState(peerId: String, sessionId: String, bitrateBps: Int, srttMs: Double) {
         if (peerId == activeCastPeerId) {
