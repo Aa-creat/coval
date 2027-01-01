@@ -146,20 +146,21 @@ class PqcRuntimeProviderRegistryTest {
         )
         assertNotNull(withKem.tryCreateQuickPairPqcKem())
 
+        val requestId = "0123456789abcdef0123456789abcdef"
         val aliceId = "a".repeat(64)
         val bobId = "b".repeat(64)
         withKem.createQuickPairKeyExchange().use { initiator ->
             withKem.createQuickPairKeyExchange().use { responder ->
                 val offer = initiator.createOffer(QuickPairKeyDerivation.ALG_X25519_ML_KEM_768)
                 val answer = responder.respond(
-                    requestId = "req-01",
+                    requestId = requestId,
                     alg = QuickPairKeyDerivation.ALG_X25519_ML_KEM_768,
                     callerDeviceId = aliceId,
                     localDeviceId = bobId,
                     callerEphemeralPubKeyB64 = offer.callerEphemeralPubKeyB64,
                 )
                 val initiatorSecret = initiator.completeInitiator(
-                    requestId = "req-01",
+                    requestId = requestId,
                     alg = QuickPairKeyDerivation.ALG_X25519_ML_KEM_768,
                     localDeviceId = aliceId,
                     peerDeviceId = bobId,
