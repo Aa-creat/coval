@@ -29,15 +29,21 @@ public sealed class LanTlsSessionTransport : ISessionTransport
     public SslProtocols NegotiatedProtocol { get; }
     public TlsCipherSuite NegotiatedCipherSuite { get; }
     public string NegotiatedTlsSummary { get; }
+    public TlsHandshakeSnapshot NegotiatedTlsSnapshot { get; }
+    public string NegotiatedBlackBoxLine { get; }
 
     public static string FormatNegotiatedTlsSummary(SslProtocols protocol, TlsCipherSuite cipherSuite) =>
         $"{protocol}/{cipherSuite}";
+
+    public string FormatBlackBoxTlsLine(string role) =>
+        TlsHandshakeTelemetry.FormatBlackBoxLine(NegotiatedTlsSnapshot, role);
 
     private LanTlsSessionTransport(
         TcpClient tcpClient,
         SslStream sslStream,
         TransportLinkKind linkKind,
-        byte[] remoteSpkiFp)
+        byte[] remoteSpkiFp,
+        string handshakeRole)
     {
         _tcpClient = tcpClient;
         _sslStream = sslStream;
@@ -48,6 +54,12 @@ public sealed class LanTlsSessionTransport : ISessionTransport
         NegotiatedProtocol = sslStream.SslProtocol;
         NegotiatedCipherSuite = sslStream.NegotiatedCipherSuite;
         NegotiatedTlsSummary = FormatNegotiatedTlsSummary(NegotiatedProtocol, NegotiatedCipherSuite);
+        NegotiatedTlsSnapshot = TlsHandshakeTelemetry.FromSslProtocol(
+            NegotiatedProtocol,
+            NegotiatedCipherSuite,
+            peerDeviceId: PeerDeviceId);
+        TlsHandshakeTelemetry.EnsureTls13(NegotiatedTlsSnapshot);
+        NegotiatedBlackBoxLine = TlsHandshakeTelemetry.FormatBlackBoxLine(NegotiatedTlsSnapshot, handshakeRole);
     }
 
     public static async Task<LanTlsSessionTransport> ConnectAsync(
@@ -94,7 +106,7 @@ public sealed class LanTlsSessionTransport : ISessionTransport
             {
                 throw new AuthenticationException("Remote peer did not present a valid certificate.");
             }
-            return new LanTlsSessionTransport(tcp, ssl, linkKind, capturedRemoteFp);
+            return new LanTlsSessionTransport(tcp, ssl, linkKind, capturedRemoteFp, handshakeRole: "lan-client");
         }
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
@@ -150,7 +162,7 @@ public sealed class LanTlsSessionTransport : ISessionTransport
             {
                 throw new AuthenticationException("Client did not present a valid mTLS certificate.");
             }
-            return new LanTlsSessionTransport(acceptedClient, ssl, linkKind, capturedRemoteFp);
+            return new LanTlsSessionTransport(acceptedClient, ssl, linkKind, capturedRemoteFp, handshakeRole: "lan-server");
         }
         catch
         {
