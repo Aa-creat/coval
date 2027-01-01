@@ -26,14 +26,12 @@ public sealed class CvdtDataClientPool : IDisposable
     private readonly CvdtSessionRegistry _registry;
     private readonly ConcurrentDictionary<string, List<CvdtPooledConn>> _peerConns = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, object> _peerConnLocks = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<BlockCacheKey, Task<CvdtReadResult>> _inflightReads = new();
+    private readonly ConcurrentDictionary<CvdtBlockCacheKey, Task<CvdtReadResult>> _inflightReads = new();
     private readonly ConcurrentDictionary<string, VfsSeqTracker> _seqTrackers = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<uint, CvdtPooledConn>> _activePrefetchStreams = new(StringComparer.Ordinal);
     private readonly VfsQosGate _qosGate = new(maxTotal: 6, reservedInteractive: 2);
-    private readonly LinkedList<BlockCacheEntry> _lruList = new();
-    private readonly Dictionary<BlockCacheKey, LinkedListNode<BlockCacheEntry>> _lruMap = new();
+    private readonly CvdtBlockLruCache _ramCache = new(MaxCacheBlocks);
     private readonly VfsDiskBlockCache _diskCache;
-    private readonly object _cacheLock = new();
     private readonly CancellationTokenSource _poolCts = new();
     private int _nextStreamId = 1; // Odd IDs for initiator
 
@@ -225,14 +223,7 @@ public sealed class CvdtDataClientPool : IDisposable
 
     public void InvalidatePath(string peerId, string posixPath)
     {
-        lock (_cacheLock)
-        {
-            var toRemove = _lruMap.Keys.Where(k => k.PeerId == peerId && k.PosixPath == posixPath).ToList();
-            foreach (BlockCacheKey k in toRemove)
-            {
-                if (_lruMap.Remove(k, out var node)) _lruList.Remove(node);
-            }
-        }
+        _ramCache.InvalidatePath(peerId, posixPath);
         _diskCache.InvalidatePath(peerId, posixPath);
     }
 
@@ -256,14 +247,14 @@ public sealed class CvdtDataClientPool : IDisposable
     private Task<CvdtReadResult> ReadBlockSingleflightAsync(
         string peerId, string posixPath, long blockIndex, int blockSize, long knownSize, long knownMtimeMs, ushort priority, CancellationToken ct)
     {
-        var key = new BlockCacheKey(peerId, posixPath, knownSize, knownMtimeMs, blockIndex);
-        if (TryGetCache(key, out byte[]? cached, out bool cachedEof))
+        var key = new CvdtBlockCacheKey(peerId, posixPath, knownSize, knownMtimeMs, blockIndex);
+        if (_ramCache.TryGet(key, out byte[]? cached, out bool cachedEof))
         {
             return Task.FromResult(new CvdtReadResult(true, CovalFsError.Ok, cached!, cachedEof));
         }
         if (_diskCache.TryGet(peerId, posixPath, knownSize, knownMtimeMs, blockIndex, out byte[] diskData, out bool diskEof))
         {
-            PutCache(key, diskData, diskEof);
+            _ramCache.Put(key, diskData, diskEof);
             return Task.FromResult(new CvdtReadResult(true, CovalFsError.Ok, diskData, diskEof));
         }
 
@@ -271,7 +262,7 @@ public sealed class CvdtDataClientPool : IDisposable
         return ct.CanBeCanceled ? shared.WaitAsync(ct) : shared;
     }
 
-    private async Task<CvdtReadResult> FetchAndCacheBlockAsync(BlockCacheKey key, int blockSize, ushort priority, CancellationToken ct)
+    private async Task<CvdtReadResult> FetchAndCacheBlockAsync(CvdtBlockCacheKey key, int blockSize, ushort priority, CancellationToken ct)
     {
         long pathVer = _diskCache.GetPathVersion(key.PeerId, key.PosixPath);
         try
@@ -279,7 +270,7 @@ public sealed class CvdtDataClientPool : IDisposable
             CvdtReadResult res = await ExecuteRawReadWithRetryAsync(key.PeerId, key.PosixPath, key.BlockIndex * blockSize, blockSize, priority, ct).ConfigureAwait(false);
             if (res.Ok && _diskCache.GetPathVersion(key.PeerId, key.PosixPath) == pathVer)
             {
-                PutCache(key, res.Data, res.Eof);
+                _ramCache.Put(key, res.Data, res.Eof);
                 _diskCache.Put(key.PeerId, key.PosixPath, key.FileSize, key.MtimeMs, key.BlockIndex, res.Data, res.Eof, pathVer);
             }
             return res;
@@ -394,46 +385,5 @@ public sealed class CvdtDataClientPool : IDisposable
 
     private uint NextStreamId() => (uint)(Interlocked.Add(ref _nextStreamId, 2) & 0x7FFFFFFF);
 
-    private bool TryGetCache(BlockCacheKey key, out byte[]? data, out bool eof)
-    {
-        lock (_cacheLock)
-        {
-            if (_lruMap.TryGetValue(key, out var node))
-            {
-                _lruList.Remove(node);
-                _lruList.AddFirst(node);
-                data = node.Value.Data;
-                eof = node.Value.Eof;
-                return true;
-            }
-        }
-        data = null;
-        eof = false;
-        return false;
-    }
-
-    private void PutCache(BlockCacheKey key, byte[] data, bool eof)
-    {
-        lock (_cacheLock)
-        {
-            if (_lruMap.TryGetValue(key, out var existing))
-            {
-                _lruList.Remove(existing);
-                _lruMap.Remove(key);
-            }
-            var node = _lruList.AddFirst(new BlockCacheEntry(key, data, eof));
-            _lruMap[key] = node;
-            while (_lruList.Count > MaxCacheBlocks)
-            {
-                var last = _lruList.Last!;
-                _lruList.RemoveLast();
-                _lruMap.Remove(last.Value.Key);
-            }
-        }
-    }
-
     public void Dispose() { _poolCts.Cancel(); foreach (string peerId in _peerConns.Keys.ToList()) ClosePeer(peerId); _qosGate.Dispose(); }
-
-    private readonly record struct BlockCacheKey(string PeerId, string PosixPath, long FileSize, long MtimeMs, long BlockIndex);
-    private sealed record BlockCacheEntry(BlockCacheKey Key, byte[] Data, bool Eof);
 }
