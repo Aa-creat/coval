@@ -108,3 +108,13 @@
   1. 校验 `oldDeviceId == 已鉴权设备`、`oldDeviceId != newDeviceId`、`newDeviceId == sha256Hex(newSpkiBytes)`、`|now - timestampMs| <= 60_000` 及 `newDeviceId` 未被占用；
   2. 分别使用旧公钥与新公钥验证 `oldPopSignatureB64Url` 与 `newPopSignatureB64Url`（支持 `ES256` 原生 WebCrypto 及 `ML-DSA-65`/`ML-DSA-87` 可插拔 `pqcVerifier`）；
   3. 在单次 `enqueueMutation` 事务中将旧设备标记为 `revoked`（保留审计记录且永不复活）并写入新设备记录（继承原 `subject` 与默认 `label`）；持久化失败时内存态完整回滚并返回 `500 storage_persist_failed`；成功后旧密钥立即失效（后续 PoP 请求返回 `403 device_revoked`），新密钥立即可用于全部 Edge 端点。
+
+### 2.9 浏览器一键登录 PKCE 回调注册（`GET /v1/auth/enroll/start` & `POST /v1/auth/enroll/complete`，#116）
+- **定位**：实现 Windows 与 Android 全程免粘贴令牌的 Cloudflare Access 浏览器登录注册闭环。
+- **`GET /v1/auth/enroll/start`**（由 Cloudflare Access 保护）：
+  - 查询参数：`response_type=code`、`redirect_uri`（严格白名单：`http://127.0.0.1:<port>/cb` 或 `coval://edge-enroll`，禁止外域、路径穿越、查询串与片段）、`state`、`code_challenge`（43–128 位 Base64Url）、`code_challenge_method=S256`、可选 `device_id`（64 位十六进制）。
+  - 鉴权：优先读取 `Cf-Access-Jwt-Assertion` 请求头，回退读取浏览器自动携带的 `CF_Authorization` Cookie，并执行完整 JWKS 验签。
+  - 签发：在 `DeviceRegistryDO` 内存态生成 32 字节随机一次性 `code`（仅保存 SHA-256 哈希、120s TTL、永不落盘），返回 `302 Found` 跳转至 `<redirect_uri>?code=<code>&state=<state>`（附 `Cache-Control: no-store` 与 `Referrer-Policy: no-referrer`）。
+- **`POST /v1/auth/enroll/complete`**（无需 Access JWT 请求头，凭 PKCE + 硬件私钥 PoP 证明）：
+  - 请求体：`{ code, codeVerifier, redirectUri, deviceId, alg, devicePubKeyB64, timestampMs, nonceHex, popSignatureB64Url, label? }`。
+  - 校验：首次查询即原子烧毁 `code`（防重放与暴力猜测），校验未过期、`redirectUri` 完全匹配、`S256(codeVerifier) == codeChallenge`（恒定时间）、可选 `device_id` 绑定以及 `coval-enroll-v5` 硬件私钥持有证明，通过后原子写入 `DeviceRegistryDO`。

@@ -172,51 +172,47 @@ internal static class EdgeAccountDialogHelper
         TextBlock statusText,
         Action rebuild)
     {
-        var jwtBox = new PasswordBox
+        CancellationTokenSource? browserAuthCts = null;
+        Button browserLoginBtn = AppLocalState.CreatePrimaryButton("一键浏览器登录授权");
+        var cancelBrowserBtn = new Button { Content = "取消等待", Visibility = Visibility.Collapsed };
+        cancelBrowserBtn.Click += (_, _) =>
         {
-            Header = "Cloudflare Access 一次性令牌（Cf-Access-Jwt-Assertion，绝不落盘）",
-            PlaceholderText = "浏览器完成登录后粘贴一次性访问令牌"
+            try { browserAuthCts?.Cancel(); } catch { }
         };
-        var openBrowserBtn = new Button { Content = "打开浏览器登录授权" };
-        openBrowserBtn.Click += (_, _) =>
-        {
-            if (!IsHttpsUrl(urlBox.Text.Trim(), out Uri? uri))
-            {
-                statusText.Text = "请先填写有效的 https:// 服务地址";
-                return;
-            }
-            try
-            {
-                Process.Start(new ProcessStartInfo($"{uri!.AbsoluteUri.TrimEnd('/')}/v1/enroll") { UseShellExecute = true });
-                statusText.Text = "已在系统浏览器打开登录授权页，完成后将令牌粘贴至下方即可绑定本机公钥。";
-            }
-            catch (Exception ex) { statusText.Text = $"无法打开浏览器：{ex.Message}"; }
-        };
-
-        Button enrollBtn = AppLocalState.CreatePrimaryButton("绑定此设备");
-        enrollBtn.Click += async (_, _) =>
+        browserLoginBtn.Click += async (_, _) =>
         {
             string u = urlBox.Text.Trim();
-            string jwt = jwtBox.Password.Trim();
             if (!IsHttpsUrl(u, out _)) { statusText.Text = "请先填写有效的 https:// 服务地址"; return; }
-            if (string.IsNullOrEmpty(jwt)) { statusText.Text = "请先粘贴 Cloudflare Access 登录令牌"; return; }
-            enrollBtn.IsEnabled = false;
-            statusText.Text = "正在通过本机不可导出密钥签名并注册设备…";
+            browserLoginBtn.IsEnabled = false;
+            cancelBrowserBtn.Visibility = Visibility.Visible;
+            browserAuthCts = new CancellationTokenSource();
+            statusText.Text = "正在拉起系统浏览器完成 Cloudflare Access 登录并自动绑定本机公钥…";
             try
             {
-                EdgeEnrollOutcome outcome = await runtime.EnrollWithAccessJwtAsync(u, jwt);
-                jwtBox.Password = string.Empty;
+                EdgeEnrollOutcome outcome = await runtime.EnrollWithBrowserCallbackAsync(
+                    u,
+                    authorizeUrl => Process.Start(new ProcessStartInfo(authorizeUrl) { UseShellExecute = true }),
+                    browserAuthCts.Token);
                 statusText.Text = outcome.Ok
                     ? $"设备绑定成功（{outcome.Alg}），后续后台请求将自动使用单设备 PoP 鉴权。"
                     : $"设备绑定失败（HTTP {outcome.StatusCode}）：{outcome.Error}";
                 rebuild();
             }
-            catch (Exception ex) { statusText.Text = $"设备绑定异常：{ex.Message}"; }
-            finally { enrollBtn.IsEnabled = true; }
+            catch (OperationCanceledException)
+            {
+                statusText.Text = "已取消等待浏览器登录回调。";
+            }
+            catch (Exception ex) { statusText.Text = $"浏览器登录授权异常：{ex.Message}"; }
+            finally
+            {
+                browserAuthCts?.Dispose();
+                browserAuthCts = null;
+                browserLoginBtn.IsEnabled = true;
+                cancelBrowserBtn.Visibility = Visibility.Collapsed;
+            }
         };
 
-        host.Children.Add(jwtBox);
-        host.Children.Add(UiLayoutHelpers.CreateFlowGroup([openBrowserBtn, enrollBtn], maxPerRow: 2));
+        host.Children.Add(UiLayoutHelpers.CreateFlowGroup([browserLoginBtn, cancelBrowserBtn], maxPerRow: 2));
     }
 
     private static void BuildEnrolledAccountControls(

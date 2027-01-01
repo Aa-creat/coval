@@ -45,9 +45,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.coval.app.network.AndroidBrowserEnrollController
 import dev.coval.app.network.AndroidQuickPairRuntime
+import dev.coval.app.network.BrowserEnrollPhase
 import dev.coval.app.ui.theme.CovalShapeTokens
-import dev.coval.core.transport.EdgeAccessAuthFlow
 import dev.coval.core.transport.EdgeDoorbellClient
 import dev.coval.core.transport.QuickPairUiPresenter
 import kotlinx.coroutines.Dispatchers
@@ -61,12 +62,14 @@ fun EdgeAccountDialog(onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     val initial = remember { EdgeRelayConfigStore.load(context) }
     val qpState by AndroidQuickPairRuntime.state.collectAsState()
+    val browserEnrollState by AndroidBrowserEnrollController.status.collectAsState()
+    val waitingBrowser = browserEnrollState.phase == BrowserEnrollPhase.WAITING_CALLBACK ||
+        browserEnrollState.phase == BrowserEnrollPhase.COMPLETING
 
     var baseUrl by remember { mutableStateOf(initial.baseUrl) }
-    // Security: never pre-fill decrypted legacy token or persist transient Cloudflare Access JWT.
+    // Security: never pre-fill decrypted legacy token.
     var savedToken by remember { mutableStateOf(initial.issueToken) }
     var tokenInput by remember { mutableStateOf("") }
-    var transientJwtInput by remember { mutableStateOf("") }
     var localStandbyEnabled by remember { mutableStateOf(initial.localStandbyListenerEnabled) }
     var busy by remember { mutableStateOf(false) }
     var statusText by remember {
@@ -179,7 +182,8 @@ fun EdgeAccountDialog(onDismiss: () -> Unit) {
                         enabled = !busy,
                         shape = CovalShapeTokens.LargeIncreased,
                         onClick = {
-                            baseUrl = ""; savedToken = ""; tokenInput = ""; transientJwtInput = ""
+                            baseUrl = ""; savedToken = ""; tokenInput = ""
+                            AndroidBrowserEnrollController.cancelPending()
                             runCatching {
                                 EdgeRelayConfigStore.save(
                                     context,
@@ -239,33 +243,50 @@ fun EdgeAccountDialog(onDismiss: () -> Unit) {
                             text = if (qpState.isDeviceEnrolled) {
                                 "已注册本机（${qpState.accountEmail.ifBlank { "同账号已就绪" }}）· 指纹 ${QuickPairUiPresenter.formatShortFingerprint(AndroidQuickPairRuntime.localDeviceId)}"
                             } else {
-                                "打开浏览器完成 Cloudflare Access 登录，粘贴一次性 Access JWT 完成硬件密钥注册（仅本次使用，绝不落盘）。"
+                                "点击下方按钮在系统浏览器完成 Cloudflare Access 登录，完成后自动回调绑定本机硬件密钥（全程无需粘贴令牌）。"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        browserEnrollState.message?.let { msg ->
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (browserEnrollState.phase == BrowserEnrollPhase.FAILED) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                            )
+                        }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilledTonalButton(
-                                enabled = !busy,
+                            Button(
+                                enabled = !busy && !waitingBrowser,
                                 shape = CovalShapeTokens.LargeIncreased,
                                 onClick = {
                                     val target = baseUrl.trim()
                                     if (!target.startsWith("https://", ignoreCase = true)) {
                                         statusText = "请先填写有效的 https:// 服务地址"
-                                        return@FilledTonalButton
+                                        return@Button
                                     }
                                     runCatching {
-                                        val authSession = EdgeAccessAuthFlow.createSession(
-                                            edgeBaseUrl = target,
-                                            redirectUri = EdgeAccessAuthFlow.ANDROID_APP_LINK_REDIRECT_URI,
-                                            nowMonoMs = System.nanoTime() / 1_000_000L,
-                                            deviceId = AndroidQuickPairRuntime.localDeviceId,
+                                        val authSession = AndroidBrowserEnrollController.startSession(
+                                            baseUrl = target,
+                                            localDeviceId = AndroidQuickPairRuntime.localDeviceId,
                                         )
                                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authSession.authorizeUrl)))
-                                        statusText = "已在浏览器打开登录页，完成后请粘贴一次性 Access JWT"
-                                    }.onFailure { e -> statusText = "无法打开浏览器：${e.message ?: "请检查地址格式"}" }
+                                    }.onFailure { e ->
+                                        AndroidBrowserEnrollController.cancelPending()
+                                        statusText = "无法打开浏览器：${e.message ?: "请检查地址格式"}"
+                                    }
                                 },
-                            ) { Text("打开浏览器登录") }
+                            ) { Text(if (qpState.isDeviceEnrolled) "重新浏览器登录授权" else "一键浏览器登录授权") }
+                            if (waitingBrowser) {
+                                OutlinedButton(
+                                    shape = CovalShapeTokens.LargeIncreased,
+                                    onClick = { AndroidBrowserEnrollController.cancelPending() },
+                                ) { Text("取消等待") }
+                            }
                             if (qpState.isDeviceEnrolled) {
                                 OutlinedButton(
                                     enabled = !busy,
@@ -283,42 +304,6 @@ fun EdgeAccountDialog(onDismiss: () -> Unit) {
                                 ) { Text("刷新账号设备") }
                             }
                         }
-                        OutlinedTextField(
-                            value = transientJwtInput,
-                            onValueChange = { transientJwtInput = it },
-                            label = { Text("一次性 Cloudflare Access JWT") },
-                            placeholder = { Text("仅用于本次 /v1/enroll 注册，不会保存") },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Button(
-                            enabled = !busy && transientJwtInput.isNotBlank(),
-                            shape = CovalShapeTokens.LargeIncreased,
-                            onClick = {
-                                val target = baseUrl.trim()
-                                if (!target.startsWith("https://", ignoreCase = true)) {
-                                    statusText = "请先填写有效的 https:// 服务地址"
-                                    return@Button
-                                }
-                                val jwt = transientJwtInput.trim()
-                                transientJwtInput = ""
-                                busy = true
-                                statusText = "正在向服务注册本机硬件公钥…"
-                                scope.launch {
-                                    val outcome = withContext(Dispatchers.IO) {
-                                        runCatching { AndroidQuickPairRuntime.enrollWithAccessJwt(context, target, jwt) }
-                                            .getOrElse { e -> dev.coval.core.transport.EdgeDirectoryEnrollOutcome(statusCode = 0, ok = false, error = e.message) }
-                                    }
-                                    busy = false
-                                    statusText = if (outcome.ok) {
-                                        "设备注册成功，已启用每设备硬件密钥鉴权与同账号发现"
-                                    } else {
-                                        "注册失败：${outcome.error ?: "状态码 ${outcome.statusCode}"}"
-                                    }
-                                }
-                            },
-                        ) { Text("完成设备注册") }
 
                         val accountDevices = qpState.directory?.reconciliation?.devices.orEmpty()
                         if (accountDevices.isNotEmpty()) {

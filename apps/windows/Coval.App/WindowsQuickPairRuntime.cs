@@ -127,6 +127,55 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
         catch (OperationCanceledException) { }
     }
 
+    public async Task<EdgeEnrollOutcome> EnrollWithBrowserCallbackAsync(
+        string baseUrl,
+        Action<string> openAuthorizeUrl,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(openAuthorizeUrl);
+        string cleanBaseUrl = baseUrl.Trim();
+        using var listener = new LoopbackAuthCallbackListener();
+        EdgeAccessAuthSession session = EdgeAccessAuthFlow.CreateSession(
+            edgeBaseUrl: cleanBaseUrl,
+            redirectUri: listener.RedirectUri,
+            nowMonoMs: Environment.TickCount64,
+            deviceId: _identity.DeviceId);
+
+        openAuthorizeUrl(session.AuthorizeUrl);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token, ct);
+        linkedCts.CancelAfter(TimeSpan.FromMilliseconds(EdgeAccessAuthFlow.DefaultSessionTtlMs));
+        EdgeAccessCallbackResult callback = await listener
+            .WaitForCallbackAsync(session, () => Environment.TickCount64, linkedCts.Token)
+            .ConfigureAwait(false);
+        if (!callback.IsSuccess || string.IsNullOrWhiteSpace(callback.AuthorizationCode) || string.IsNullOrWhiteSpace(callback.CodeVerifier))
+        {
+            string err = callback.ErrorCode ?? callback.Status.ToString();
+            SetLastError(err);
+            return new EdgeEnrollOutcome(StatusCode: 400, Ok: false, Error: err);
+        }
+
+        using var browserClient = new EdgeBrowserEnrollClient();
+        using ECDsa key = GetDeviceEcdsaPrivateKey();
+        EdgeEnrollOutcome outcome = await browserClient.CompleteEs256Async(
+            baseUrl: cleanBaseUrl,
+            authorizationCode: callback.AuthorizationCode,
+            codeVerifier: callback.CodeVerifier,
+            redirectUri: listener.RedirectUri,
+            deviceIdentityKey: key,
+            deviceLabel: Environment.MachineName,
+            ct: linkedCts.Token).ConfigureAwait(false);
+        if (!outcome.Ok)
+        {
+            SetLastError(outcome.Error ?? $"http_{outcome.StatusCode}");
+            return outcome;
+        }
+
+        EdgeRelaySettings current = EdgeSettingsStore.Load();
+        EdgeSettingsStore.Save(current with { BaseUrl = cleanBaseUrl, IsDeviceEnrolled = true });
+        await RefreshAsync(ct).ConfigureAwait(false);
+        return outcome;
+    }
+
     public async Task<EdgeEnrollOutcome> EnrollWithAccessJwtAsync(string baseUrl, string transientAccessJwt, CancellationToken ct = default)
     {
         using ECDsa key = GetDeviceEcdsaPrivateKey();

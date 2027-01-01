@@ -120,6 +120,14 @@ object AndroidQuickPairRuntime {
         }
     }
 
+    fun markEnrolledAndRefresh(context: Context, baseUrl: String) {
+        val ctx = context.applicationContext
+        val current = EdgeRelayConfigStore.load(ctx)
+        EdgeRelayConfigStore.save(ctx, current.copy(baseUrl = baseUrl.trim(), isDeviceEnrolled = true))
+        _state.update { it.copy(isDeviceEnrolled = true, lastError = null) }
+        refreshNow(ctx)
+    }
+
     fun enrollWithAccessJwt(
         context: Context,
         baseUrl: String,
