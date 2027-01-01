@@ -164,7 +164,7 @@ object UsbHandshakeRunner {
             )
             liveRef = client
             client.use { live ->
-                var peerId = live.peer.remoteDeviceId
+                var peerId = live.peer.remoteDeviceId; var currentSpkiDer = live.peer.remoteSpkiDer
                 if (userInitiated) {
                     userDisconnectedPeers.remove(peerId)
                 }
@@ -324,12 +324,12 @@ object UsbHandshakeRunner {
                             val ctx = AndroidTrustStore.appContextOrNull()
                             if (ctx != null && AndroidTrustStore.isTrusted(ctx, peerId)) {
                                 val rot = dev.coval.app.security.AndroidIdentityRotationRuntime.handleIncomingRotate(
-                                    ctx, env.optJSONObject("payload")?.toString().orEmpty(), peerId, live.peer.remoteSpkiDer,
+                                    ctx, env.optJSONObject("payload")?.toString().orEmpty(), peerId, currentSpkiDer,
                                 )
                                 live.sendControlJson(envelopeRaw("identity_rotate_ack", rot.ackPayloadJson, replyTo = env.optString("id")))
                                 val newId = rot.result.newDeviceId
                                 if (rot.result.applied && !newId.isNullOrBlank()) {
-                                    val oldId = peerId; peerId = newId; connectedPeerId = newId
+                                    val oldId = peerId; peerId = newId; connectedPeerId = newId; rot.result.newSpkiDer?.takeIf { it.isNotEmpty() }?.let { currentSpkiDer = it }
                                     if (activeClients.remove(oldId, live)) activeClients[peerId] = live
                                     AndroidSynergyHub.unregisterSender(oldId, synergySender)
                                     CvdtDataClientPool.unregisterEndpoint(oldId, cvdtCreds)

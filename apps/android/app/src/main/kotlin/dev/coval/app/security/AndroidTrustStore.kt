@@ -186,14 +186,13 @@ object AndroidTrustStore {
         if (normOld.length != 64 || normNew.length != 64 || normOld == normNew) return false
         if (isRevoked(context, normOld) || isRevoked(context, normNew)) return false
         val existing = loadAll(context)
+        if (existing.any { it.deviceId.equals(normNew, ignoreCase = true) }) return false
         val oldPeer = existing.firstOrNull { it.deviceId.equals(normOld, ignoreCase = true) } ?: return false
         val rotated = oldPeer.copy(
             deviceId = normNew,
             deviceName = displayName?.takeIf { it.isNotBlank() } ?: oldPeer.deviceName,
         )
-        val updated = existing.filterNot {
-            it.deviceId.equals(normOld, ignoreCase = true) || it.deviceId.equals(normNew, ignoreCase = true)
-        } + rotated
+        val updated = existing.filterNot { it.deviceId.equals(normOld, ignoreCase = true) } + rotated
         persistPeers(context, updated)
         return true
     }

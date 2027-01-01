@@ -126,4 +126,65 @@ public sealed class LanTlsIdentityRotationE2ETests
         Assert.True(trust.IsTrusted(peerOld.DeviceId));
         Assert.False(trust.IsTrusted(peerNew.DeviceId));
     }
+
+    [Fact]
+    public void HandleIdentityRotateRollsBackTrustStoreOnPersistFailureAndSupportsChainedRotation()
+    {
+        using var peer1 = DeviceIdentity.Generate("Peer-1");
+        using var peer2 = DeviceIdentity.Generate("Peer-2");
+        using var peer3 = DeviceIdentity.Generate("Peer-3");
+        using var serverId = DeviceIdentity.Generate("Server");
+
+        var trust = new TrustStore();
+        string secretHex = Convert.ToHexStringLower(SHA256.HashData("coval-rollback-secret"u8));
+        trust.Trust(peer1.DeviceId, "Peer-1", 1_000, secretHex);
+        var mgr = new PeerSessionManager(serverId, trust, "Server", platform: "windows");
+
+        long nowUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        using ECDsa k1 = peer1.Certificate.GetECDsaPrivateKey()!;
+        using ECDsa k2 = peer2.Certificate.GetECDsaPrivateKey()!;
+        using ECDsa k3 = peer3.Certificate.GetECDsaPrivateKey()!;
+        byte[] spki1 = peer1.Certificate.PublicKey.ExportSubjectPublicKeyInfo();
+
+        IdentityRotationPayload rot1 = IdentityRotationCodec.CreateSignedEs256Rotation(
+            k1, k2, nowUnixMs, "11112222333344445555666677778888");
+        ControlEnvelope env1 = mgr.CreateEnvelope(
+            PeerCryptoControlHandler.IdentityRotateEnvelopeType, rot1,
+            CovalJsonContext.Default.IdentityRotationPayload, monoMs: 2_000);
+
+        // 1. Persist throws -> TrustStore rolls back, ACK is rejected, nonce is not burned.
+        IdentityRotateControlOutcome failed = mgr.HandleIdentityRotateEnvelope(
+            env1, peer1.DeviceId, spki1, nowUnixMs, nowMonoMs: 2_050,
+            persistTrustStore: () => throw new IOException("disk full"));
+        Assert.False(failed.Result.Applied);
+        Assert.Equal("trust_store_persist_failed", failed.Result.ErrorCode);
+        IdentityRotateAckPayload failedAck = QrPairUriCodec.FromJsonElement(failed.AckEnvelope.Payload, CovalJsonContext.Default.IdentityRotateAckPayload);
+        Assert.False(failedAck.Accepted);
+        Assert.True(trust.IsTrusted(peer1.DeviceId));
+        Assert.False(trust.IsTrusted(peer2.DeviceId));
+        Assert.Equal(secretHex, trust.ListTrusted().Single(p => p.DeviceId == peer1.DeviceId).PairSecretHex);
+
+        // 2. Retry succeeds when persist succeeds and returns NewSpkiDer for chained same-connection rotation.
+        bool persisted = false;
+        IdentityRotateControlOutcome ok1 = mgr.HandleIdentityRotateEnvelope(
+            env1, peer1.DeviceId, spki1, nowUnixMs, nowMonoMs: 2_100,
+            persistTrustStore: () => persisted = true);
+        Assert.True(ok1.Result.Applied, ok1.Result.ErrorCode);
+        Assert.True(persisted);
+        Assert.NotNull(ok1.Result.NewSpkiDer);
+        Assert.NotEmpty(ok1.Result.NewSpkiDer!);
+
+        // 3. Second rotation on the same connection using ok1.Result.NewSpkiDer succeeds.
+        IdentityRotationPayload rot2 = IdentityRotationCodec.CreateSignedEs256Rotation(
+            k2, k3, nowUnixMs, "9999aaaabbbbccccddddeeeeffff0000");
+        ControlEnvelope env2 = mgr.CreateEnvelope(
+            PeerCryptoControlHandler.IdentityRotateEnvelopeType, rot2,
+            CovalJsonContext.Default.IdentityRotationPayload, monoMs: 2_200);
+        IdentityRotateControlOutcome ok2 = mgr.HandleIdentityRotateEnvelope(
+            env2, peer2.DeviceId, ok1.Result.NewSpkiDer!, nowUnixMs, nowMonoMs: 2_250);
+        Assert.True(ok2.Result.Applied, ok2.Result.ErrorCode);
+        Assert.False(trust.IsTrusted(peer2.DeviceId));
+        Assert.True(trust.IsTrusted(peer3.DeviceId));
+        Assert.Equal(secretHex, trust.ListTrusted().Single(p => p.DeviceId == peer3.DeviceId).PairSecretHex);
+    }
 }

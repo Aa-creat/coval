@@ -356,7 +356,7 @@ internal sealed class LanHubEngine : IDisposable
         Func<Task> ensureHeartbeat, Func<Task> awaitHeartbeat, Action<string> onPeerIdRotated)
     {
         CancellationToken connCt = connCts.Token;
-        bool synergyRegistered = false;
+        bool synergyRegistered = false; byte[] currentSpkiDer = transport.RemoteSpkiDer;
         void EnsureTrustedSynergy()
         {
             if (!synergyRegistered && _trustStore.IsTrusted(peerId))
@@ -384,15 +384,15 @@ internal sealed class LanHubEngine : IDisposable
                 else if (env.Type == "unpair") { _trustStore.Revoke(peerId); AppLocalState.SaveTrustStore(_trustStore); WanAutoDialCoordinator.CloseWanSession(peerId); _synergyHub.ForceUnmountPeer(peerId); break; }
                 else if (env.Type == PeerCryptoControlHandler.IdentityRotateEnvelopeType && _trustStore.IsTrusted(peerId))
                 {
-                    var rot = _sessionMgr.HandleIdentityRotateEnvelope(env, peerId, transport.RemoteSpkiDer, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), MonotonicClock.NowMs());
-                    await transport.SendControlAsync(rot.AckEnvelope, connCt);
+                    var rot = _sessionMgr.HandleIdentityRotateEnvelope(env, peerId, currentSpkiDer, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), MonotonicClock.NowMs(), () => AppLocalState.SaveTrustStore(_trustStore));
                     if (rot.Result.Applied && !string.IsNullOrEmpty(rot.Result.NewDeviceId))
                     {
                         string oldId = peerId; peerId = rot.Result.NewDeviceId; onPeerIdRotated(peerId);
-                        AppLocalState.SaveTrustStore(_trustStore);
+                        if (rot.Result.NewSpkiDer is { Length: > 0 } nextSpki) currentSpkiDer = nextSpki;
                         lock (_activePeerLinks) { if (_activePeerLinks.TryGetValue(oldId, out var cur) && cur.Token == myToken) { _activePeerLinks.Remove(oldId); _activePeerLinks[peerId] = cur; } }
                         _synergyHub.UnregisterTransport(oldId, transport); synergyRegistered = false; EnsureTrustedSynergy();
                     }
+                    await transport.SendControlAsync(rot.AckEnvelope, connCt);
                 }
                 else if (env.Type == "ping")
                 {

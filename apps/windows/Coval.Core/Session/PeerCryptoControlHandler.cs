@@ -54,7 +54,8 @@ public sealed class PeerCryptoControlHandler
         ReadOnlySpan<byte> peerCurrentSpkiDer,
         long nowUnixMs,
         long nowMonoMs,
-        Func<string, IdentityRotateAckPayload, long, string?, ControlEnvelope> createAckEnvelope)
+        Func<string, IdentityRotateAckPayload, long, string?, ControlEnvelope> createAckEnvelope,
+        Action? persistTrustStore = null)
     {
         ArgumentNullException.ThrowIfNull(envelope);
         ArgumentNullException.ThrowIfNull(createAckEnvelope);
@@ -98,7 +99,8 @@ public sealed class PeerCryptoControlHandler
             peerCurrentSpkiDer,
             nowUnixMs,
             nowMonoMs,
-            _rotationVerifier ?? _providerRegistry.CreateRotationVerifier());
+            _rotationVerifier ?? _providerRegistry.CreateRotationVerifier(),
+            persistTrustStore);
 
         var ackPayload = result.Applied
             ? new IdentityRotateAckPayload(

@@ -4,6 +4,7 @@ import android.content.Context
 import dev.coval.core.transport.CryptoNegotiationResult
 import dev.coval.core.transport.IdentityRotateControlOutcome
 import dev.coval.core.transport.IdentityRotationApplyResult
+import dev.coval.core.transport.IdentityRotationCodec
 import dev.coval.core.transport.PeerCryptoControlHandler
 import dev.coval.core.transport.PqcRuntimeProviderRegistry
 import dev.coval.core.transport.QuickPairTrustStore
@@ -15,8 +16,14 @@ import java.util.Locale
  * cryptographic key rotation (#133 Phase C).
  */
 object AndroidIdentityRotationRuntime {
+    private const val MAX_REPLAY_ENTRIES = 256
     private val providerRegistry = PqcRuntimeProviderRegistry()
     private val rotationLock = Any()
+    private val seenRotationNonces = LinkedHashMap<String, Long>()
+
+    internal fun clearReplayCacheForTests() = synchronized(rotationLock) {
+        seenRotationNonces.clear()
+    }
 
     fun buildLocalCapabilitiesJson(): String =
         PeerCryptoControlHandler(QuickPairTrustStore(), providerRegistry).buildLocalCapabilitiesJson()
@@ -54,6 +61,16 @@ object AndroidIdentityRotationRuntime {
         nowMonoMs: Long = System.nanoTime() / 1_000_000L,
     ): IdentityRotateControlOutcome = synchronized(rotationLock) {
         val normPeerId = authenticatedPeerDeviceId.trim().lowercase(Locale.ROOT)
+        val parsed = IdentityRotationCodec.fromJson(payloadJson)
+        val replayKey = parsed?.let { "$normPeerId|${it.nonceHex}" }
+        pruneExpiredNoncesLocked(nowUnixMs)
+        if (replayKey != null && seenRotationNonces.containsKey(replayKey)) {
+            val rejected = IdentityRotationApplyResult(applied = false, errorCode = "replayed_rotation_nonce")
+            return@synchronized IdentityRotateControlOutcome(
+                result = rejected,
+                ackPayloadJson = PeerCryptoControlHandler.buildIdentityRotateAckPayloadJson(rejected),
+            )
+        }
         val snapshot = QuickPairTrustStore()
         val revoked = loadRevoked().map { it.trim().lowercase(Locale.ROOT) }.filter { it.length == 64 }.toSet()
         val peer = loadPeers().firstOrNull { it.deviceId.equals(normPeerId, ignoreCase = true) }
@@ -81,12 +98,32 @@ object AndroidIdentityRotationRuntime {
         ) {
             val migrated = migratePeer(outcome.result.oldDeviceId!!, outcome.result.newDeviceId!!)
             if (!migrated) {
+                val failed = IdentityRotationApplyResult(applied = false, errorCode = "trust_store_migration_failed")
                 return@synchronized IdentityRotateControlOutcome(
-                    result = IdentityRotationApplyResult(applied = false, errorCode = "trust_store_migration_failed"),
-                    ackPayloadJson = """{"accepted":false,"error":"trust_store_migration_failed"}""",
+                    result = failed,
+                    ackPayloadJson = PeerCryptoControlHandler.buildIdentityRotateAckPayloadJson(failed),
                 )
+            }
+            if (parsed != null && replayKey != null) {
+                val maxSkew = IdentityRotationCodec.DEFAULT_MAX_SKEW_MS
+                val expiresAt = if (parsed.issuedAtMs > Long.MAX_VALUE - maxSkew) Long.MAX_VALUE else parsed.issuedAtMs + maxSkew
+                recordNonceLocked(replayKey, expiresAt)
             }
         }
         outcome
+    }
+
+    private fun pruneExpiredNoncesLocked(nowUnixMs: Long) {
+        val it = seenRotationNonces.entries.iterator()
+        while (it.hasNext()) {
+            if (it.next().value < nowUnixMs) it.remove()
+        }
+    }
+
+    private fun recordNonceLocked(replayKey: String, expiresAtMs: Long) {
+        if (seenRotationNonces.size >= MAX_REPLAY_ENTRIES) {
+            seenRotationNonces.remove(seenRotationNonces.entries.iterator().next().key)
+        }
+        seenRotationNonces[replayKey] = expiresAtMs
     }
 }

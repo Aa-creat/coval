@@ -9,6 +9,7 @@ data class IdentityRotationApplyResult(
     val newDeviceId: String? = null,
     val newAlg: String? = null,
     val preservedPairSecret: Boolean = false,
+    val newSpkiDer: ByteArray? = null,
 )
 
 /**
@@ -81,6 +82,7 @@ class IdentityRotationCoordinator(
                 newDeviceId = newId,
                 newAlg = newAlg,
                 preservedPairSecret = !rotation.migratedRecord?.pairSecretHex.isNullOrBlank(),
+                newSpkiDer = IdentityRotationCodec.decodeBase64UrlStrict(payload.newSpkiBase64Url),
             )
         }
     }

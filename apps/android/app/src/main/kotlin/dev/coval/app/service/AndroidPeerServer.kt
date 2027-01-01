@@ -144,7 +144,7 @@ class AndroidPeerServer(
     }
 
     private fun handleIncomingPeer(live: LanTlsClient, localDeviceId: String, localSpkiFp: ByteArray) {
-        var peerId = live.peer.remoteDeviceId
+        var peerId = live.peer.remoteDeviceId; var currentSpkiDer = live.peer.remoteSpkiDer
         val remoteHost = live.remoteHostAddress
         var remotePlatform = "unknown"
         runCatching {
@@ -315,12 +315,13 @@ class AndroidPeerServer(
                         "identity_rotate" -> {
                             if (AndroidTrustStore.isTrusted(context, peerId)) {
                                 val rot = dev.coval.app.security.AndroidIdentityRotationRuntime.handleIncomingRotate(
-                                    context, env.optJSONObject("payload")?.toString().orEmpty(), peerId, live.peer.remoteSpkiDer,
+                                    context, env.optJSONObject("payload")?.toString().orEmpty(), peerId, currentSpkiDer,
                                 )
                                 conn.sendControlJson(envelopeRaw("identity_rotate_ack", rot.ackPayloadJson, replyTo = env.optString("id")))
                                 val newId = rot.result.newDeviceId
                                 if (rot.result.applied && !newId.isNullOrBlank()) {
                                     val oldId = peerId; peerId = newId
+                                    rot.result.newSpkiDer?.takeIf { it.isNotEmpty() }?.let { currentSpkiDer = it }
                                     if (activeInboundClients.remove(oldId, conn)) activeInboundClients[peerId] = conn
                                     AndroidSynergyHub.unregisterSender(oldId, synergySender)
                                     CvdtDataClientPool.unregisterEndpoint(oldId, cvdtCreds)

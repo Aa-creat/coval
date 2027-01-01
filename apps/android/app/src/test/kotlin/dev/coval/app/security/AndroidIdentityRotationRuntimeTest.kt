@@ -145,4 +145,71 @@ class AndroidIdentityRotationRuntimeTest {
         assertEquals("trust_store_migration_failed", failedMigrate.result.errorCode)
         assertTrue(failedMigrate.ackPayloadJson.contains("trust_store_migration_failed"))
     }
+
+    @Test
+    fun handleIncomingRotateEnforcesCrossCallNonceReplayAndSupportsChainedSpkiRotation() {
+        AndroidIdentityRotationRuntime.clearReplayCacheForTests()
+        val kp1 = generateEs256()
+        val kp2 = generateEs256()
+        val kp3 = generateEs256()
+        val spki1 = kp1.public.encoded
+        val id1 = IdentityRotationCodec.computeDeviceId(spki1)
+        val id2 = IdentityRotationCodec.computeDeviceId(kp2.public.encoded)
+        val id3 = IdentityRotationCodec.computeDeviceId(kp3.public.encoded)
+        val nowMs = 1_760_000_000_000L
+
+        val peers = mutableListOf(TrustedPeer(id1, "Win", "windows", "10.0.0.2", 47820, "ef".repeat(32)))
+        val payload1Json = IdentityRotationCodec.toJson(
+            IdentityRotationCodec.createSignedEs256Rotation(kp1, kp2, nowMs, "aa11bb22cc33dd44ee55ff6600112233"),
+        )
+        val first = AndroidIdentityRotationRuntime.handleIncomingRotateWithStore(
+            payloadJson = payload1Json,
+            authenticatedPeerDeviceId = id1,
+            peerCurrentSpkiDer = spki1,
+            loadPeers = { peers.toList() },
+            loadRevoked = { emptySet() },
+            migratePeer = { fromId, toId ->
+                val idx = peers.indexOfFirst { it.deviceId == fromId }
+                if (idx < 0) false else { peers[idx] = peers[idx].copy(deviceId = toId); true }
+            },
+            nowUnixMs = nowMs,
+            nowMonoMs = 6_000L,
+        )
+        assertTrue(first.result.applied)
+        val spki2 = requireNotNull(first.result.newSpkiDer)
+
+        // Cross-call replay of the exact same rotation payload MUST fail closed with replayed_rotation_nonce
+        val replay = AndroidIdentityRotationRuntime.handleIncomingRotateWithStore(
+            payloadJson = payload1Json,
+            authenticatedPeerDeviceId = id1,
+            peerCurrentSpkiDer = spki1,
+            loadPeers = { listOf(TrustedPeer(id1, "Win", "windows", "10.0.0.2", 47820, "ef".repeat(32))) },
+            loadRevoked = { emptySet() },
+            migratePeer = { _, _ -> true },
+            nowUnixMs = nowMs + 1_000L,
+            nowMonoMs = 7_000L,
+        )
+        assertFalse(replay.result.applied)
+        assertEquals("replayed_rotation_nonce", replay.result.errorCode)
+
+        // Second rotation using returned newSpkiDer succeeds on the same live connection
+        val payload2Json = IdentityRotationCodec.toJson(
+            IdentityRotationCodec.createSignedEs256Rotation(kp2, kp3, nowMs + 2_000L, "11aa22bb33cc44dd55ee66ff77889900"),
+        )
+        val second = AndroidIdentityRotationRuntime.handleIncomingRotateWithStore(
+            payloadJson = payload2Json,
+            authenticatedPeerDeviceId = id2,
+            peerCurrentSpkiDer = spki2,
+            loadPeers = { peers.toList() },
+            loadRevoked = { emptySet() },
+            migratePeer = { fromId, toId ->
+                val idx = peers.indexOfFirst { it.deviceId == fromId }
+                if (idx < 0) false else { peers[idx] = peers[idx].copy(deviceId = toId); true }
+            },
+            nowUnixMs = nowMs + 2_000L,
+            nowMonoMs = 8_000L,
+        )
+        assertTrue(second.result.applied)
+        assertEquals(id3, peers.single().deviceId)
+    }
 }
