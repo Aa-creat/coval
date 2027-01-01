@@ -170,10 +170,16 @@ class WanWebRtcSession private constructor(
             val rvPrev = EdgeSignalBoxClient.deriveRendezvousId(pairKey32, bucket - 1L)
 
             val offerPair = runCatching {
-                EdgeSignalBoxClient.fetchSignal(baseUrl, rvCurrent, "offer", pairKey32, bearerToken, clientPfxFile)
-                    ?.let { rvCurrent to it }
-                    ?: EdgeSignalBoxClient.fetchSignal(baseUrl, rvPrev, "offer", pairKey32, bearerToken, clientPfxFile)
-                        ?.let { rvPrev to it }
+                EdgeSignalBoxClient.waitForSignal(
+                    baseUrl = baseUrl,
+                    rendezvousId = rvCurrent,
+                    role = "offer",
+                    pairKey32 = pairKey32,
+                    timeoutMs = 6_000,
+                    bearerToken = bearerToken,
+                    clientPfxFile = clientPfxFile,
+                    fallbackRendezvousId = rvPrev
+                )
             }.getOrNull() ?: return null
 
             val (rvId, offerJson) = offerPair

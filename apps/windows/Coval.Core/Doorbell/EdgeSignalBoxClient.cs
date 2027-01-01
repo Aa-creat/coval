@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -180,6 +181,155 @@ public sealed class EdgeSignalBoxClient : IDisposable
         SignalBoxGetResponse? parsed = JsonSerializer.Deserialize(body, SignalBoxJsonContext.Default.SignalBoxGetResponse);
         if (parsed is null || string.IsNullOrWhiteSpace(parsed.Blob)) return null;
         return DecryptSignalBlobB64(pairKey32.Span, parsed.Blob, normalizedId, role);
+    }
+
+    /// <summary>
+    /// Waits for an E2EE signal blob using WebSocket push first (GET /v1/signal/{id}?role=... with Upgrade: websocket)
+    /// and seamlessly falls back to HTTP GET polling when WebSocket push is unavailable or interrupted.
+    /// </summary>
+    public async Task<string?> WaitForSignalAsync(
+        Uri baseUri,
+        string rendezvousId,
+        string role,
+        ReadOnlyMemory<byte> pairKey32,
+        TimeSpan timeout,
+        string? bearerToken = null,
+        string? fallbackRendezvousId = null,
+        X509Certificate2? clientCert = null,
+        Func<Uri, IReadOnlyDictionary<string, string>, CancellationToken, Task<string?>>? wsRawReceiver = null,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureHttps(baseUri);
+        string normalizedId = ValidateRendezvousId(rendezvousId);
+        ValidateRole(role);
+        string? normalizedFallback = string.IsNullOrWhiteSpace(fallbackRendezvousId)
+            ? null
+            : ValidateRendezvousId(fallbackRendezvousId);
+
+        if (timeout <= TimeSpan.Zero)
+        {
+            return await FetchPairAsync(baseUri, normalizedId, normalizedFallback, role, pairKey32, bearerToken, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(timeout);
+
+        if (normalizedFallback is not null)
+        {
+            try
+            {
+                string? boundary = await FetchSignalAsync(
+                    baseUri, normalizedFallback, role, pairKey32, bearerToken, timeoutCts.Token).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(boundary))
+                {
+                    return boundary;
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                // Proceed to primary WebSocket subscription.
+            }
+        }
+
+        try
+        {
+            string? pushed = await EdgeSignalBoxWebSocketSubscriber.SubscribeSignalAsync(
+                baseUri,
+                normalizedId,
+                role,
+                pairKey32,
+                bearerToken: bearerToken,
+                popSigner: _popSigner,
+                clientCert: clientCert,
+                rawReceiver: wsRawReceiver,
+                cancellationToken: timeoutCts.Token).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(pushed))
+            {
+                return pushed;
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
+        }
+        catch
+        {
+            // Fall through to HTTP polling until timeoutCts expires.
+        }
+
+        if (timeoutCts.IsCancellationRequested)
+        {
+            return null;
+        }
+
+        // Seamless HTTP fallback polling whenever WS push is unavailable or closes early without a signal.
+        while (!timeoutCts.IsCancellationRequested)
+        {
+            try
+            {
+                string? fetched = await FetchPairAsync(
+                    baseUri, normalizedId, normalizedFallback, role, pairKey32, bearerToken, timeoutCts.Token).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(fetched))
+                {
+                    return fetched;
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                return null;
+            }
+            catch
+            {
+                // Retry until timeout expires.
+            }
+
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1), timeoutCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                return null;
+            }
+        }
+
+        return null;
+    }
+
+    private async Task<string?> FetchPairAsync(
+        Uri baseUri,
+        string primaryRendezvousId,
+        string? fallbackRendezvousId,
+        string role,
+        ReadOnlyMemory<byte> pairKey32,
+        string? bearerToken,
+        CancellationToken cancellationToken)
+    {
+        string? primary = await FetchSignalAsync(baseUri, primaryRendezvousId, role, pairKey32, bearerToken, cancellationToken)
+            .ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(primary) || fallbackRendezvousId is null)
+        {
+            return primary;
+        }
+        return await FetchSignalAsync(baseUri, fallbackRendezvousId, role, pairKey32, bearerToken, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private void ApplyAuthHeaders(

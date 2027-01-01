@@ -207,6 +207,84 @@ object EdgeSignalBoxClient {
         }
     }
 
+    /**
+     * Waits for an E2EE signal blob using WebSocket push first (GET /v1/signal/{id}?role=... with Upgrade: websocket)
+     * and seamlessly falls back to HTTP GET fetch when WebSocket push is unavailable or interrupted.
+     * Returns Pair(matchedRendezvousId, decryptedPlaintextJson) or null.
+     */
+    fun waitForSignal(
+        baseUrl: String,
+        rendezvousId: String,
+        role: String,
+        pairKey32: ByteArray,
+        timeoutMs: Int = 6_000,
+        bearerToken: String? = null,
+        clientPfxFile: File? = null,
+        popSigner: ((method: String, path: String, body: ByteArray) -> EdgeDeviceRequestHeaders)? = null,
+        fallbackRendezvousId: String? = null,
+        wsSubscriber: (
+            baseUrl: String,
+            rendezvousId: String,
+            role: String,
+            pairKey32: ByteArray,
+            timeoutMs: Int,
+            bearerToken: String?,
+            clientPfxFile: File?,
+            popSigner: ((method: String, path: String, body: ByteArray) -> EdgeDeviceRequestHeaders)?
+        ) -> String? = EdgeSignalBoxWebSocketSubscriber::subscribeSignal,
+        httpFetcher: (
+            baseUrl: String,
+            rendezvousId: String,
+            role: String,
+            pairKey32: ByteArray,
+            bearerToken: String?,
+            clientPfxFile: File?,
+            popSigner: ((method: String, path: String, body: ByteArray) -> EdgeDeviceRequestHeaders)?
+        ) -> String? = ::fetchSignal
+    ): Pair<String, String>? {
+        val normalizedId = validateRendezvousId(rendezvousId)
+        validateRole(role)
+        EdgeDoorbellClient.requireHttpsBaseUrl(baseUrl)
+        val normalizedFallback = fallbackRendezvousId
+            ?.takeIf { it.isNotBlank() }
+            ?.let { validateRendezvousId(it) }
+
+        if (normalizedFallback != null) {
+            val boundary = runCatching {
+                httpFetcher(baseUrl, normalizedFallback, role, pairKey32, bearerToken, clientPfxFile, popSigner)
+            }.getOrNull()
+            if (!boundary.isNullOrBlank()) {
+                return normalizedFallback to boundary
+            }
+        }
+
+        if (timeoutMs > 0) {
+            val pushed = runCatching {
+                wsSubscriber(baseUrl, normalizedId, role, pairKey32, timeoutMs, bearerToken, clientPfxFile, popSigner)
+            }.getOrNull()
+            if (!pushed.isNullOrBlank()) {
+                return normalizedId to pushed
+            }
+        }
+
+        val primaryHttp = runCatching {
+            httpFetcher(baseUrl, normalizedId, role, pairKey32, bearerToken, clientPfxFile, popSigner)
+        }.getOrNull()
+        if (!primaryHttp.isNullOrBlank()) {
+            return normalizedId to primaryHttp
+        }
+
+        if (normalizedFallback != null) {
+            val fallbackHttp = runCatching {
+                httpFetcher(baseUrl, normalizedFallback, role, pairKey32, bearerToken, clientPfxFile, popSigner)
+            }.getOrNull()
+            if (!fallbackHttp.isNullOrBlank()) {
+                return normalizedFallback to fallbackHttp
+            }
+        }
+        return null
+    }
+
     private fun buildAad(normalizedRendezvousId: String, role: String): ByteArray =
         "coval-sig-v5|$normalizedRendezvousId|$role".toByteArray(Charsets.UTF_8)
 
