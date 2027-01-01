@@ -9,23 +9,20 @@ using Coval.Platform.Windows;
 
 namespace Coval.App;
 
-internal sealed record LiveDiscoveredPeer(string DeviceId, string DeviceName, string Platform, string IpAddress, int ControlPort, long LastSeenMonoMs);
-
 internal sealed class LanHubEngine : IDisposable
 {
     public const int DefaultControlPort = 47820;
     public static readonly TimeSpan HeartbeatPingInterval = TimeSpan.FromSeconds(25);
     public static readonly TimeSpan IdleReadTimeout = TimeSpan.FromSeconds(110);
-    private readonly Dictionary<string, long> _lastAutoDialMonoMs = new(StringComparer.Ordinal);
     private readonly DeviceIdentity _identity;
     private readonly TrustStore _trustStore;
     private readonly PeerSessionManager _sessionMgr;
     private readonly Phase2SynergyHub _synergyHub;
     private readonly WindowsBleDoorbellClient _bleClient;
+    private readonly LanPeerDirectory _peerDirectory;
+    private readonly object _endpointSaveLock = new();
     private readonly CancellationTokenSource _cts = new();
-    private readonly Dictionary<string, LiveDiscoveredPeer> _discoveredPeers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (long Token, CancellationTokenSource? Cts, LanTlsSessionTransport? Transport)> _activePeerLinks = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, (string Host, int Port)> _knownEndpoints;
     private readonly HashSet<string> _userDisconnectedPeers = new(StringComparer.Ordinal);
     private long _nextConnToken;
     private string _localLanIp;
@@ -43,12 +40,18 @@ internal sealed class LanHubEngine : IDisposable
     public string LocalLanIp => _localLanIp;
     public string StatusBanner => _statusBanner;
 
-    public void SetStrangerDiscoveryActive(bool active) { _strangerDiscoveryActive = active; if (active) WakeFromUserActivity(); if (!active) { lock (_discoveredPeers) { _discoveredPeers.Clear(); } } NearbyPeersChanged?.Invoke(); }
+    public void SetStrangerDiscoveryActive(bool active)
+    {
+        _strangerDiscoveryActive = active;
+        if (active) WakeFromUserActivity();
+        if (!active) _peerDirectory.ClearDiscovered();
+        NearbyPeersChanged?.Invoke();
+    }
 
     public LanHubEngine(DeviceIdentity identity, TrustStore trustStore, PeerSessionManager sessionMgr, Phase2SynergyHub synergyHub)
     {
         _identity = identity; _trustStore = trustStore; _synergyHub = synergyHub; _sessionMgr = sessionMgr;
-        _knownEndpoints = UiLayoutHelpers.LoadPeerEndpoints();
+        _peerDirectory = new LanPeerDirectory(identity.DeviceId, UiLayoutHelpers.LoadPeerEndpoints(), DefaultControlPort);
         _bleClient = new WindowsBleDoorbellClient(() => _trustStore.ListTrusted().Select(p => p.DeviceId).ToList(), () => IsDeepStandby, () => EdgeSettingsStore.Load().LocalStandbyListenerEnabled, _identity.DeviceId, peerId => WanAutoDialCoordinator.TryDerivePairKey32(_identity.DeviceId, peerId, _trustStore));
         (_localLanIp, _subnetBroadcastIp) = AppLocalState.ResolvePhysicalLanIpv4();
         NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
@@ -70,13 +73,7 @@ internal sealed class LanHubEngine : IDisposable
     {
         WakeFromUserActivity();
         lock (_userDisconnectedPeers) { _userDisconnectedPeers.Remove(deviceId); }
-        (string Host, int Port)? target = null;
-        lock (_discoveredPeers)
-        {
-            if (_discoveredPeers.TryGetValue(deviceId, out LiveDiscoveredPeer? live) && !string.IsNullOrWhiteSpace(live.IpAddress))
-                target = (live.IpAddress, live.ControlPort);
-        }
-        if (target is null) { lock (_knownEndpoints) { if (_knownEndpoints.TryGetValue(deviceId, out var cached) && !string.IsNullOrWhiteSpace(cached.Host)) target = cached; } }
+        (string Host, int Port)? target = _peerDirectory.TryResolveConnectTarget(deviceId);
         if (target is not null) { await DialPeerAsync(target.Value.Host, target.Value.Port); if (IsPeerConnected(deviceId)) return; }
         SetStatus($"局域网未达「{displayName}」，尝试跨网直连…");
         if (!await WanAutoDialCoordinator.TryConnectFallbackAsync(_bleClient, _synergyHub, _identity.DeviceId, deviceId, displayName, DialPeerAsync, IsPeerConnected, MarkTrustedPeerConnected, pid => HandleWanDisconnected(pid, displayName), SetStatus, _cts.Token))
@@ -118,25 +115,15 @@ internal sealed class LanHubEngine : IDisposable
 
     private void RememberPeerEndpoint(string deviceId, string host, int port)
     {
-        if (string.IsNullOrWhiteSpace(host) || host == "127.0.0.1") return;
-        lock (_knownEndpoints)
+        lock (_endpointSaveLock)
         {
-            if (_knownEndpoints.TryGetValue(deviceId, out var prev) && prev.Host == host && prev.Port == port) return;
-            _knownEndpoints[deviceId] = (host, port > 0 ? port : DefaultControlPort);
-            UiLayoutHelpers.SavePeerEndpoints(_knownEndpoints);
+            if (_peerDirectory.TryRememberEndpoint(deviceId, host, port, out var snapshot) && snapshot is not null)
+                UiLayoutHelpers.SavePeerEndpoints(snapshot);
         }
     }
 
     public List<LiveDiscoveredPeer> SnapshotUntrustedNearby()
-    {
-        long now = MonotonicClock.NowMs();
-        lock (_discoveredPeers)
-        {
-            var stale = _discoveredPeers.Where(kv => now - kv.Value.LastSeenMonoMs > 30_000L).Select(kv => kv.Key).ToList();
-            foreach (string key in stale) _discoveredPeers.Remove(key);
-            return _discoveredPeers.Values.Where(p => !_trustStore.IsTrusted(p.DeviceId)).ToList();
-        }
-    }
+        => _peerDirectory.SnapshotUntrusted(MonotonicClock.NowMs(), _trustStore.IsTrusted);
 
     private void OnNetworkAddressChanged(object? sender, EventArgs e)
     {
@@ -183,20 +170,17 @@ internal sealed class LanHubEngine : IDisposable
     private void OnBeaconReceived(PeerBeaconPayload peer, IPEndPoint ep)
     {
         if (string.Equals(peer.DeviceId, _identity.DeviceId, StringComparison.Ordinal)) return;
-        if (!_strangerDiscoveryActive && !_trustStore.IsTrusted(peer.DeviceId)) return;
-        bool changed;
-        lock (_discoveredPeers)
-        {
-            changed = !_discoveredPeers.TryGetValue(peer.DeviceId, out LiveDiscoveredPeer? prev) ||
-                      prev.IpAddress != ep.Address.ToString() || prev.DeviceName != peer.DeviceName;
-            _discoveredPeers[peer.DeviceId] = new LiveDiscoveredPeer(
-                peer.DeviceId, peer.DeviceName, peer.Platform, ep.Address.ToString(), peer.ControlPort, MonotonicClock.NowMs());
-        }
-        if (_trustStore.IsTrusted(peer.DeviceId))
+        bool isTrusted = _trustStore.IsTrusted(peer.DeviceId);
+        if (!_strangerDiscoveryActive && !isTrusted) return;
+        string remoteIp = ep.Address.ToString();
+        bool changed = _peerDirectory.RecordBeacon(
+            peer.DeviceId, peer.DeviceName, peer.Platform, remoteIp, peer.ControlPort,
+            MonotonicClock.NowMs(), isTrusted, _strangerDiscoveryActive);
+        if (isTrusted)
         {
             ResetLocalStandbyState();
-            RememberPeerEndpoint(peer.DeviceId, ep.Address.ToString(), peer.ControlPort);
-            TryAutoDialTrustedPeer(peer.DeviceId, ep.Address.ToString(), peer.ControlPort);
+            RememberPeerEndpoint(peer.DeviceId, remoteIp, peer.ControlPort);
+            TryAutoDialTrustedPeer(peer.DeviceId, remoteIp, peer.ControlPort);
         }
         if (changed && _strangerDiscoveryActive) NearbyPeersChanged?.Invoke();
     }
@@ -205,8 +189,7 @@ internal sealed class LanHubEngine : IDisposable
     {
         if (HasActiveLanLink(deviceId)) return;
         lock (_userDisconnectedPeers) { if (_userDisconnectedPeers.Contains(deviceId)) return; }
-        long now = MonotonicClock.NowMs();
-        lock (_lastAutoDialMonoMs) { if (_lastAutoDialMonoMs.TryGetValue(deviceId, out long prev) && now - prev < 15_000L) return; _lastAutoDialMonoMs[deviceId] = now; }
+        if (!_peerDirectory.TryClaimAutoDialSlot(deviceId, MonotonicClock.NowMs())) return;
         _ = DialPeerAsync(host, port > 0 ? port : DefaultControlPort);
     }
 
@@ -430,7 +413,7 @@ internal sealed class LanHubEngine : IDisposable
                 _ = _bleClient.SendWakePulseAsync(peerId);
                 string pid = peerId;
                 string pname = peerName ?? "设备";
-                _ = Task.Run(async () => { await Task.Delay(1_500).ConfigureAwait(false); if (IsPeerConnected(pid)) return; (string Host, int Port)? cached = null; lock (_knownEndpoints) { if (_knownEndpoints.TryGetValue(pid, out var ep)) cached = ep; } if (cached is not null) { await DialPeerAsync(cached.Value.Host, cached.Value.Port).ConfigureAwait(false); if (IsPeerConnected(pid)) return; } _ = await WanAutoDialCoordinator.TryConnectFallbackAsync(_bleClient, _synergyHub, _identity.DeviceId, pid, pname, DialPeerAsync, IsPeerConnected, MarkTrustedPeerConnected, p => HandleWanDisconnected(p, pname), SetStatus, _cts.Token).ConfigureAwait(false); });
+                _ = Task.Run(async () => { await Task.Delay(1_500).ConfigureAwait(false); if (IsPeerConnected(pid)) return; (string Host, int Port)? cached = _peerDirectory.TryGetKnownEndpoint(pid); if (cached is not null) { await DialPeerAsync(cached.Value.Host, cached.Value.Port).ConfigureAwait(false); if (IsPeerConnected(pid)) return; } _ = await WanAutoDialCoordinator.TryConnectFallbackAsync(_bleClient, _synergyHub, _identity.DeviceId, pid, pname, DialPeerAsync, IsPeerConnected, MarkTrustedPeerConnected, p => HandleWanDisconnected(p, pname), SetStatus, _cts.Token).ConfigureAwait(false); });
             }
         }
     }
