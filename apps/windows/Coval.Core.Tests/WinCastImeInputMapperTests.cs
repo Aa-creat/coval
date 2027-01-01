@@ -1,4 +1,5 @@
 using Coval.Core.Protocol;
+using Xunit;
 
 namespace Coval.Core.Tests;
 
