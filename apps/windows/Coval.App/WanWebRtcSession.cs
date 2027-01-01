@@ -175,15 +175,24 @@ internal sealed class WanWebRtcSession : IDisposable
             _ = bleClient.SendWakePulseAsync(peerId);
             log($"P2P offer posted peer={peerId[..8]} rv={rvId[..12]} cands={snapshot.Count} iceUrls={iceServers.Length}");
 
-            string? answerJson = null;
-            for (int attempt = 0; attempt < 8 && !ct.IsCancellationRequested; attempt++)
-            {
-                if (failedTcs.Task.IsCompleted) break;
-                answerJson = await signalBox.FetchSignalAsync(baseUri, rvId, "answer", pairKey32, issueToken, ct).ConfigureAwait(false)
-                    ?? await signalBox.FetchSignalAsync(baseUri, prevRvId, "answer", pairKey32, issueToken, ct).ConfigureAwait(false);
-                if (!string.IsNullOrWhiteSpace(answerJson)) break;
-                await Task.Delay(1_000, ct).ConfigureAwait(false);
-            }
+            using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            _ = failedTcs.Task.ContinueWith(
+                _ => { try { waitCts.Cancel(); } catch (ObjectDisposedException) { } },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+            string? answerJson = failedTcs.Task.IsCompleted
+                ? null
+                : await signalBox.WaitForSignalAsync(
+                    baseUri,
+                    rvId,
+                    "answer",
+                    pairKey32,
+                    TimeSpan.FromSeconds(8),
+                    bearerToken: issueToken,
+                    fallbackRendezvousId: prevRvId,
+                    clientCert: cert,
+                    cancellationToken: waitCts.Token).ConfigureAwait(false);
 
             if (string.IsNullOrWhiteSpace(answerJson))
             {
