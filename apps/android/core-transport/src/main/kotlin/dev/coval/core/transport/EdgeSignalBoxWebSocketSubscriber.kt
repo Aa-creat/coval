@@ -195,7 +195,7 @@ object EdgeSignalBoxWebSocketSubscriber {
         return ssl
     }
 
-    private fun verifyUpgradeResponse(input: BufferedInputStream, expectedAccept: String): Boolean {
+    internal fun verifyUpgradeResponse(input: BufferedInputStream, expectedAccept: String): Boolean {
         val headerBuf = ByteArrayOutputStream()
         var matched = 0
         while (headerBuf.size() < 8192) {
@@ -210,6 +210,7 @@ object EdgeSignalBoxWebSocketSubscriber {
             }
             if (matched == 4) break
         }
+        if (matched != 4) return false
         val lines = headerBuf.toString(Charsets.US_ASCII.name()).split("\r\n")
         if (lines.isEmpty() || !lines[0].contains(" 101")) return false
         var acceptOk = false

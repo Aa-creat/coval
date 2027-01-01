@@ -146,6 +146,44 @@ public sealed class EdgeSignalBoxWebSocketTests
         Assert.True(httpCalls >= 2);
     }
 
+    [Fact]
+    public async Task WaitForSignalAsync_ContinuesHttpPollingAfterEarlyCleanWebSocketClose()
+    {
+        string expectedJson = "{\"type\":\"answer\",\"sdp\":\"v=0-after-clean-close\"}";
+        string blob = EdgeSignalBoxClient.EncryptSignalBlobB64(PairKey, expectedJson, RvId, "answer");
+        string httpPayload = $"{{\"role\":\"answer\",\"blob\":\"{blob}\"}}";
+
+        int primaryPolls = 0;
+        using var http = new HttpClient(new StubHandler(req =>
+        {
+            if (req.RequestUri!.AbsolutePath.EndsWith(RvId, StringComparison.Ordinal))
+            {
+                primaryPolls++;
+                if (primaryPolls >= 2)
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(httpPayload, Encoding.UTF8, "application/json")
+                    };
+                }
+            }
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        }));
+        using var client = new EdgeSignalBoxClient(http, ownsHttp: false);
+
+        string? result = await client.WaitForSignalAsync(
+            BaseUri,
+            RvId,
+            "answer",
+            PairKey,
+            TimeSpan.FromSeconds(4),
+            wsRawReceiver: (_, _, _) => Task.FromResult<string?>(null),
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(expectedJson, result);
+        Assert.True(primaryPolls >= 2);
+    }
+
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> handler) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

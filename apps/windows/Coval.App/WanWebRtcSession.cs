@@ -181,18 +181,27 @@ internal sealed class WanWebRtcSession : IDisposable
                 CancellationToken.None,
                 TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default);
-            string? answerJson = failedTcs.Task.IsCompleted
-                ? null
-                : await signalBox.WaitForSignalAsync(
-                    baseUri,
-                    rvId,
-                    "answer",
-                    pairKey32,
-                    TimeSpan.FromSeconds(8),
-                    bearerToken: issueToken,
-                    fallbackRendezvousId: prevRvId,
-                    clientCert: cert,
-                    cancellationToken: waitCts.Token).ConfigureAwait(false);
+            string? answerJson = null;
+            if (!failedTcs.Task.IsCompleted)
+            {
+                try
+                {
+                    answerJson = await signalBox.WaitForSignalAsync(
+                        baseUri,
+                        rvId,
+                        "answer",
+                        pairKey32,
+                        TimeSpan.FromSeconds(8),
+                        bearerToken: issueToken,
+                        fallbackRendezvousId: prevRvId,
+                        clientCert: cert,
+                        cancellationToken: waitCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    answerJson = null;
+                }
+            }
 
             if (string.IsNullOrWhiteSpace(answerJson))
             {

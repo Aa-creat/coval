@@ -236,7 +236,6 @@ public sealed class EdgeSignalBoxClient : IDisposable
             }
         }
 
-        bool wsErrored = false;
         try
         {
             string? pushed = await EdgeSignalBoxWebSocketSubscriber.SubscribeSignalAsync(
@@ -264,7 +263,7 @@ public sealed class EdgeSignalBoxClient : IDisposable
         }
         catch
         {
-            wsErrored = true;
+            // Fall through to HTTP polling until timeoutCts expires.
         }
 
         if (timeoutCts.IsCancellationRequested)
@@ -272,7 +271,7 @@ public sealed class EdgeSignalBoxClient : IDisposable
             return null;
         }
 
-        // Seamless HTTP fallback when WS push is unavailable or closed without payload.
+        // Seamless HTTP fallback polling whenever WS push is unavailable or closes early without a signal.
         while (!timeoutCts.IsCancellationRequested)
         {
             try
@@ -295,11 +294,6 @@ public sealed class EdgeSignalBoxClient : IDisposable
             catch
             {
                 // Retry until timeout expires.
-            }
-
-            if (!wsErrored)
-            {
-                return null;
             }
 
             try

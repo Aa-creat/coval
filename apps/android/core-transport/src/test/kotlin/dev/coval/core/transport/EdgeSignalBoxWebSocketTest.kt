@@ -1,10 +1,12 @@
 package dev.coval.core.transport
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 
@@ -31,6 +33,20 @@ class EdgeSignalBoxWebSocketTest {
     fun computeAcceptKey_matchesRfc6455Vector() {
         val accept = EdgeSignalBoxWebSocketSubscriber.computeAcceptKey("dGhlIHNhbXBsZSBub25jZQ==")
         assertEquals("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", accept)
+    }
+
+    @Test
+    fun verifyUpgradeResponse_rejectsTruncatedOversizedHeadersWithoutTerminator() {
+        val accept = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        val oversized = buildString {
+            append("HTTP/1.1 101 Switching Protocols\r\n")
+            append("Sec-WebSocket-Accept: $accept\r\n")
+            append("X-Padding: ")
+            append("A".repeat(9000))
+            append("\r\n\r\n")
+        }
+        val bis = BufferedInputStream(ByteArrayInputStream(oversized.toByteArray(Charsets.US_ASCII)))
+        assertFalse(EdgeSignalBoxWebSocketSubscriber.verifyUpgradeResponse(bis, accept))
     }
 
     @Test
