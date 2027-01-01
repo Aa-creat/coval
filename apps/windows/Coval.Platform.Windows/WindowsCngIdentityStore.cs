@@ -151,9 +151,17 @@ public static partial class WindowsCngIdentityStore
             {
                 try { WriteAtomicBytes(cerPath, previousCer); } catch { }
             }
+            else
+            {
+                try { if (File.Exists(cerPath)) File.Delete(cerPath); } catch { }
+            }
             if (!string.IsNullOrWhiteSpace(oldKeyName))
             {
                 try { WriteAtomicText(cngMetaPath, oldKeyName); } catch { }
+            }
+            else
+            {
+                try { if (File.Exists(cngMetaPath)) File.Delete(cngMetaPath); } catch { }
             }
             throw;
         }
