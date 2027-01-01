@@ -138,7 +138,7 @@ public sealed class VfsChangeNotifyTests
         public int ListCallCount { get; private set; }
         public List<(string PeerId, string Path)> InvalidatedPaths { get; } = [];
 
-        public DataTransportProfile GetTransportProfile(string peerId) => DataTransportProfile.Lan;
+        public DataTransportProfile GetTransportProfile(string peerId) => DataTransportProfile.LanDefault;
 
         public Task<VfsListResultPayload?> ListAsync(string peerId, string posixPath, CancellationToken ct = default)
         {
@@ -154,7 +154,7 @@ public sealed class VfsChangeNotifyTests
             Task.FromResult<VfsStatResultPayload?>(null);
 
         public Task<CvdtReadResult> ReadAsync(string peerId, string posixPath, long offset, int length, long knownSize, long knownMtimeMs, ushort priority = 0, CancellationToken ct = default) =>
-            Task.FromResult(new CvdtReadResult(false, CovalFsError.NotFound, [], true));
+            Task.FromResult(new CvdtReadResult(false, CovalFsError.Enoent, [], true));
 
         public Task<CovalFsError> WriteAsync(string peerId, string posixPath, long offset, ReadOnlyMemory<byte> data, CvdtWriteFlags flags = CvdtWriteFlags.None, CancellationToken ct = default) =>
             Task.FromResult(CovalFsError.Ok);
