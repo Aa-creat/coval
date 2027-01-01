@@ -75,12 +75,13 @@ public sealed class LanTlsSessionTransport : ISessionTransport
         ConfigureTcpKeepAlive(tcp.Client);
         using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         connectCts.CancelAfter(TimeSpan.FromSeconds(10));
+        SslStream? ssl = null;
         try
         {
             await tcp.ConnectAsync(host, port, connectCts.Token).ConfigureAwait(false);
             byte[]? capturedRemoteFp = null;
 
-            var ssl = new SslStream(
+            ssl = new SslStream(
                 tcp.GetStream(),
                 leaveInnerStreamOpen: false,
                 userCertificateValidationCallback: (_, cert, _, _) =>
@@ -110,11 +111,13 @@ public sealed class LanTlsSessionTransport : ISessionTransport
         }
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
+            ssl?.Dispose();
             tcp.Dispose();
             throw new TimeoutException($"Timed out connecting to {host}:{port} after 10 seconds.", ex);
         }
         catch
         {
+            ssl?.Dispose();
             tcp.Dispose();
             throw;
         }
@@ -131,11 +134,12 @@ public sealed class LanTlsSessionTransport : ISessionTransport
         acceptedClient.SendBufferSize = 1024 * 1024;
         acceptedClient.ReceiveBufferSize = 1024 * 1024;
         ConfigureTcpKeepAlive(acceptedClient.Client);
+        SslStream? ssl = null;
         try
         {
             byte[]? capturedRemoteFp = null;
 
-            var ssl = new SslStream(
+            ssl = new SslStream(
                 acceptedClient.GetStream(),
                 leaveInnerStreamOpen: false,
                 userCertificateValidationCallback: (_, cert, _, _) =>
@@ -166,6 +170,7 @@ public sealed class LanTlsSessionTransport : ISessionTransport
         }
         catch
         {
+            ssl?.Dispose();
             acceptedClient.Dispose();
             throw;
         }
