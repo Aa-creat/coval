@@ -35,6 +35,78 @@ function createPersistentMockState() {
   };
 }
 
+function withMockWebSocketPair<T>(fn: (created: Array<{
+  sent: Array<string | ArrayBuffer>;
+  closed: Array<{ code: number; reason: string }>;
+  attachment: () => unknown;
+  failOnSend: (shouldFail: boolean) => void;
+}>) => Promise<T>): Promise<T> {
+  const created: Array<{
+    sent: Array<string | ArrayBuffer>;
+    closed: Array<{ code: number; reason: string }>;
+    attachment: () => unknown;
+    failOnSend: (shouldFail: boolean) => void;
+  }> = [];
+
+  const origPair = (globalThis as Record<string, unknown>).WebSocketPair;
+  const origResponse = globalThis.Response;
+
+  class MockWebSocketPair {
+    0: unknown;
+    1: unknown;
+    constructor() {
+      const sent: Array<string | ArrayBuffer> = [];
+      const closed: Array<{ code: number; reason: string }> = [];
+      let attachment: unknown = null;
+      let shouldFailSend = false;
+      const server = {
+        send: (msg: string | ArrayBuffer) => {
+          if (shouldFailSend) throw new Error("socket send failed");
+          sent.push(msg);
+        },
+        close: (code = 1000, reason = "") => {
+          closed.push({ code, reason });
+        },
+        serializeAttachment: (val: unknown) => {
+          attachment = val;
+        },
+        deserializeAttachment: () => attachment,
+      };
+      const client = { role: "client" };
+      this[0] = client;
+      this[1] = server;
+      created.push({
+        sent,
+        closed,
+        attachment: () => attachment,
+        failOnSend: (v: boolean) => { shouldFailSend = v; },
+      });
+    }
+  }
+
+  class MockResponse {
+    status: number;
+    webSocket?: unknown;
+    private readonly inner: Response;
+    constructor(body?: BodyInit | null, init?: ResponseInit & { webSocket?: unknown }) {
+      this.status = init?.status ?? 200;
+      this.webSocket = init?.webSocket;
+      this.inner = new origResponse(body, init?.status === 101 ? { status: 200 } : init);
+    }
+    json() { return this.inner.json(); }
+    text() { return this.inner.text(); }
+    get headers() { return this.inner.headers; }
+  }
+
+  (globalThis as Record<string, unknown>).WebSocketPair = MockWebSocketPair;
+  (globalThis as Record<string, unknown>).Response = MockResponse;
+
+  return fn(created).finally(() => {
+    (globalThis as Record<string, unknown>).WebSocketPair = origPair;
+    (globalThis as Record<string, unknown>).Response = origResponse;
+  });
+}
+
 test("SignalBoxDO persists offer and answer across hibernation restarts and wipes on consume", async () => {
   const mock = createPersistentMockState();
   const box1 = new SignalBoxDO(mock.state);
@@ -152,4 +224,97 @@ test("SignalBoxDO preserves persisted relay idle alarm across hibernation evicti
   } finally {
     Date.now = origNow;
   }
+});
+
+test("SignalBoxDO pushes signal immediately to waiting WebSocket subscriber and skips storage", async () => {
+  await withMockWebSocketPair(async (created) => {
+    const mock = createPersistentMockState();
+    const box = new SignalBoxDO(mock.state);
+
+    const wsRes = await box.fetch(
+      new Request("https://edge.coval.dev/v1/signal/s1?role=answer", {
+        headers: { Upgrade: "websocket" },
+      }),
+    );
+    assert.equal(wsRes.status, 101);
+    assert.equal(created.length, 1);
+    assert.deepEqual(created[0].attachment(), { mode: "signal", role: "answer" });
+    assert.equal(created[0].sent.length, 0);
+
+    const postRes = await box.fetch(
+      new Request("https://edge.coval.dev/v1/signal/s1", {
+        method: "POST",
+        body: JSON.stringify({ role: "answer", blob: "instant-answer-blob" }),
+      }),
+    );
+    assert.equal(postRes.status, 200);
+    assert.deepEqual(await postRes.json(), { status: "pushed", role: "answer" });
+    assert.deepEqual(created[0].sent, [JSON.stringify({ role: "answer", blob: "instant-answer-blob" })]);
+    assert.deepEqual(created[0].closed, [{ code: 1000, reason: "signal_delivered" }]);
+    assert.equal(mock.kv.get("signal:answer"), undefined);
+  });
+});
+
+test("SignalBoxDO delivers pre-stored signal immediately on WebSocket subscribe and wipes blob", async () => {
+  await withMockWebSocketPair(async (created) => {
+    const mock = createPersistentMockState();
+    const box = new SignalBoxDO(mock.state);
+
+    const postRes = await box.fetch(
+      new Request("https://edge.coval.dev/v1/signal/s1", {
+        method: "POST",
+        body: JSON.stringify({ role: "offer", blob: "buffered-offer-blob" }),
+      }),
+    );
+    assert.equal(postRes.status, 200);
+    assert.deepEqual(await postRes.json(), { status: "stored", role: "offer" });
+
+    const wsRes = await box.fetch(
+      new Request("https://edge.coval.dev/v1/signal/s1?role=offer", {
+        headers: { Upgrade: "websocket" },
+      }),
+    );
+    assert.equal(wsRes.status, 101);
+    assert.deepEqual(created[0].sent, [JSON.stringify({ role: "offer", blob: "buffered-offer-blob" })]);
+    assert.deepEqual(created[0].closed, [{ code: 1000, reason: "signal_delivered" }]);
+    assert.equal(mock.kv.get("signal:offer"), undefined);
+  });
+});
+
+test("SignalBoxDO rejects invalid role on signal WebSocket upgrade, falls back to storage on send error, and times out waiters on alarm", async () => {
+  await withMockWebSocketPair(async (created) => {
+    const mock = createPersistentMockState();
+    const box = new SignalBoxDO(mock.state);
+
+    const badRes = await box.fetch(
+      new Request("https://edge.coval.dev/v1/signal/s1?role=invalid", {
+        headers: { Upgrade: "websocket" },
+      }),
+    );
+    assert.equal(badRes.status, 400);
+    assert.deepEqual(await badRes.json(), { error: "invalid_role_query" });
+
+    const wsRes = await box.fetch(
+      new Request("https://edge.coval.dev/v1/signal/s1?role=answer", {
+        headers: { Upgrade: "websocket" },
+      }),
+    );
+    assert.equal(wsRes.status, 101);
+    created[0].failOnSend(true);
+
+    const postRes = await box.fetch(
+      new Request("https://edge.coval.dev/v1/signal/s1", {
+        method: "POST",
+        body: JSON.stringify({ role: "answer", blob: "fallback-answer-blob" }),
+      }),
+    );
+    assert.equal(postRes.status, 200);
+    assert.deepEqual(await postRes.json(), { status: "stored", role: "answer" });
+    assert.equal(mock.kv.get("signal:answer"), "fallback-answer-blob");
+
+    // Alarm closes any waiting signal sockets with signal_timeout and wipes storage.
+    await box.alarm();
+    assert.equal(created[0].closed.some((c) => c.code === 1001 && c.reason === "signal_timeout"), true);
+    assert.equal(mock.kv.size, 0);
+  });
 });

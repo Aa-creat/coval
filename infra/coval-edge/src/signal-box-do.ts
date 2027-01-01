@@ -10,9 +10,19 @@ const STORAGE_ANSWER_KEY = "signal:answer";
 const STORAGE_RELAY_EXPIRES_KEY = "relay:expiresAtMs";
 const TEXT_ENCODER = new TextEncoder();
 
+type SignalRole = "offer" | "answer";
+type SocketMeta =
+  | { mode: "relay" }
+  | { mode: "signal"; role: SignalRole };
+
 interface SignalSlot {
   offerBlob?: string;
   answerBlob?: string;
+}
+
+interface HibernatableWebSocket extends WebSocket {
+  serializeAttachment?(attachment: unknown): void;
+  deserializeAttachment?(): unknown;
 }
 
 export interface DOStateLike {
@@ -30,6 +40,7 @@ export interface DOStateLike {
 
 export class SignalBoxDO {
   private readonly state: DOStateLike;
+  private readonly socketMeta = new WeakMap<WebSocket, SocketMeta>();
   private slot: SignalSlot = {};
   private alarmArmed = false;
   private relayExpiresAtMs: number | null = null;
@@ -38,7 +49,44 @@ export class SignalBoxDO {
     this.state = state;
   }
 
-  private async readSignalBlob(role: "offer" | "answer"): Promise<string | undefined> {
+  private writeSocketMeta(ws: WebSocket, meta: SocketMeta): void {
+    this.socketMeta.set(ws, meta);
+    const hibernatable = ws as HibernatableWebSocket;
+    if (typeof hibernatable.serializeAttachment === "function") {
+      try {
+        hibernatable.serializeAttachment(meta);
+      } catch {
+        // Fallback to in-memory WeakMap when attachment serialization is unsupported.
+      }
+    }
+  }
+
+  private readSocketMeta(ws: WebSocket): SocketMeta {
+    const cached = this.socketMeta.get(ws);
+    if (cached) {
+      return cached;
+    }
+    const hibernatable = ws as HibernatableWebSocket;
+    if (typeof hibernatable.deserializeAttachment === "function") {
+      try {
+        const raw = hibernatable.deserializeAttachment() as Partial<SocketMeta> | null | undefined;
+        if (raw && raw.mode === "signal" && (raw.role === "offer" || raw.role === "answer")) {
+          const parsed: SocketMeta = { mode: "signal", role: raw.role };
+          this.socketMeta.set(ws, parsed);
+          return parsed;
+        }
+      } catch {
+        // Ignore malformed attachment and fall back to relay mode.
+      }
+    }
+    return { mode: "relay" };
+  }
+
+  private getSocketsByMode(mode: "relay" | "signal"): WebSocket[] {
+    return this.state.getWebSockets().filter((ws) => this.readSocketMeta(ws).mode === mode);
+  }
+
+  private async readSignalBlob(role: SignalRole): Promise<string | undefined> {
     const inMem = role === "offer" ? this.slot.offerBlob : this.slot.answerBlob;
     if (inMem !== undefined) {
       return inMem;
@@ -48,7 +96,7 @@ export class SignalBoxDO {
     return typeof stored === "string" && stored.length > 0 ? stored : undefined;
   }
 
-  private async writeSignalBlob(role: "offer" | "answer", blob: string): Promise<void> {
+  private async writeSignalBlob(role: SignalRole, blob: string): Promise<void> {
     if (role === "offer") {
       this.slot.offerBlob = blob;
     } else {
@@ -58,7 +106,7 @@ export class SignalBoxDO {
     await this.state.storage.put?.(key, blob);
   }
 
-  private async deleteSignalBlob(role: "offer" | "answer"): Promise<void> {
+  private async deleteSignalBlob(role: SignalRole): Promise<void> {
     if (role === "offer") {
       delete this.slot.offerBlob;
     } else {
@@ -100,6 +148,13 @@ export class SignalBoxDO {
     await this.state.storage.setAlarm(expiresAtMs);
   }
 
+  private async armSignalTtlAlarm(nowMs: number): Promise<void> {
+    const persistedRelayExp = await this.readRelayExpiresAtMs();
+    this.alarmArmed = true;
+    const targetAlarm = Math.max(nowMs + SIGNAL_TTL_MS, persistedRelayExp ?? 0);
+    await this.state.storage.setAlarm(targetAlarm);
+  }
+
   private async cleanupIfIdle(): Promise<void> {
     if (this.state.getWebSockets().length === 0 && !(await this.hasAnySignalBlob())) {
       this.alarmArmed = false;
@@ -110,16 +165,51 @@ export class SignalBoxDO {
   }
 
   async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+
     if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
       if (typeof this.state.acceptWebSocket !== "function" || typeof this.state.getWebSockets !== "function") {
         return secureJson({ error: "websocket_unavailable" }, 500);
       }
+
+      if (url.pathname.startsWith("/v1/signal/")) {
+        const role = url.searchParams.get("role");
+        if (role !== "offer" && role !== "answer") {
+          return secureJson({ error: "invalid_role_query" }, 400);
+        }
+        if (this.state.getWebSockets().length >= MAX_RELAY_SOCKETS) {
+          return secureJson({ error: "room_full" }, 429);
+        }
+
+        const pair = new WebSocketPair();
+        const [client, server] = Object.values(pair);
+        this.state.acceptWebSocket(server);
+        this.writeSocketMeta(server, { mode: "signal", role });
+
+        const existingBlob = await this.readSignalBlob(role);
+        if (existingBlob) {
+          try {
+            server.send(JSON.stringify({ role, blob: existingBlob }));
+            await this.deleteSignalBlob(role);
+            try { server.close(1000, "signal_delivered"); } catch { }
+            await this.cleanupIfIdle();
+          } catch {
+            try { server.close(1011, "send_failed"); } catch { }
+          }
+        } else {
+          await this.armSignalTtlAlarm(Date.now());
+        }
+
+        return new Response(null, { status: 101, webSocket: client });
+      }
+
       if (this.state.getWebSockets().length >= MAX_RELAY_SOCKETS) {
         return secureJson({ error: "room_full" }, 429);
       }
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       this.state.acceptWebSocket(server);
+      this.writeSocketMeta(server, { mode: "relay" });
       await this.armRelayIdleAlarm(Date.now());
       return new Response(null, { status: 101, webSocket: client });
     }
@@ -143,19 +233,34 @@ export class SignalBoxDO {
         return secureJson({ error: "signal_blob_too_large" }, 413);
       }
 
-      await this.writeSignalBlob(body.role, body.blob);
+      const payloadText = JSON.stringify({ role: body.role, blob: body.blob });
+      let pushedCount = 0;
+      for (const ws of this.state.getWebSockets()) {
+        const meta = this.readSocketMeta(ws);
+        if (meta.mode === "signal" && meta.role === body.role) {
+          try {
+            ws.send(payloadText);
+            pushedCount++;
+            try { ws.close(1000, "signal_delivered"); } catch { }
+          } catch {
+            try { ws.close(1011, "send_failed"); } catch { }
+          }
+        }
+      }
 
-      // Refresh the 30s TTL alarm on offer/answer writes without shortening a persisted relay idle alarm.
-      const persistedRelayExp = await this.readRelayExpiresAtMs();
-      this.alarmArmed = true;
-      const targetAlarm = Math.max(Date.now() + SIGNAL_TTL_MS, persistedRelayExp ?? 0);
-      await this.state.storage.setAlarm(targetAlarm);
+      if (pushedCount > 0) {
+        await this.deleteSignalBlob(body.role);
+        await this.cleanupIfIdle();
+        return secureJson({ status: "pushed", role: body.role }, 200);
+      }
+
+      await this.writeSignalBlob(body.role, body.blob);
+      await this.armSignalTtlAlarm(Date.now());
 
       return secureJson({ status: "stored", role: body.role }, 200);
     }
 
     if (request.method === "GET") {
-      const url = new URL(request.url);
       const role = url.searchParams.get("role");
       if (role !== "offer" && role !== "answer") {
         return secureJson({ error: "invalid_role_query" }, 400);
@@ -167,14 +272,7 @@ export class SignalBoxDO {
       }
 
       await this.deleteSignalBlob(role);
-      if (!(await this.hasAnySignalBlob())) {
-        if (this.state.getWebSockets().length === 0) {
-          this.alarmArmed = false;
-          this.relayExpiresAtMs = null;
-          await this.state.storage.deleteAlarm();
-          await this.state.storage.deleteAll?.();
-        }
-      }
+      await this.cleanupIfIdle();
 
       return secureJson({ role, blob }, 200);
     }
@@ -183,6 +281,12 @@ export class SignalBoxDO {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (this.readSocketMeta(ws).mode === "signal") {
+      try { ws.close(1008, "signal_socket_receive_only"); } catch { }
+      await this.cleanupIfIdle();
+      return;
+    }
+
     if (typeof message === "string" && message.length > MAX_RELAY_MSG_BYTES) {
       try { ws.close(1009, "message_too_big"); } catch { }
       return;
@@ -193,7 +297,7 @@ export class SignalBoxDO {
       return;
     }
     await this.armRelayIdleAlarm(Date.now());
-    const peers = this.state.getWebSockets();
+    const peers = this.getSocketsByMode("relay");
     for (const peer of peers) {
       if (peer !== ws) {
         try {
@@ -207,20 +311,26 @@ export class SignalBoxDO {
 
   async webSocketClose(ws: WebSocket, code = 1000, reason = "closed"): Promise<void> {
     const safeCode = code === 1000 || (code >= 3000 && code <= 4999) ? code : 1000;
+    const meta = this.readSocketMeta(ws);
     try { ws.close(safeCode, reason); } catch { }
-    for (const peer of this.state.getWebSockets()) {
-      if (peer !== ws) {
-        try { peer.close(1001, "peer_disconnected"); } catch { }
+    if (meta.mode === "relay") {
+      for (const peer of this.getSocketsByMode("relay")) {
+        if (peer !== ws) {
+          try { peer.close(1001, "peer_disconnected"); } catch { }
+        }
       }
     }
     await this.cleanupIfIdle();
   }
 
   async webSocketError(ws: WebSocket, _error?: unknown): Promise<void> {
+    const meta = this.readSocketMeta(ws);
     try { ws.close(1011, "socket_error"); } catch { }
-    for (const peer of this.state.getWebSockets()) {
-      if (peer !== ws) {
-        try { peer.close(1001, "peer_error"); } catch { }
+    if (meta.mode === "relay") {
+      for (const peer of this.getSocketsByMode("relay")) {
+        if (peer !== ws) {
+          try { peer.close(1001, "peer_error"); } catch { }
+        }
       }
     }
     await this.cleanupIfIdle();
@@ -231,10 +341,15 @@ export class SignalBoxDO {
     await this.state.storage.delete?.(STORAGE_OFFER_KEY);
     await this.state.storage.delete?.(STORAGE_ANSWER_KEY);
 
+    for (const ws of this.getSocketsByMode("signal")) {
+      try { ws.close(1001, "signal_timeout"); } catch { }
+    }
+
+    const relaySockets = this.getSocketsByMode("relay");
     const persistedRelayExp = await this.readRelayExpiresAtMs();
     const nowMs = Date.now();
     if (persistedRelayExp !== null && nowMs >= persistedRelayExp) {
-      for (const ws of this.state.getWebSockets()) {
+      for (const ws of relaySockets) {
         try { ws.close(1001, "relay_idle_timeout"); } catch { }
       }
       this.relayExpiresAtMs = null;
@@ -243,7 +358,7 @@ export class SignalBoxDO {
       return;
     }
 
-    if (this.state.getWebSockets().length === 0) {
+    if (relaySockets.length === 0) {
       this.alarmArmed = false;
       this.relayExpiresAtMs = null;
       await this.state.storage.deleteAll?.();
@@ -258,7 +373,6 @@ export class SignalBoxDO {
         : nowMs + RELAY_IDLE_TTL_MS;
     this.relayExpiresAtMs = nextAlarm;
     this.alarmArmed = true;
-    await this.state.storage.put?.(STORAGE_RELAY_EXPIRES_KEY, nextAlarm);
     await this.state.storage.setAlarm(nextAlarm);
   }
 }
