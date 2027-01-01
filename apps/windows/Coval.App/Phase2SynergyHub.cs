@@ -40,9 +40,8 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
     private readonly ConcurrentDictionary<string, string> _peerPlatforms = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _pendingUnmounts = new(StringComparer.Ordinal);
     public Coval.Core.Media.Phase3MediaSessionHub MediaHub { get; } = new();
-    private readonly HashSet<string> _syncedClipHashes = new(StringComparer.Ordinal);
+    private readonly SyncedClipHashRing _syncedClipHashes = new();
     private DispatcherQueue? _dispatcher;
-    private string _lastAppliedClipHash = string.Empty;
     private long _suppressLocalClipEchoUntilMonoMs;
     private bool _clipboardHooked;
 
@@ -82,7 +81,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
     public void RegisterCvdtSession(string peerId, LanTlsSessionTransport transport, string localBootId, string remoteBootId, int remotePort)
     {
         _activeTransports[peerId] = transport;
-        string salt = string.CompareOrdinal(localBootId, remoteBootId) <= 0 ? $"{localBootId}:{remoteBootId}" : $"{remoteBootId}:{localBootId}";
+        string salt = SynergyFeedPolicy.ComputeCanonicalCvdtSalt(localBootId, remoteBootId);
         CvdtSessionCredentials creds = CvdtProtocol.DeriveSessionCredentials(_identity.SpkiFingerprintBytes, transport.RemoteSpkiFingerprint, salt);
         _cvdtRegistry.Register(peerId, transport.RemoteHostAddress, remotePort, creds);
     }
@@ -188,15 +187,15 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
         if (ev is null || string.IsNullOrWhiteSpace(ev.Key)) return;
         lock (_clipLock)
         {
-            int removed = _notifications.RemoveAll(n => n.PeerId == peerId && n.Key == ev.Key);
-            if (ev.Action != "removed")
-            {
-                _notifications.Insert(0, new RemoteNotificationItem(peerId, peerName, ev.Key, ev.AppName, ev.Title, ev.Text, ev.PostTimeMs, ev.CanReply, ev.PriorityRank, ev.IsPinned, ev.IsSilent));
-                _notifications.Sort((a, b) => { int c = b.IsPinned.CompareTo(a.IsPinned); if (c != 0) return c; c = b.PriorityRank.CompareTo(a.PriorityRank); return c != 0 ? c : b.PostTimeMs.CompareTo(a.PostTimeMs); });
-                if (_notifications.Count > 30) _notifications.RemoveRange(30, _notifications.Count - 30);
-                _feedVersion++;
-            }
-            else if (removed > 0) _feedVersion++;
+            RemoteNotificationItem? next = ev.Action == "removed"
+                ? null
+                : new RemoteNotificationItem(peerId, peerName, ev.Key, ev.AppName, ev.Title, ev.Text, ev.PostTimeMs, ev.CanReply, ev.PriorityRank, ev.IsPinned, ev.IsSilent);
+            bool changed = SynergyFeedPolicy.UpsertOrRemoveNotification(
+                _notifications,
+                n => n.PeerId == peerId && n.Key == ev.Key,
+                next,
+                (a, b) => SynergyFeedPolicy.CompareNotifications(a.IsPinned, a.PriorityRank, a.PostTimeMs, b.IsPinned, b.PriorityRank, b.PostTimeMs));
+            if (changed) _feedVersion++;
         }
         _dispatcher?.TryEnqueue(() => StateChanged?.Invoke());
     }
@@ -302,9 +301,8 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
     {
         lock (_clipLock)
         {
-            bool isNew = hash != _lastAppliedClipHash && !_syncedClipHashes.Contains(hash);
+            bool isNew = _syncedClipHashes.TryRecordIfNew(hash);
             UpsertDedupClipboardLocked(hash, srcName, text, imgBytes);
-            if (isNew) { _lastAppliedClipHash = hash; if (_syncedClipHashes.Count > 128) _syncedClipHashes.Clear(); _syncedClipHashes.Add(hash); }
             return isNew;
         }
     }
@@ -421,8 +419,7 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
     private void UpsertDedupClipboardLocked(string contentHash, string deviceName, string text, byte[]? imageBytes = null)
     {
         PruneExpiredClipboardsLocked();
-        string preview = text.Replace("\r", " ").Replace("\n", " ").Trim();
-        if (preview.Length > 140) preview = preview[..140] + "...";
+        string preview = SynergyFeedPolicy.FormatPreview(text);
         _clipItems.RemoveAll(x => x.DeviceKey == contentHash);
         _clipItems.Insert(0, new DeviceClipboardState(contentHash, deviceName, preview, text, DateTime.Now.ToString("HH:mm:ss"), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), imageBytes, MonotonicClock.NowMs()));
         _feedVersion++;
@@ -430,11 +427,14 @@ internal sealed class Phase2SynergyHub : IRemoteFsClient, IDisposable
 
     private void PruneExpiredClipboardsLocked()
     {
-        long nowMono = MonotonicClock.NowMs();
-        bool changed = _clipItems.RemoveAll(x => x.CreatedAtMonoMs > 0 ? (nowMono - x.CreatedAtMonoMs) > 86_400_000L : x.CreatedAtMs < DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 86_400_000L) > 0;
-        if (_clipItems.Count > 50) { _clipItems.RemoveRange(50, _clipItems.Count - 50); changed = true; }
-        long imgBytes = 0;
-        for (int i = 0; i < _clipItems.Count; i++) { if (_clipItems[i].ImageBytes is { Length: > 0 } b) { if (imgBytes + b.Length > 48L * 1024 * 1024) { _clipItems[i] = _clipItems[i] with { ImageBytes = null }; changed = true; } else imgBytes += b.Length; } }
+        bool changed = SynergyFeedPolicy.PruneClipboardHistory(
+            _clipItems,
+            static x => x.CreatedAtMonoMs,
+            static x => x.CreatedAtMs,
+            static x => x.ImageBytes,
+            static x => x with { ImageBytes = null },
+            MonotonicClock.NowMs(),
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         if (changed) _feedVersion++;
     }
 
