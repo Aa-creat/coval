@@ -129,6 +129,11 @@
             </intent-filter>
         </receiver>
 
+        <!-- Internal notification-action receiver for rejecting background cast/vcam consent requests -->
+        <receiver
+            android:name=".media.IncomingMediaRequestActionReceiver"
+            android:exported="false" />
+
         <!-- Exported Gatekeeper Binder Service for Gboard Synergy Bridge (live single-signer SHA-256 cert pinning) -->
         <service
             android:name=".ime.CovalGboardBridgeService"
