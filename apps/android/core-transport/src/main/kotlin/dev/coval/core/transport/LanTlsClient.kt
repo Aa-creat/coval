@@ -10,6 +10,7 @@ import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import javax.net.ssl.KeyManager
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSession
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509TrustManager
 
@@ -17,14 +18,23 @@ data class LiveTlsPeer(
     val remoteDeviceId: String,
     val remoteSpkiFingerprint: ByteArray,
     val protocol: String,
-    val cipherSuite: String
+    val cipherSuite: String,
+    val telemetrySnapshot: TlsHandshakeSnapshot = TlsHandshakeTelemetry.fromNegotiated(
+        protocol = protocol,
+        cipherSuite = cipherSuite,
+        peerDeviceId = remoteDeviceId,
+    ),
 ) {
     fun negotiatedTlsSummary(): String = "$protocol/$cipherSuite"
+
+    fun formatBlackBoxTlsLine(role: String): String =
+        TlsHandshakeTelemetry.formatBlackBoxLine(telemetrySnapshot, role)
 }
 
 class LanTlsClient internal constructor(
     private val socket: SSLSocket,
-    val peer: LiveTlsPeer
+    val peer: LiveTlsPeer,
+    private val handshakeRole: String = ROLE_LAN_CLIENT,
 ) : Closeable {
     private val writeLock = Any()
     private val pushbackInput = PushbackInputStream(socket.inputStream, 4)
@@ -35,7 +45,19 @@ class LanTlsClient internal constructor(
     val remoteHostAddress: String
         get() = socket.inetAddress?.hostAddress ?: ""
 
+    val negotiatedTlsSnapshot: TlsHandshakeSnapshot
+        get() = peer.telemetrySnapshot
+
+    val negotiatedBlackBoxLine: String
+        get() = peer.formatBlackBoxTlsLine(handshakeRole)
+
+    fun formatBlackBoxTlsLine(role: String): String =
+        peer.formatBlackBoxTlsLine(role)
+
     companion object {
+        const val ROLE_LAN_CLIENT = "lan-client"
+        const val ROLE_LAN_SERVER = "lan-server"
+
         /** Optional platform hook to bind private LAN sockets directly to physical Wi-Fi (bypassing VPN). */
         @Volatile
         var lanSocketBinder: ((host: String, socket: java.net.Socket) -> Unit)? = null
@@ -48,6 +70,25 @@ class LanTlsClient internal constructor(
 
         fun computeDeviceId(cert: X509Certificate): String =
             computeSpkiFingerprint(cert).toLowerHex()
+
+        internal fun buildVerifiedPeer(
+            remoteDeviceId: String,
+            remoteSpkiFingerprint: ByteArray,
+            session: SSLSession,
+        ): LiveTlsPeer {
+            val telemetrySnapshot = TlsHandshakeTelemetry.fromSslSession(
+                session = session,
+                peerDeviceId = remoteDeviceId,
+            )
+            TlsHandshakeTelemetry.requireTls13(telemetrySnapshot)
+            return LiveTlsPeer(
+                remoteDeviceId = remoteDeviceId,
+                remoteSpkiFingerprint = remoteSpkiFingerprint,
+                protocol = telemetrySnapshot.protocol,
+                cipherSuite = telemetrySnapshot.cipherSuite,
+                telemetrySnapshot = telemetrySnapshot,
+            )
+        }
 
         fun connect(
             host: String,
@@ -98,14 +139,12 @@ class LanTlsClient internal constructor(
 
                 val fp = capturedFp
                     ?: throw SecurityException("mTLS handshake completed without server SPKI fingerprint.")
-                val session = socket.session
-                val peer = LiveTlsPeer(
+                val peer = buildVerifiedPeer(
                     remoteDeviceId = fp.toLowerHex(),
                     remoteSpkiFingerprint = fp,
-                    protocol = session.protocol,
-                    cipherSuite = session.cipherSuite
+                    session = socket.session,
                 )
-                return LanTlsClient(socket, peer)
+                return LanTlsClient(socket, peer, ROLE_LAN_CLIENT)
             } catch (t: Throwable) {
                 runCatching { socket.close() }
                 throw t

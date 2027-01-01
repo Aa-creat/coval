@@ -74,13 +74,12 @@ class LanTlsServer private constructor(
             if (isRevoked(id)) {
                 throw SecurityException("Remote peer $id is revoked.")
             }
-            val peer = LiveTlsPeer(
+            val peer = LanTlsClient.buildVerifiedPeer(
                 remoteDeviceId = id,
                 remoteSpkiFingerprint = fp,
-                protocol = sock.session.protocol,
-                cipherSuite = sock.session.cipherSuite
+                session = sock.session,
             )
-            return LanTlsClient(sock, peer)
+            return LanTlsClient(sock, peer, LanTlsClient.ROLE_LAN_SERVER)
         } catch (t: Throwable) {
             runCatching { sock.close() }
             throw t
