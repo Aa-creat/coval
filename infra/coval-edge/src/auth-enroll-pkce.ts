@@ -62,6 +62,7 @@ export async function computePkceChallengeS256(codeVerifier: string): Promise<st
 
 export function isAllowedBrowserRedirectUri(raw: string): boolean {
   if (!raw || raw.length > 256 || CONTROL_CHAR_RE.test(raw)) return false;
+  if (raw.includes("?") || raw.includes("#") || raw.includes("@")) return false;
   let parsed: URL;
   try {
     parsed = new URL(raw);

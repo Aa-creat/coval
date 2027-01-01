@@ -56,6 +56,7 @@ internal static class EdgeAccountDialogHelper
             TextWrapping = TextWrapping.Wrap
         };
         var accountDevicesHost = new StackPanel { Spacing = 8 };
+        using var dialogClosedCts = new CancellationTokenSource();
 
         void RebuildAccountSection()
         {
@@ -74,7 +75,7 @@ internal static class EdgeAccountDialogHelper
 
             if (!latest.IsDeviceEnrolled)
             {
-                BuildEnrollmentControls(accountDevicesHost, runtime, urlBox, statusText, RebuildAccountSection);
+                BuildEnrollmentControls(accountDevicesHost, runtime, urlBox, statusText, RebuildAccountSection, dialogClosedCts.Token);
                 return;
             }
 
@@ -162,7 +163,14 @@ internal static class EdgeAccountDialogHelper
             CloseButtonText = "关闭",
             XamlRoot = xamlRoot
         };
-        await dialog.ShowAsync();
+        try
+        {
+            await dialog.ShowAsync();
+        }
+        finally
+        {
+            try { dialogClosedCts.Cancel(); } catch { }
+        }
     }
 
     private static void BuildEnrollmentControls(
@@ -170,7 +178,8 @@ internal static class EdgeAccountDialogHelper
         WindowsQuickPairRuntime runtime,
         TextBox urlBox,
         TextBlock statusText,
-        Action rebuild)
+        Action rebuild,
+        CancellationToken dialogClosedToken)
     {
         CancellationTokenSource? browserAuthCts = null;
         Button browserLoginBtn = AppLocalState.CreatePrimaryButton("一键浏览器登录授权");
@@ -181,11 +190,12 @@ internal static class EdgeAccountDialogHelper
         };
         browserLoginBtn.Click += async (_, _) =>
         {
+            if (dialogClosedToken.IsCancellationRequested) return;
             string u = urlBox.Text.Trim();
             if (!IsHttpsUrl(u, out _)) { statusText.Text = "请先填写有效的 https:// 服务地址"; return; }
             browserLoginBtn.IsEnabled = false;
             cancelBrowserBtn.Visibility = Visibility.Visible;
-            browserAuthCts = new CancellationTokenSource();
+            browserAuthCts = CancellationTokenSource.CreateLinkedTokenSource(dialogClosedToken);
             statusText.Text = "正在拉起系统浏览器完成 Cloudflare Access 登录并自动绑定本机公钥…";
             try
             {
@@ -193,6 +203,7 @@ internal static class EdgeAccountDialogHelper
                     u,
                     authorizeUrl => Process.Start(new ProcessStartInfo(authorizeUrl) { UseShellExecute = true }),
                     browserAuthCts.Token);
+                if (dialogClosedToken.IsCancellationRequested) return;
                 statusText.Text = outcome.Ok
                     ? $"设备绑定成功（{outcome.Alg}），后续后台请求将自动使用单设备 PoP 鉴权。"
                     : $"设备绑定失败（HTTP {outcome.StatusCode}）：{outcome.Error}";
@@ -200,9 +211,18 @@ internal static class EdgeAccountDialogHelper
             }
             catch (OperationCanceledException)
             {
-                statusText.Text = "已取消等待浏览器登录回调。";
+                if (!dialogClosedToken.IsCancellationRequested)
+                {
+                    statusText.Text = "已取消等待浏览器登录回调。";
+                }
             }
-            catch (Exception ex) { statusText.Text = $"浏览器登录授权异常：{ex.Message}"; }
+            catch (Exception ex)
+            {
+                if (!dialogClosedToken.IsCancellationRequested)
+                {
+                    statusText.Text = $"浏览器登录授权异常：{ex.Message}";
+                }
+            }
             finally
             {
                 browserAuthCts?.Dispose();

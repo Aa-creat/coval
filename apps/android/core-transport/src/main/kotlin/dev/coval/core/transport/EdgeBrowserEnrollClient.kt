@@ -135,30 +135,33 @@ class EdgeBrowserEnrollClient(
             EdgeDirectoryHttpTransport { method, url, headers, bodyBytes ->
                 val conn = (URL(url).openConnection() as? HttpsURLConnection)
                     ?: throw IllegalArgumentException("HTTPS transport required.")
-                conn.instanceFollowRedirects = false
-                conn.connectTimeout = 15_000
-                conn.readTimeout = 15_000
-                conn.requestMethod = method
-                headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
-                if (bodyBytes != null) {
-                    conn.doOutput = true
-                    conn.outputStream.use { it.write(bodyBytes) }
-                }
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val text = stream?.use { input ->
-                    val buf = ByteArray(MAX_RESPONSE_BYTES)
-                    var readTotal = 0
-                    while (readTotal < buf.size) {
-                        val n = input.read(buf, readTotal, buf.size - readTotal)
-                        if (n <= 0) break
-                        readTotal += n
+                try {
+                    conn.instanceFollowRedirects = false
+                    conn.connectTimeout = 15_000
+                    conn.readTimeout = 15_000
+                    conn.requestMethod = method
+                    headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+                    if (bodyBytes != null) {
+                        conn.doOutput = true
+                        conn.outputStream.use { it.write(bodyBytes) }
                     }
-                    String(buf, 0, readTotal, Charsets.UTF_8)
-                }.orEmpty()
-                val retryAfter = conn.getHeaderField("Retry-After")?.trim()?.toIntOrNull()
-                conn.disconnect()
-                EdgeDirectoryHttpRawResponse(code, text, retryAfter)
+                    val code = conn.responseCode
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    val text = stream?.use { input ->
+                        val buf = ByteArray(MAX_RESPONSE_BYTES)
+                        var readTotal = 0
+                        while (readTotal < buf.size) {
+                            val n = input.read(buf, readTotal, buf.size - readTotal)
+                            if (n <= 0) break
+                            readTotal += n
+                        }
+                        String(buf, 0, readTotal, Charsets.UTF_8)
+                    }.orEmpty()
+                    val retryAfter = conn.getHeaderField("Retry-After")?.trim()?.toIntOrNull()
+                    EdgeDirectoryHttpRawResponse(code, text, retryAfter)
+                } finally {
+                    conn.disconnect()
+                }
             }
     }
 }

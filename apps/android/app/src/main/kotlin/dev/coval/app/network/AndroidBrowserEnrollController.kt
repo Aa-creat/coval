@@ -10,8 +10,10 @@ import dev.coval.app.security.AndroidIdentityStore
 import dev.coval.core.transport.EdgeAccessAuthFlow
 import dev.coval.core.transport.EdgeAccessAuthSession
 import dev.coval.core.transport.EdgeBrowserEnrollClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,6 +45,8 @@ object AndroidBrowserEnrollController {
 
     private var activeSession: EdgeAccessAuthSession? = null
     private var activeBaseUrl: String? = null
+    private var completionJob: Job? = null
+    private var sessionEpoch: Long = 0L
 
     private val _status = MutableStateFlow(BrowserEnrollUiState())
     val status: StateFlow<BrowserEnrollUiState> = _status.asStateFlow()
@@ -55,10 +59,13 @@ object AndroidBrowserEnrollController {
             nowMonoMs = SystemClock.elapsedRealtime(),
             deviceId = localDeviceId,
         )
-        synchronized(lock) {
+        val previousJob = synchronized(lock) {
+            sessionEpoch += 1L
             activeSession = session
             activeBaseUrl = cleanBase
+            completionJob.also { completionJob = null }
         }
+        previousJob?.cancel()
         _status.value = BrowserEnrollUiState(
             phase = BrowserEnrollPhase.WAITING_CALLBACK,
             message = "已在浏览器打开登录页，完成后将自动返回并绑定本机公钥…",
@@ -67,10 +74,13 @@ object AndroidBrowserEnrollController {
     }
 
     fun cancelPending() {
-        synchronized(lock) {
+        val previousJob = synchronized(lock) {
+            sessionEpoch += 1L
             activeSession = null
             activeBaseUrl = null
+            completionJob.also { completionJob = null }
         }
+        previousJob?.cancel()
         _status.value = BrowserEnrollUiState(
             phase = BrowserEnrollPhase.IDLE,
             message = "已取消等待浏览器登录回调。",
@@ -119,12 +129,19 @@ object AndroidBrowserEnrollController {
         }
 
         val appCtx = context.applicationContext
+        val (runEpoch, previousJob) = synchronized(lock) {
+            sessionEpoch += 1L
+            val prev = completionJob
+            completionJob = null
+            Pair(sessionEpoch, prev)
+        }
+        previousJob?.cancel()
         _status.value = BrowserEnrollUiState(
             phase = BrowserEnrollPhase.COMPLETING,
             message = "已收到浏览器登录回调，正在签名并绑定本机硬件公钥…",
         )
-        scope.launch {
-            val outcome = runCatching {
+        val job = scope.launch {
+            val outcome = try {
                 val identity = AndroidIdentityStore.loadOrCreate()
                 client.completeEs256(
                     baseUrl = baseUrl,
@@ -135,26 +152,44 @@ object AndroidBrowserEnrollController {
                     spkiBytes = identity.spkiBytes,
                     deviceLabel = AndroidDeviceInfo.getDeviceName(),
                 )
-            }.getOrElse { e ->
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
                 dev.coval.core.transport.EdgeDirectoryEnrollOutcome(
                     statusCode = 0,
                     ok = false,
                     error = e.message ?: "enroll_exception",
                 )
             }
+            if (!synchronized(lock) { sessionEpoch == runEpoch }) return@launch
             if (outcome.ok) {
                 AndroidQuickPairRuntime.markEnrolledAndRefresh(appCtx, baseUrl)
-                _status.value = BrowserEnrollUiState(
-                    phase = BrowserEnrollPhase.SUCCEEDED,
-                    message = "设备绑定成功（${outcome.alg ?: "ES256"}），已启用每设备硬件密钥鉴权。",
-                )
+                synchronized(lock) {
+                    if (sessionEpoch != runEpoch) return@launch
+                    _status.value = BrowserEnrollUiState(
+                        phase = BrowserEnrollPhase.SUCCEEDED,
+                        message = "设备绑定成功（${outcome.alg ?: "ES256"}），已启用每设备硬件密钥鉴权。",
+                    )
+                }
             } else {
-                _status.value = BrowserEnrollUiState(
-                    phase = BrowserEnrollPhase.FAILED,
-                    message = "设备绑定失败：${outcome.error ?: "状态码 ${outcome.statusCode}"}",
-                )
+                synchronized(lock) {
+                    if (sessionEpoch != runEpoch) return@launch
+                    _status.value = BrowserEnrollUiState(
+                        phase = BrowserEnrollPhase.FAILED,
+                        message = "设备绑定失败：${outcome.error ?: "状态码 ${outcome.statusCode}"}",
+                    )
+                }
             }
         }
+        val cancelNewJob = synchronized(lock) {
+            if (sessionEpoch == runEpoch) {
+                completionJob = job
+                false
+            } else {
+                true
+            }
+        }
+        if (cancelNewJob) job.cancel()
         return true
     }
 }

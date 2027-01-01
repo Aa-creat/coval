@@ -14,6 +14,8 @@ public sealed class LoopbackAuthCallbackListener : IDisposable
 {
     private const int MaxRequestHeadBytes = 8192;
     private const int PerConnectionReadTimeoutMs = 5_000;
+    private const int PerConnectionWriteTimeoutMs = 5_000;
+    private const int MaxConcurrentConnections = 8;
     private const string SuccessHtml =
         "<!doctype html><meta charset=\"utf-8\"><title>Coval</title>" +
         "<body style=\"font-family:system-ui,sans-serif;padding:2rem\">" +
@@ -45,43 +47,131 @@ public sealed class LoopbackAuthCallbackListener : IDisposable
         ArgumentNullException.ThrowIfNull(session);
         Func<long> clock = monoClockMs ?? (() => Environment.TickCount64);
 
-        while (!ct.IsCancellationRequested)
+        using var acceptCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var concurrency = new SemaphoreSlim(MaxConcurrentConnections, MaxConcurrentConnections);
+        var completion = new TaskCompletionSource<EdgeAccessCallbackResult>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        int callbackClaimed = 0;
+        var activeTasks = new List<Task>();
+
+        try
         {
-            using TcpClient client = await _listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
-            client.NoDelay = true;
-            using NetworkStream stream = client.GetStream();
+            while (!acceptCts.IsCancellationRequested)
+            {
+                await concurrency.WaitAsync(acceptCts.Token).ConfigureAwait(false);
+                TcpClient client;
+                try
+                {
+                    client = await _listener.AcceptTcpClientAsync(acceptCts.Token).ConfigureAwait(false);
+                }
+                catch
+                {
+                    concurrency.Release();
+                    throw;
+                }
 
-            string? requestTarget = await TryReadGetRequestTargetAsync(stream, ct).ConfigureAwait(false);
-            if (requestTarget is null)
-            {
-                await WriteHttpResponseAsync(stream, 400, "Bad Request", ErrorHtml, ct).ConfigureAwait(false);
-                continue;
+                activeTasks.RemoveAll(static t => t.IsCompleted);
+                activeTasks.Add(HandleClientAsync(
+                    client,
+                    session,
+                    clock,
+                    ct,
+                    acceptCts,
+                    completion,
+                    concurrency,
+                    () => Interlocked.CompareExchange(ref callbackClaimed, 1, 0) == 0));
             }
-
-            // Ignore unrelated browser probes (e.g., /favicon.ico) without consuming the session.
-            int qIdx = requestTarget.IndexOf('?');
-            string pathOnly = qIdx < 0 ? requestTarget : requestTarget[..qIdx];
-            if (!string.Equals(pathOnly, "/cb", StringComparison.Ordinal))
-            {
-                await WriteHttpResponseAsync(stream, 404, "Not Found", "Not Found", ct).ConfigureAwait(false);
-                continue;
-            }
-
-            string callbackUri = $"{Uri.UriSchemeHttp}{Uri.SchemeDelimiter}127.0.0.1:{Port}{requestTarget}";
-            EdgeAccessCallbackResult result = session.ValidateAndConsumeCallback(callbackUri, clock());
-            if (result.IsSuccess)
-            {
-                await WriteHttpResponseAsync(stream, 200, "OK", SuccessHtml, ct).ConfigureAwait(false);
-            }
-            else
-            {
-                await WriteHttpResponseAsync(stream, 400, "Bad Request", ErrorHtml, ct).ConfigureAwait(false);
-            }
-            return result;
         }
+        catch (OperationCanceledException) when (completion.Task.IsCompleted)
+        {
+        }
+        catch (SocketException) when (completion.Task.IsCompleted)
+        {
+        }
+        catch (ObjectDisposedException) when (completion.Task.IsCompleted)
+        {
+        }
+        finally
+        {
+            try { acceptCts.Cancel(); } catch { }
+            if (activeTasks.Count > 0)
+            {
+                try { await Task.WhenAll(activeTasks).ConfigureAwait(false); } catch { }
+            }
+        }
+
+        if (completion.Task.IsCompletedSuccessfully)
+            return await completion.Task.ConfigureAwait(false);
 
         ct.ThrowIfCancellationRequested();
         return new EdgeAccessCallbackResult(EdgeAccessCallbackStatus.Expired);
+    }
+
+    private async Task HandleClientAsync(
+        TcpClient client,
+        EdgeAccessAuthSession session,
+        Func<long> clock,
+        CancellationToken outerCt,
+        CancellationTokenSource acceptCts,
+        TaskCompletionSource<EdgeAccessCallbackResult> completion,
+        SemaphoreSlim concurrency,
+        Func<bool> tryClaimCallback)
+    {
+        try
+        {
+            using (client)
+            {
+                client.NoDelay = true;
+                using NetworkStream stream = client.GetStream();
+
+                string? requestTarget = await TryReadGetRequestTargetAsync(stream, acceptCts.Token)
+                    .ConfigureAwait(false);
+                if (requestTarget is null)
+                {
+                    await WriteHttpResponseAsync(stream, 400, "Bad Request", ErrorHtml, acceptCts.Token)
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                // Ignore unrelated browser probes (e.g., /favicon.ico) without consuming the session.
+                int qIdx = requestTarget.IndexOf('?');
+                string pathOnly = qIdx < 0 ? requestTarget : requestTarget[..qIdx];
+                if (!string.Equals(pathOnly, "/cb", StringComparison.Ordinal))
+                {
+                    await WriteHttpResponseAsync(stream, 404, "Not Found", "Not Found", acceptCts.Token)
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                if (!tryClaimCallback())
+                {
+                    await WriteHttpResponseAsync(stream, 400, "Bad Request", ErrorHtml, outerCt)
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                string callbackUri = $"{Uri.UriSchemeHttp}{Uri.SchemeDelimiter}127.0.0.1:{Port}{requestTarget}";
+                EdgeAccessCallbackResult result = session.ValidateAndConsumeCallback(callbackUri, clock());
+                if (result.IsSuccess)
+                {
+                    await WriteHttpResponseAsync(stream, 200, "OK", SuccessHtml, outerCt).ConfigureAwait(false);
+                }
+                else
+                {
+                    await WriteHttpResponseAsync(stream, 400, "Bad Request", ErrorHtml, outerCt).ConfigureAwait(false);
+                }
+
+                completion.TrySetResult(result);
+                try { acceptCts.Cancel(); } catch { }
+            }
+        }
+        catch
+        {
+        }
+        finally
+        {
+            concurrency.Release();
+        }
     }
 
     public void Dispose()
@@ -121,7 +211,7 @@ public sealed class LoopbackAuthCallbackListener : IDisposable
             return null;
         }
 
-        if (filled == 0) return null;
+        if (filled == 0 || lineEnd < 0) return null;
         int firstCrLf = FindFirstCrLf(buffer, filled);
         if (firstCrLf <= 0) return null;
 
@@ -160,6 +250,9 @@ public sealed class LoopbackAuthCallbackListener : IDisposable
         string htmlBody,
         CancellationToken ct)
     {
+        using var writeTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        writeTimeoutCts.CancelAfter(PerConnectionWriteTimeoutMs);
+
         byte[] bodyBytes = Encoding.UTF8.GetBytes(htmlBody);
         string head =
             $"HTTP/1.1 {statusCode} {reasonPhrase}\r\n" +
@@ -171,9 +264,9 @@ public sealed class LoopbackAuthCallbackListener : IDisposable
         byte[] headBytes = Encoding.ASCII.GetBytes(head);
         try
         {
-            await stream.WriteAsync(headBytes, ct).ConfigureAwait(false);
-            await stream.WriteAsync(bodyBytes, ct).ConfigureAwait(false);
-            await stream.FlushAsync(ct).ConfigureAwait(false);
+            await stream.WriteAsync(headBytes, writeTimeoutCts.Token).ConfigureAwait(false);
+            await stream.WriteAsync(bodyBytes, writeTimeoutCts.Token).ConfigureAwait(false);
+            await stream.FlushAsync(writeTimeoutCts.Token).ConfigureAwait(false);
         }
         catch { }
     }

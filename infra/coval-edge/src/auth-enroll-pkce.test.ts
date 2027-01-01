@@ -125,6 +125,10 @@ describe("auth-enroll-pkce", () => {
     assert.equal(isAllowedBrowserRedirectUri(`${HTTP_PREFIX}127.0.0.1:45678/cb?foo=1`), false);
     assert.equal(isAllowedBrowserRedirectUri(`${HTTP_PREFIX}127.0.0.1:45678/cb/../cb`), false);
     assert.equal(isAllowedBrowserRedirectUri("coval://edge-enroll/extra"), false);
+    assert.equal(isAllowedBrowserRedirectUri("coval://edge-enroll?"), false);
+    assert.equal(isAllowedBrowserRedirectUri("coval://edge-enroll#"), false);
+    assert.equal(isAllowedBrowserRedirectUri(`${HTTP_PREFIX}127.0.0.1:45678/cb?`), false);
+    assert.equal(isAllowedBrowserRedirectUri(`${HTTP_PREFIX}@127.0.0.1:45678/cb`), false);
   });
 
   it("completes end-to-end Windows loopback PKCE browser enrollment via CF_Authorization cookie", async () => {
