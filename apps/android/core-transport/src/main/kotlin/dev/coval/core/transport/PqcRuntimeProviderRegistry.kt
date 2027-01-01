@@ -122,11 +122,12 @@ class PqcRuntimeProviderRegistry(
      */
     fun createRotationVerifier(): IdentitySignatureVerifier =
         IdentitySignatureVerifier { alg, spkiDer, message, signature ->
-            if (alg == IdentityRotationCodec.ALG_ML_DSA_65 || alg == IdentityRotationCodec.ALG_ML_DSA_87) {
+            val parsedAlg = IdentityKeyAlgorithm.fromWireName(alg)
+            if (parsedAlg == IdentityKeyAlgorithm.ML_DSA_65 || parsedAlg == IdentityKeyAlgorithm.ML_DSA_87) {
                 if (!mlDsaProbe()) {
                     false
                 } else {
-                    JcaMlDsaIdentityKeyProvider.verifyWithSpki(alg, spkiDer, message, signature, provider)
+                    JcaMlDsaIdentityKeyProvider.verifyWithSpki(parsedAlg, spkiDer, message, signature, provider)
                 }
             } else {
                 false
