@@ -1,7 +1,6 @@
 using System.Net;
 using System.Net.WebSockets;
 using System.Text;
-using System.Text.Json;
 using Coval.Core.Doorbell;
 using Xunit;
 
@@ -67,7 +66,7 @@ public sealed class EdgeSignalBoxWebSocketTests
             (Encoding.UTF8.GetBytes("{\"role\":\"answer\","), WebSocketMessageType.Text, false),
             (Encoding.UTF8.GetBytes("\"blob\":\"abc\"}"), WebSocketMessageType.Text, true));
 
-        string? text = await EdgeSignalBoxWebSocketSubscriber.ReadSingleTextMessageAsync(ws, CancellationToken.None);
+        string? text = await EdgeSignalBoxWebSocketSubscriber.ReadSingleTextMessageAsync(ws, TestContext.Current.CancellationToken);
         Assert.Equal("{\"role\":\"answer\",\"blob\":\"abc\"}", text);
     }
 
@@ -75,12 +74,12 @@ public sealed class EdgeSignalBoxWebSocketTests
     public async Task ReadSingleTextMessageAsync_ReturnsNullOnCloseOrOversizedFrame()
     {
         using var closeWs = new FakeWebSocket((Array.Empty<byte>(), WebSocketMessageType.Close, true));
-        Assert.Null(await EdgeSignalBoxWebSocketSubscriber.ReadSingleTextMessageAsync(closeWs, CancellationToken.None));
+        Assert.Null(await EdgeSignalBoxWebSocketSubscriber.ReadSingleTextMessageAsync(closeWs, TestContext.Current.CancellationToken));
 
         byte[] huge = new byte[EdgeSignalBoxWebSocketSubscriber.MaxSignalFrameBytes + 128];
         Array.Fill(huge, (byte)'a');
         using var bigWs = new FakeWebSocket((huge, WebSocketMessageType.Text, true));
-        Assert.Null(await EdgeSignalBoxWebSocketSubscriber.ReadSingleTextMessageAsync(bigWs, CancellationToken.None));
+        Assert.Null(await EdgeSignalBoxWebSocketSubscriber.ReadSingleTextMessageAsync(bigWs, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -88,7 +87,7 @@ public sealed class EdgeSignalBoxWebSocketTests
     {
         string expectedJson = "{\"type\":\"answer\",\"sdp\":\"v=0\"}";
         string blob = EdgeSignalBoxClient.EncryptSignalBlobB64(PairKey, expectedJson, RvId, "answer");
-        string wsFrame = JsonSerializer.Serialize(new SignalBoxGetResponse("answer", blob), SignalBoxJsonContext.Default.SignalBoxGetResponse);
+        string wsFrame = $"{{\"role\":\"answer\",\"blob\":\"{blob}\"}}";
 
         int httpCalls = 0;
         using var http = new HttpClient(new StubHandler(_ =>
@@ -104,7 +103,8 @@ public sealed class EdgeSignalBoxWebSocketTests
             "answer",
             PairKey,
             TimeSpan.FromSeconds(5),
-            wsRawReceiver: (_, _, _) => Task.FromResult<string?>(wsFrame));
+            wsRawReceiver: (_, _, _) => Task.FromResult<string?>(wsFrame),
+            cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Equal(expectedJson, result);
         Assert.Equal(0, httpCalls);
@@ -115,7 +115,7 @@ public sealed class EdgeSignalBoxWebSocketTests
     {
         string expectedJson = "{\"type\":\"answer\",\"sdp\":\"v=0-http\"}";
         string blob = EdgeSignalBoxClient.EncryptSignalBlobB64(PairKey, expectedJson, RvId, "answer");
-        string httpPayload = JsonSerializer.Serialize(new SignalBoxGetResponse("answer", blob), SignalBoxJsonContext.Default.SignalBoxGetResponse);
+        string httpPayload = $"{{\"role\":\"answer\",\"blob\":\"{blob}\"}}";
 
         int httpCalls = 0;
         using var http = new HttpClient(new StubHandler(req =>
@@ -139,7 +139,8 @@ public sealed class EdgeSignalBoxWebSocketTests
             PairKey,
             TimeSpan.FromSeconds(3),
             fallbackRendezvousId: PrevRvId,
-            wsRawReceiver: (_, _, _) => throw new WebSocketException("upgrade rejected"));
+            wsRawReceiver: (_, _, _) => throw new WebSocketException("upgrade rejected"),
+            cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Equal(expectedJson, result);
         Assert.True(httpCalls >= 2);
