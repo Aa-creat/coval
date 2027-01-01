@@ -43,6 +43,7 @@ class SameAccountQuickPairService(
                 subject = listOutcome.subject,
                 reconciliation = null,
                 error = listOutcome.error ?: "http_${listOutcome.statusCode}",
+                retryAfterSec = listOutcome.retryAfterSec,
             )
         }
 

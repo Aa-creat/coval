@@ -83,13 +83,18 @@ class SameAccountQuickPairServiceTest {
     }
 
     @Test
-    fun refreshDirectoryAndReconcileValidatesLocalDeviceIdAndPropagatesHttpFailure() {
+    fun refreshDirectoryAndReconcileValidatesLocalDeviceIdAndPropagatesHttpFailureAndRetryAfter() {
         val keyPair = generateEs256KeyPair()
         var transportCalled = false
+        var mode = 0
         val directoryClient = EdgeAccountDirectoryClient(
             transport = EdgeDirectoryHttpTransport { _, _, _, _ ->
                 transportCalled = true
-                EdgeDirectoryHttpRawResponse(503, """{"ok":false,"error":"directory_unavailable"}""")
+                when (mode) {
+                    0 -> EdgeDirectoryHttpRawResponse(503, """{"ok":false,"error":"directory_unavailable"}""")
+                    1 -> EdgeDirectoryHttpRawResponse(429, """{"ok":false,"error":"rate_limited","retryAfterSec":45}""")
+                    else -> EdgeDirectoryHttpRawResponse(429, """{"ok":false,"error":"rate_limited"}""", retryAfterSec = 30)
+                }
             },
         )
         val enrollment = EdgeEnrollmentCoordinator(directoryClient, clockMs = { 1_798_000_000_000L })
@@ -115,6 +120,25 @@ class SameAccountQuickPairServiceTest {
         assertEquals(503, failed.statusCode)
         assertNull(failed.reconciliation)
         assertEquals("directory_unavailable", failed.error)
+        assertNull(failed.retryAfterSec)
+
+        mode = 1
+        val throttledBody = service.refreshDirectoryAndReconcile(
+            baseUrl = baseUrl,
+            localDeviceId = localId.uppercase(),
+            privateKey = keyPair.private,
+            spkiBytes = keyPair.public.encoded,
+            localTrustedDeviceIds = emptyList(),
+        )
+        assertFalse(throttledBody.ok)
+        assertEquals(429, throttledBody.statusCode)
+        assertEquals(45, throttledBody.retryAfterSec)
+
+        mode = 2
+        val throttledHeader = service.refreshDirectoryAndReconcile(baseUrl, localId, keyPair, emptyList())
+        assertFalse(throttledHeader.ok)
+        assertEquals(429, throttledHeader.statusCode)
+        assertEquals(30, throttledHeader.retryAfterSec)
     }
 
     @Test
@@ -275,7 +299,7 @@ class SameAccountQuickPairServiceTest {
     }
 
     @Test
-    fun rejectIncomingRequestAndRevokeDeviceHandleSuccessAndFailureCleanly() {
+    fun rejectIncomingRequestAndRevokeDeviceHandleSuccessFailureAndUppercaseNormalization() {
         val keyPair = generateEs256KeyPair()
         var revokeStatus = 200
         val directoryClient = EdgeAccountDirectoryClient(
@@ -285,7 +309,7 @@ class SameAccountQuickPairServiceTest {
                 if (revokeStatus == 200) {
                     EdgeDirectoryHttpRawResponse(
                         200,
-                        """{"ok":true,"record":{"deviceId":"$activeTrustedId","alg":"ES256","spkiBase64":"$dummySpkiB64","subject":"acct-user-1","enrolledAtMs":1700000000000,"revokedAtMs":1700000004000}}""",
+                        """{"ok":true,"record":{"deviceId":"${activeTrustedId.uppercase()}","alg":"ES256","spkiBase64":"$dummySpkiB64","subject":"acct-user-1","enrolledAtMs":1700000000000,"revokedAtMs":1700000004000}}""",
                     )
                 } else {
                     EdgeDirectoryHttpRawResponse(403, """{"ok":false,"error":"forbidden"}""")
@@ -306,15 +330,16 @@ class SameAccountQuickPairServiceTest {
             orchestrator = QuickPairOrchestrator(quickPairClient, X25519QuickPairKeyExchange(), sleepMs = {}),
         )
 
-        val rejected = service.rejectIncomingRequest(baseUrl, keyPair, sampleReqId)
+        val rejected = service.rejectIncomingRequest(baseUrl, keyPair.private, keyPair.public.encoded, sampleReqId)
         assertTrue(rejected.ok)
         assertTrue(capturedRejectBody.contains(sampleReqId))
 
         val purged = mutableListOf<String>()
         val revokedOk = service.revokeDeviceAndPurgeLocalTrust(
             baseUrl = baseUrl,
-            keyPair = keyPair,
-            targetDeviceId = activeTrustedId,
+            privateKey = keyPair.private,
+            spkiBytes = keyPair.public.encoded,
+            targetDeviceId = activeTrustedId.uppercase(),
             reason = "lost_device",
             onPurgeLocalTrust = { purged.add(it) },
         )
