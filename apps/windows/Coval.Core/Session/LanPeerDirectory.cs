@@ -83,6 +83,7 @@ public sealed class LanPeerDirectory
         long staleAfterMs = DefaultStalePeerMs)
     {
         ArgumentNullException.ThrowIfNull(isTrusted);
+        List<LiveDiscoveredPeer> candidates;
         lock (_gate)
         {
             var stale = _discoveredPeers
@@ -92,10 +93,11 @@ public sealed class LanPeerDirectory
             foreach (string key in stale)
                 _discoveredPeers.Remove(key);
 
-            return _discoveredPeers.Values
-                .Where(p => !isTrusted(p.DeviceId))
-                .ToList();
+            candidates = _discoveredPeers.Values.ToList();
         }
+
+        // Invoke caller-supplied predicate outside _gate to avoid lock-ordering hazards.
+        return candidates.Where(p => !isTrusted(p.DeviceId)).ToList();
     }
 
     public (string Host, int Port)? TryResolveConnectTarget(string deviceId)

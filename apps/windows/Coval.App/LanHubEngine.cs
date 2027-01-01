@@ -20,6 +20,7 @@ internal sealed class LanHubEngine : IDisposable
     private readonly Phase2SynergyHub _synergyHub;
     private readonly WindowsBleDoorbellClient _bleClient;
     private readonly LanPeerDirectory _peerDirectory;
+    private readonly object _endpointSaveLock = new();
     private readonly CancellationTokenSource _cts = new();
     private readonly Dictionary<string, (long Token, CancellationTokenSource? Cts, LanTlsSessionTransport? Transport)> _activePeerLinks = new(StringComparer.Ordinal);
     private readonly HashSet<string> _userDisconnectedPeers = new(StringComparer.Ordinal);
@@ -114,8 +115,11 @@ internal sealed class LanHubEngine : IDisposable
 
     private void RememberPeerEndpoint(string deviceId, string host, int port)
     {
-        if (_peerDirectory.TryRememberEndpoint(deviceId, host, port, out var snapshot) && snapshot is not null)
-            UiLayoutHelpers.SavePeerEndpoints(snapshot);
+        lock (_endpointSaveLock)
+        {
+            if (_peerDirectory.TryRememberEndpoint(deviceId, host, port, out var snapshot) && snapshot is not null)
+                UiLayoutHelpers.SavePeerEndpoints(snapshot);
+        }
     }
 
     public List<LiveDiscoveredPeer> SnapshotUntrustedNearby()

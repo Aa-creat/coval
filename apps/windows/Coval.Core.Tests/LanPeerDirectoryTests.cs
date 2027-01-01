@@ -15,9 +15,27 @@ public sealed class LanPeerDirectoryTests
         Assert.Empty(dir.SnapshotUntrusted(1000, _ => false));
 
         Assert.True(dir.RecordBeacon("stranger-1", "Phone", "android", "192.168.1.20", 0, 1000, isTrusted: false, strangerDiscoveryActive: true));
+        Assert.True(dir.RecordBeacon("stranger-2", "Tablet", "android", "192.168.1.21", 70000, 1000, isTrusted: false, strangerDiscoveryActive: true));
         List<LiveDiscoveredPeer> nearby = dir.SnapshotUntrusted(1000, _ => false);
-        Assert.Single(nearby);
-        Assert.Equal(47820, nearby[0].ControlPort);
+        Assert.Equal(2, nearby.Count);
+        Assert.All(nearby, peer => Assert.Equal(47820, peer.ControlPort));
+    }
+
+    [Fact]
+    public void SnapshotUntrustedFiltersTrustedPeersOutsideLock()
+    {
+        var dir = new LanPeerDirectory("self-dev");
+        dir.RecordBeacon("trusted-1", "MyPhone", "android", "192.168.1.30", 47820, 1_000, isTrusted: true, strangerDiscoveryActive: true);
+        dir.RecordBeacon("stranger-1", "Guest", "android", "192.168.1.31", 47820, 1_000, isTrusted: false, strangerDiscoveryActive: true);
+
+        List<LiveDiscoveredPeer> untrusted = dir.SnapshotUntrusted(1_500, id =>
+        {
+            // Verify re-entrant directory read inside predicate does not deadlock.
+            _ = dir.TryGetKnownEndpoint(id);
+            return id == "trusted-1";
+        });
+        Assert.Single(untrusted);
+        Assert.Equal("stranger-1", untrusted[0].DeviceId);
     }
 
     [Fact]
@@ -65,7 +83,7 @@ public sealed class LanPeerDirectoryTests
         Assert.NotNull(snap1);
         Assert.Equal(("10.0.0.8", 47820), snap1!["peer-1"]);
 
-        Assert.False(dir.TryRememberEndpoint("peer-1", "10.0.0.8", 47820, out var snap2));
+        Assert.False(dir.TryRememberEndpoint("peer-1", "10.0.0.8", 70000, out var snap2));
         Assert.Null(snap2);
 
         Assert.True(dir.TryRememberEndpoint("peer-1", "10.0.0.9", 48000, out var snap3));
