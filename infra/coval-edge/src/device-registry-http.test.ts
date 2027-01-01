@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
 import {
   MAX_REASON_LENGTH,
   extractClientKey,
@@ -11,25 +12,25 @@ import {
 
 describe("device-registry-http helpers", () => {
   it("validates JSON content-type headers case-insensitively with parameters", () => {
-    expect(isJsonContentType("application/json")).toBe(true);
-    expect(isJsonContentType("Application/JSON; charset=utf-8")).toBe(true);
-    expect(isJsonContentType("text/plain")).toBe(false);
-    expect(isJsonContentType(null)).toBe(false);
+    assert.equal(isJsonContentType("application/json"), true);
+    assert.equal(isJsonContentType("Application/JSON; charset=utf-8"), true);
+    assert.equal(isJsonContentType("text/plain"), false);
+    assert.equal(isJsonContentType(null), false);
   });
 
   it("sanitizes rate keys and extracts client IP or anonymous fallback", () => {
-    expect(sanitizeRateKey(" 2001:db8::1 ", "fallback")).toBe("2001:db8::1");
-    expect(sanitizeRateKey("user name\r\n!#$", "fallback")).toBe("user_name____");
-    expect(sanitizeRateKey("   ", "fallback")).toBe("fallback");
-    expect(sanitizeRateKey("a".repeat(200), "fallback").length).toBe(120);
+    assert.equal(sanitizeRateKey(" 2001:db8::1 ", "fallback"), "2001:db8::1");
+    assert.equal(sanitizeRateKey("user name\r\n!#$", "fallback"), "user_name____");
+    assert.equal(sanitizeRateKey("   ", "fallback"), "fallback");
+    assert.equal(sanitizeRateKey("a".repeat(200), "fallback").length, 120);
 
     const withIp = new Request("https://edge.example/v1/enroll", {
       headers: { "cf-connecting-ip": "198.51.100.7" },
     });
-    expect(extractClientKey(withIp)).toBe("198.51.100.7");
+    assert.equal(extractClientKey(withIp), "198.51.100.7");
 
     const withoutIp = new Request("https://edge.example/v1/enroll");
-    expect(extractClientKey(withoutIp)).toBe("anonymous");
+    assert.equal(extractClientKey(withoutIp), "anonymous");
   });
 
   it("enforces content-type, size limits, UTF-8, and JSON object rules in readBoundedJsonObject", async () => {
@@ -38,7 +39,7 @@ describe("device-registry-http helpers", () => {
       headers: { "content-type": "text/plain" },
       body: "{}",
     });
-    expect(await readBoundedJsonObject(wrongType, 1024)).toEqual({
+    assert.deepEqual(await readBoundedJsonObject(wrongType, 1024), {
       ok: false,
       status: 415,
       error: "unsupported_media_type",
@@ -49,7 +50,7 @@ describe("device-registry-http helpers", () => {
       headers: { "content-type": "application/json", "content-length": "2048" },
       body: "{}",
     });
-    expect(await readBoundedJsonObject(declaredTooLarge, 1024)).toEqual({
+    assert.deepEqual(await readBoundedJsonObject(declaredTooLarge, 1024), {
       ok: false,
       status: 413,
       error: "payload_too_large",
@@ -60,7 +61,7 @@ describe("device-registry-http helpers", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ data: "x".repeat(200) }),
     });
-    expect(await readBoundedJsonObject(streamTooLarge, 64)).toEqual({
+    assert.deepEqual(await readBoundedJsonObject(streamTooLarge, 64), {
       ok: false,
       status: 413,
       error: "payload_too_large",
@@ -71,7 +72,7 @@ describe("device-registry-http helpers", () => {
       headers: { "content-type": "application/json" },
       body: new Uint8Array([0xff, 0xfe, 0xfd]),
     });
-    expect(await readBoundedJsonObject(invalidUtf8, 1024)).toEqual({
+    assert.deepEqual(await readBoundedJsonObject(invalidUtf8, 1024), {
       ok: false,
       status: 400,
       error: "invalid_utf8",
@@ -82,7 +83,7 @@ describe("device-registry-http helpers", () => {
       headers: { "content-type": "application/json" },
       body: "[1,2,3]",
     });
-    expect(await readBoundedJsonObject(jsonArray, 1024)).toEqual({
+    assert.deepEqual(await readBoundedJsonObject(jsonArray, 1024), {
       ok: false,
       status: 400,
       error: "invalid_json_object",
@@ -93,7 +94,7 @@ describe("device-registry-http helpers", () => {
       headers: { "content-type": "application/json; charset=utf-8" },
       body: JSON.stringify({ deviceId: "dev-1" }),
     });
-    expect(await readBoundedJsonObject(validObj, 1024)).toEqual({
+    assert.deepEqual(await readBoundedJsonObject(validObj, 1024), {
       ok: true,
       obj: { deviceId: "dev-1" },
     });
@@ -111,24 +112,24 @@ describe("device-registry-http helpers", () => {
     };
 
     const okEmpty = parseVerifyDevicePayload(base);
-    expect(okEmpty.ok).toBe(true);
+    assert.equal(okEmpty.ok, true);
     if (okEmpty.ok) {
-      expect(okEmpty.payload.body.byteLength).toBe(0);
+      assert.equal(okEmpty.payload.body.byteLength, 0);
     }
 
     const okWithBody = parseVerifyDevicePayload({ ...base, bodyB64: "aGVsbG8=" });
-    expect(okWithBody.ok).toBe(true);
+    assert.equal(okWithBody.ok, true);
     if (okWithBody.ok) {
-      expect(new TextDecoder().decode(okWithBody.payload.body)).toBe("hello");
+      assert.equal(new TextDecoder().decode(okWithBody.payload.body), "hello");
     }
 
-    expect(parseVerifyDevicePayload({ ...base, timestampMs: Number.NaN })).toEqual({
+    assert.deepEqual(parseVerifyDevicePayload({ ...base, timestampMs: Number.NaN }), {
       ok: false,
       status: 400,
       error: "missing_or_invalid_fields",
     });
 
-    expect(parseVerifyDevicePayload({ ...base, bodyB64: "not*base64!" })).toEqual({
+    assert.deepEqual(parseVerifyDevicePayload({ ...base, bodyB64: "not*base64!" }), {
       ok: false,
       status: 400,
       error: "invalid_body_base64",
@@ -136,28 +137,30 @@ describe("device-registry-http helpers", () => {
   });
 
   it("validates revoke device payloads and rejects control characters or oversized reasons", () => {
-    expect(parseRevokeDevicePayload({})).toEqual({
+    assert.deepEqual(parseRevokeDevicePayload({}), {
       ok: false,
       status: 400,
       error: "missing_device_id",
     });
-    expect(parseRevokeDevicePayload({ deviceId: "dev-1", reason: "lost\nphone" })).toEqual({
+    assert.deepEqual(parseRevokeDevicePayload({ deviceId: "dev-1", reason: "lost\nphone" }), {
       ok: false,
       status: 400,
       error: "invalid_reason",
     });
-    expect(
+    assert.deepEqual(
       parseRevokeDevicePayload({ deviceId: "dev-1", reason: "r".repeat(MAX_REASON_LENGTH + 1) }),
-    ).toEqual({
-      ok: false,
-      status: 400,
-      error: "invalid_reason",
-    });
-    expect(
+      {
+        ok: false,
+        status: 400,
+        error: "invalid_reason",
+      },
+    );
+    assert.deepEqual(
       parseRevokeDevicePayload({ deviceId: "dev-1", reason: "r".repeat(MAX_REASON_LENGTH) }),
-    ).toEqual({
-      ok: true,
-      payload: { deviceId: "dev-1", reason: "r".repeat(MAX_REASON_LENGTH) },
-    });
+      {
+        ok: true,
+        payload: { deviceId: "dev-1", reason: "r".repeat(MAX_REASON_LENGTH) },
+      },
+    );
   });
 });
