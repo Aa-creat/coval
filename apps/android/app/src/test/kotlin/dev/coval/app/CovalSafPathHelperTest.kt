@@ -11,10 +11,13 @@ import java.util.Locale
 
 class CovalSafPathHelperTest {
     @Test
-    fun parseDocIdNormalizesPosixPathAndDefaultsMissingColonToRoot() {
+    fun parseDocIdNormalizesPosixPathBackslashesNullBytesAndSpacedDots() {
         assertEquals("peerA" to "/", CovalSafPathHelper.parseDocId("peerA"))
         assertEquals("peerA" to "/docs/report.pdf", CovalSafPathHelper.parseDocId("peerA:/docs//sub/../report.pdf"))
+        assertEquals("peerA" to "/docs/report.pdf", CovalSafPathHelper.parseDocId("""peerA:\docs\sub\..\report.pdf"""))
         assertEquals("peerA" to "/", CovalSafPathHelper.parseDocId("peerA:/../../"))
+        assertEquals("/a/c.txt", CovalSafPathHelper.normalizePosixPath("/a/b/ .. / . /c\u0000.txt"))
+        assertEquals("/docs/file.txt", CovalSafPathHelper.normalizePosixPath("""\docs\\nested\..\file.txt"""))
     }
 
     @Test
@@ -27,7 +30,7 @@ class CovalSafPathHelperTest {
     }
 
     @Test
-    fun buildDocumentPathConstructsAncestorsFromRootOrParentAndRejectsNonChild() {
+    fun buildDocumentPathConstructsAncestorsFromRootOrParentAndRejectsNonChildOrCrossPeer() {
         val (rootId, fromRoot) = CovalSafPathHelper.buildDocumentPath(null, "peerA:/a/b/c.txt")
         assertEquals("peerA", rootId)
         assertEquals(listOf("peerA:/", "peerA:/a", "peerA:/a/b", "peerA:/a/b/c.txt"), fromRoot)
@@ -36,13 +39,21 @@ class CovalSafPathHelperTest {
         assertNull(nestedRoot)
         assertEquals(listOf("peerA:/a", "peerA:/a/b", "peerA:/a/b/c.txt"), fromParent)
 
-        var threw = false
+        var threwNonChild = false
         try {
             CovalSafPathHelper.buildDocumentPath("peerA:/docs", "peerA:/other/file.txt")
         } catch (_: FileNotFoundException) {
-            threw = true
+            threwNonChild = true
         }
-        assertTrue("Expected FileNotFoundException for non-child path", threw)
+        assertTrue("Expected FileNotFoundException for non-child path", threwNonChild)
+
+        var threwCrossPeer = false
+        try {
+            CovalSafPathHelper.buildDocumentPath("peerA:/docs", "peerB:/docs/file.txt")
+        } catch (_: FileNotFoundException) {
+            threwCrossPeer = true
+        }
+        assertTrue("Expected FileNotFoundException for cross-peer path", threwCrossPeer)
     }
 
     @Test
@@ -61,6 +72,14 @@ class CovalSafPathHelperTest {
                 childFailed = true
             }
             assertTrue("Expected resolveChildPath to reject '$bad'", childFailed)
+
+            var renameFailed = false
+            try {
+                CovalSafPathHelper.resolveRenamePath("/docs/old.txt", bad)
+            } catch (_: IllegalArgumentException) {
+                renameFailed = true
+            }
+            assertTrue("Expected resolveRenamePath to reject '$bad'", renameFailed)
         }
 
         var rootRenameFailed = false

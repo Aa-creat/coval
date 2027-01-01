@@ -11,6 +11,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.util.Base64
+import dev.coval.app.vfs.CovalSafPathHelper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -436,12 +437,7 @@ object AndroidSynergyHub {
     private fun isBlockedSensitive(text: String): Boolean =
         text.contains("-----BEGIN ") && text.contains("PRIVATE KEY-----")
 
-    fun normalizeSafePosixPath(rawPath: String?): String {
-        if (rawPath.isNullOrBlank() || rawPath == "/") return "/"
-        val stack = ArrayDeque<String>()
-        rawPath.replace('\\', '/').trim().split('/').forEach { if (it == "..") { if (stack.isNotEmpty()) stack.removeLast() } else if (it.isNotEmpty() && it != ".") stack.addLast(it) }
-        return if (stack.isEmpty()) "/" else "/" + stack.joinToString("/")
-    }
+    fun normalizeSafePosixPath(rawPath: String?): String = CovalSafPathHelper.normalizePosixPath(rawPath)
     private fun sha256Hex(text: String): String = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
     private fun buildEnvelope(type: String, payload: JSONObject, explicitId: String? = null, replyTo: String? = null): String =
         JSONObject().apply { put("v", 5); put("id", explicitId ?: "syn-%08d".format(msgSeq.incrementAndGet())); if (!replyTo.isNullOrBlank()) put("replyTo", replyTo); put("monoMs", SystemClock.elapsedRealtime()); put("type", type); put("payload", payload) }.toString()

@@ -11,7 +11,8 @@ internal object CovalSafPathHelper {
     fun normalizePosixPath(rawPath: String?): String {
         if (rawPath.isNullOrBlank() || rawPath == "/") return "/"
         val stack = ArrayDeque<String>()
-        rawPath.replace('\\', '/').trim().split('/').forEach { segment ->
+        rawPath.replace("\u0000", "").replace('\\', '/').trim().split('/').forEach { rawSegment ->
+            val segment = rawSegment.trim()
             when {
                 segment == ".." -> if (stack.isNotEmpty()) stack.removeLast()
                 segment.isNotEmpty() && segment != "." -> stack.addLast(segment)
