@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Coval.Core.Protocol;
 using Microsoft.UI.Dispatching;
 
 namespace Coval.App;
@@ -33,11 +34,6 @@ internal sealed unsafe partial class WinCastImeSink : IDisposable
     private const uint CfsPoint = 0x0002;
     private const uint CfsCandidatePos = 0x0040;
 
-    private const int VkBack = 0x08, VkTab = 0x09, VkReturn = 0x0D, VkEscape = 0x1B;
-    private const int VkShift = 0x10, VkControl = 0x11, VkMenu = 0x12, VkDelete = 0x2E;
-    private const int VkPageUp = 0x21, VkPageDown = 0x22, VkEnd = 0x23, VkHome = 0x24;
-    private const int VkLeft = 0x25, VkUp = 0x26, VkRight = 0x27, VkDown = 0x28;
-
     private static readonly ConcurrentDictionary<nint, WinCastImeSink> ActiveSinks = new();
     private static readonly object ClassRegLock = new();
     private static bool _classRegistered;
@@ -50,7 +46,7 @@ internal sealed unsafe partial class WinCastImeSink : IDisposable
     private nint _imeHwnd;
     private int _anchorX = 40;
     private int _anchorY = 40;
-    private char _pendingHighSurrogate;
+    private WinCastImeCharAccumulator _charAccumulator;
     private int _disposed;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -287,7 +283,7 @@ internal sealed unsafe partial class WinCastImeSink : IDisposable
                 string committed = ReadImeResultString(hwnd);
                 if (!string.IsNullOrEmpty(committed))
                 {
-                    _pendingHighSurrogate = '\0';
+                    _charAccumulator.Reset();
                     _onCommitText(committed);
                 }
                 result = 0; // Suppress duplicate WM_CHAR per Win11 TSF3 rule
@@ -295,36 +291,16 @@ internal sealed unsafe partial class WinCastImeSink : IDisposable
             }
             case WmChar:
             {
-                char ch = (char)(wParam & 0xFFFF);
-                if (char.IsHighSurrogate(ch))
-                {
-                    _pendingHighSurrogate = ch;
-                    return true;
-                }
-                if (char.IsLowSurrogate(ch))
-                {
-                    if (_pendingHighSurrogate != '\0')
-                    {
-                        string pair = new([_pendingHighSurrogate, ch]);
-                        _pendingHighSurrogate = '\0';
-                        _onCommitText(pair);
-                    }
-                    return true;
-                }
-                _pendingHighSurrogate = '\0';
-                if (!char.IsControl(ch))
-                {
-                    _onCommitText(ch.ToString());
-                }
+                string? committed = _charAccumulator.Feed((char)(wParam & 0xFFFF));
+                if (committed is not null) _onCommitText(committed);
                 return true;
             }
             case WmKeyDown:
             {
                 int vk = (int)(wParam & 0xFFFF);
                 // Win11 TSF3 rule: never swallow modifiers, Win key, or VK_PROCESSKEY
-                if (Coval.Core.Protocol.ImeKeyMap.IsImePassThroughVk(vk)) return false;
-                if (TryDispatchLogicalKey(vk)) return true;
-                return false;
+                if (ImeKeyMap.IsImePassThroughVk(vk)) return false;
+                return TryDispatchLogicalKey(vk);
             }
             case WmKeyUp:
                 return false;
@@ -338,57 +314,14 @@ internal sealed unsafe partial class WinCastImeSink : IDisposable
 
     private bool TryDispatchLogicalKey(int vk)
     {
-        bool ctrl = (GetKeyState(VkControl) & 0x8000) != 0;
-        bool shift = (GetKeyState(VkShift) & 0x8000) != 0;
-        bool alt = (GetKeyState(VkMenu) & 0x8000) != 0;
+        bool ctrl = (GetKeyState(WinCastImeInputMapper.VkControl) & 0x8000) != 0;
+        bool shift = (GetKeyState(WinCastImeInputMapper.VkShift) & 0x8000) != 0;
+        bool alt = (GetKeyState(WinCastImeInputMapper.VkMenu) & 0x8000) != 0;
 
-        if (ctrl && !alt)
-        {
-            string? shortcut = vk switch
-            {
-                'A' => "select_all",
-                'C' => "copy",
-                'X' => "cut",
-                'V' => "paste",
-                'Z' => shift ? "redo" : "undo",
-                'Y' => "redo",
-                _ => null
-            };
-            if (shortcut is not null)
-            {
-                _onLogicalKey(shortcut, null);
-                return true;
-            }
-        }
+        if (!WinCastImeInputMapper.TryMapLogicalKey(vk, ctrl, shift, alt, out string keyName, out string[]? mods))
+            return false;
 
-        string? keyName = vk switch
-        {
-            VkBack => "backspace",
-            VkDelete => "delete",
-            VkReturn => "enter",
-            VkTab => "tab",
-            VkEscape => "esc",
-            VkLeft => "left",
-            VkRight => "right",
-            VkUp => "up",
-            VkDown => "down",
-            VkHome => "home",
-            VkEnd => "end",
-            VkPageUp => "page_up",
-            VkPageDown => "page_down",
-            _ => null
-        };
-        if (keyName is null) return false;
-
-        List<string>? mods = null;
-        if (shift || ctrl || alt)
-        {
-            mods = [];
-            if (shift) mods.Add("shift");
-            if (ctrl) mods.Add("ctrl");
-            if (alt) mods.Add("alt");
-        }
-        _onLogicalKey(keyName, mods?.ToArray());
+        _onLogicalKey(keyName, mods);
         return true;
     }
 
