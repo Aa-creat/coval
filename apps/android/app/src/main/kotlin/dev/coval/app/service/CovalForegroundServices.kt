@@ -96,9 +96,7 @@ class LinkForegroundService : Service() {
     private var shortWakeLock: PowerManager.WakeLock? = null
     private val shortWakeLockRefCount = AtomicInteger(0)
     private val shortWakeLockLock = Any()
-    private val lastBgDialMono = HashMap<String, Long>()
-    private val disconnectedSinceMono = HashMap<String, Long>()
-    private val dialFailStreak = HashMap<String, Int>()
+    private val dialBackoff = PeerDialBackoffTracker()
     private var lastNotificationText: String = ""
     @Volatile private var allDisconnectedSinceMono: Long = 0L
 
@@ -188,9 +186,7 @@ class LinkForegroundService : Service() {
         UsbHandshakeRunner.configureServiceHooks(
             onDisconnected = { peerId, _, _, reason ->
                 val now = SystemClock.elapsedRealtime()
-                if (reason.contains("Timeout") || reason.contains("Connect") || reason.contains("NoRoute") || reason.contains("UnknownHost")) {
-                    synchronized(dialFailStreak) { dialFailStreak[peerId] = (dialFailStreak[peerId] ?: 0) + 1 }
-                }
+                dialBackoff.recordDisconnectReason(peerId, reason)
                 val delayMs = synchronized(reconnectSm) { reconnectSm.scheduleBackoff(now) }
                 blackBox.log(
                     now,
@@ -369,8 +365,7 @@ class LinkForegroundService : Service() {
                 AndroidTrustStore.saveOrUpdate(this, tp.copy(lastHostAddress = live.hostAddress, controlPort = live.controlPort))
             }
             if (connected.contains(tp.deviceId)) {
-                synchronized(disconnectedSinceMono) { disconnectedSinceMono.remove(tp.deviceId) }
-                synchronized(dialFailStreak) { dialFailStreak.remove(tp.deviceId) }
+                dialBackoff.markConnected(tp.deviceId)
                 continue
             }
             if (UsbHandshakeRunner.isUserDisconnected(tp.deviceId)) continue
@@ -378,14 +373,7 @@ class LinkForegroundService : Service() {
             val port = live?.controlPort ?: tp.controlPort
             if (host.isBlank()) continue
             hasPendingReconnect = true
-            val downSince = synchronized(disconnectedSinceMono) { disconnectedSinceMono.getOrPut(tp.deviceId) { now } }
-            val mobilePeer = tp.platform == "android" || tp.platform == "tablet"
-            if (mobilePeer && localId.isNotEmpty() && localId < tp.deviceId && now - downSince < 6_000L) continue
-            val prev = synchronized(lastBgDialMono) { lastBgDialMono[tp.deviceId] ?: 0L }
-            val fails = synchronized(dialFailStreak) { dialFailStreak[tp.deviceId] ?: 0 }
-            val minGapMs = minOf(15_000L shl minOf(fails, 5), 300_000L)
-            if (!force && now - prev < minGapMs) continue
-            synchronized(lastBgDialMono) { lastBgDialMono[tp.deviceId] = now }
+            if (!dialBackoff.shouldAttemptDialAndRecord(tp.deviceId, tp.platform, localId, now, force)) continue
             UsbHandshakeRunner.dialLanAsync(
                 host = host,
                 port = port,
@@ -420,13 +408,7 @@ class LinkForegroundService : Service() {
         val connectedIds = LivePeerRegistry.connectedSnapshot()
         val trusted = AndroidTrustStore.loadAll(this)
         val onlineNames = trusted.filter { it.deviceId in connectedIds }.map { it.deviceName }
-        val connectedCount = connectedIds.size
-        val title = if (connectedCount > 0) "已连接 $connectedCount 台设备" else "Coval"
-        val text = when {
-            onlineNames.isNotEmpty() -> "${onlineNames.joinToString("、")} 设备在线"
-            connectedCount > 0 -> "$connectedCount 台设备在线"
-            else -> "等待附近设备连接"
-        }
+        val (title, text) = LinkReconnectPolicy.formatConnectionNotification(connectedIds.size, onlineNames)
         val key = "$title|$text"
         if (key == lastNotificationText) return
         lastNotificationText = key
