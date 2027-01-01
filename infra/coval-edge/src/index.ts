@@ -21,6 +21,7 @@ import { WakeGateDO } from "./wake-gate-do.ts";
 import {
   computeSubjectHashHex,
   DEVICE_REGISTRY_SHARD,
+  getNamedDurableObjectStub,
   hasDevicePopHeaders,
   isDeviceRegistryPublicPath,
   isDeviceRotationPath,
@@ -157,7 +158,7 @@ export default {
       if (!env.DEVICE_REGISTRY_DO) {
         return secureJson({ error: "device_registry_not_configured" }, 503);
       }
-      const stub = env.DEVICE_REGISTRY_DO.get(env.DEVICE_REGISTRY_DO.idFromName(DEVICE_REGISTRY_SHARD));
+      const stub = getNamedDurableObjectStub(env.DEVICE_REGISTRY_DO, DEVICE_REGISTRY_SHARD);
       return stub.fetch(request);
     }
 
@@ -224,7 +225,7 @@ export default {
       if (contentType) sanitizedHeaders.set("Content-Type", contentType);
       const cfIp = request.headers.get("cf-connecting-ip");
       if (cfIp) sanitizedHeaders.set("CF-Connecting-IP", cfIp);
-      const stub = env.DEVICE_REGISTRY_DO.get(env.DEVICE_REGISTRY_DO.idFromName(DEVICE_REGISTRY_SHARD));
+      const stub = getNamedDurableObjectStub(env.DEVICE_REGISTRY_DO, DEVICE_REGISTRY_SHARD);
       return stub.fetch(
         new Request("https://localhost/internal/devices/rotate", {
           method: "POST",
@@ -251,7 +252,7 @@ export default {
       if (hasBody) {
         sanitizedHeaders.set("Content-Type", "application/json");
       }
-      const stub = env.QUICK_PAIR_DO.get(env.QUICK_PAIR_DO.idFromName(subjectHash));
+      const stub = getNamedDurableObjectStub(env.QUICK_PAIR_DO, subjectHash);
       return stub.fetch(
         new Request(internalUrl.toString(), {
           method: request.method,
@@ -380,8 +381,7 @@ export default {
         return secureJson({ error: "forbidden" }, 403);
       }
 
-      const id = env.WAKE_GATE_DO.idFromName(normalizedTarget);
-      const stub = env.WAKE_GATE_DO.get(id);
+      const stub = getNamedDurableObjectStub(env.WAKE_GATE_DO, normalizedTarget);
       return stub.fetch(
         new Request(request.url, {
           method: "POST",
@@ -403,8 +403,7 @@ export default {
       if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
         return secureJson({ error: "websocket_required" }, 426);
       }
-      const id = env.SIGNAL_BOX_DO.idFromName(`relay:${roomId}`);
-      const stub = env.SIGNAL_BOX_DO.get(id);
+      const stub = getNamedDurableObjectStub(env.SIGNAL_BOX_DO, `relay:${roomId}`);
       return stub.fetch(request);
     }
 
@@ -414,8 +413,7 @@ export default {
         return secureJson({ error: "invalid_rendezvous_id" }, 400);
       }
 
-      const id = env.SIGNAL_BOX_DO.idFromName(rendezvousId);
-      const stub = env.SIGNAL_BOX_DO.get(id);
+      const stub = getNamedDurableObjectStub(env.SIGNAL_BOX_DO, rendezvousId);
       if (request.method === "POST") {
         const rawText = preReadBodyText ?? (await readBoundedText(request, MAX_SIGNAL_BODY_BYTES));
         if (rawText === null) return secureJson({ error: "payload_too_large" }, 413);
