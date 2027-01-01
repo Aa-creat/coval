@@ -166,10 +166,11 @@ public sealed class WinFspPathMapper
         return removed;
     }
 
-    public void OnRename(string oldWinPath, string newWinPath, string newPosixPath)
+    public void OnRename(string oldWinPath, string newWinPath, string newPosixPath, bool isDirectory = false)
     {
         string normOld = NormalizeWinPath(oldWinPath);
         string normNew = NormalizeWinPath(newWinPath);
+        if (isDirectory) InvalidateDirectory(normOld);
         lock (_lock)
         {
             RemoveByWinLocked(normOld);
