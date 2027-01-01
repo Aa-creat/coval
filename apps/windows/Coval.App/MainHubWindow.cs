@@ -73,7 +73,7 @@ public sealed class MainHubWindow : Window
         _lanEngine.StateChanged += () => DispatcherQueue.TryEnqueue(RefreshCurrentPageIfChanged);
         _lanEngine.SasVerificationRequested += (peerId, peerName, sasCode) =>
             DispatcherQueue.TryEnqueue(() => ShowSasVerificationDialogAsync(peerId, peerName, sasCode));
-        _quickPairRuntime = new WindowsQuickPairRuntime(_identity, _trustStore, (id, name) => _ = _lanEngine.ConnectTrustedPeerAsync(id, name), (id, name) => _lanEngine.OnPeerRevoked(id, name));
+        _quickPairRuntime = new WindowsQuickPairRuntime(_identity, _trustStore, (id, name) => _ = _lanEngine.ConnectTrustedPeerAsync(id, name), (id, name) => _lanEngine.OnPeerRevoked(id, name), payload => _ = _synergyHub.BroadcastControlToOnlinePeersAsync(WindowsDeviceKeyRotator.BuildIdentityRotateEnvelope(payload)));
         _quickPairRuntime.StateChanged += () => DispatcherQueue.TryEnqueue(() => { if (_isWindowVisible && _currentPageTag == "devices" && _activeAddDeviceDialog is null && !SynergyOverlaysHelper.IsOverlayOpen) RenderDevicesView(preserveScroll: true); });
         _quickPairRuntime.IncomingConsentRequested += prompt => DispatcherQueue.TryEnqueue(() => _ = QuickPairUiHelper.TryShowIncomingConsentDialogAsync(() => _isWindowVisible, () => _navView?.XamlRoot, _quickPairRuntime, prompt));
         _trayHost = new WindowsTrayHost(
