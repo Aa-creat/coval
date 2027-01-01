@@ -193,13 +193,14 @@ class PqcRuntimeProviderRegistryTest {
         val payload = IdentityRotationCoordinator.createSignedRotation(
             oldProvider = oldKey,
             newProvider = newKey,
-            nowMs = 1_700_000_000_000L,
+            issuedAtMs = 1_700_000_000_000L,
             nonceHex = "00112233445566778899aabbccddeeff",
         )
         val result = coordinator.applyRotation(
             payload = payload,
             oldSpkiDer = oldKey.exportSubjectPublicKeyInfo(),
             nowMs = 1_700_000_000_500L,
+            monoMs = 1_000L,
             customVerifier = verifier,
         )
 
