@@ -54,12 +54,41 @@ public sealed class EdgeRelayFrameCodecTests
         // Wrong roomId AAD fails closed.
         Assert.Null(EdgeRelayFrameCodec.TryDecryptFrame(key, new string('0', 64), frame));
 
-        // Tampered ciphertext fails closed.
-        byte[] tampered = frame.ToArray();
-        tampered[^1] ^= 0xFF;
-        Assert.Null(EdgeRelayFrameCodec.TryDecryptFrame(key, roomId, tampered));
+        // Tampered nonce byte fails closed.
+        byte[] tamperedNonce = frame.ToArray();
+        tamperedNonce[0] ^= 0xFF;
+        Assert.Null(EdgeRelayFrameCodec.TryDecryptFrame(key, roomId, tamperedNonce));
+
+        // Tampered authentication tag byte fails closed.
+        byte[] tamperedTag = frame.ToArray();
+        tamperedTag[EdgeRelayFrameCodec.NonceBytes] ^= 0xFF;
+        Assert.Null(EdgeRelayFrameCodec.TryDecryptFrame(key, roomId, tamperedTag));
+
+        // Tampered ciphertext byte fails closed.
+        byte[] tamperedCipher = frame.ToArray();
+        tamperedCipher[^1] ^= 0xFF;
+        Assert.Null(EdgeRelayFrameCodec.TryDecryptFrame(key, roomId, tamperedCipher));
 
         // Truncated frame fails closed.
         Assert.Null(EdgeRelayFrameCodec.TryDecryptFrame(key, roomId, frame.AsSpan(0, EdgeRelayFrameCodec.HeaderBytes - 1)));
+    }
+
+    [Fact]
+    public void InvalidKeyOrSecretLengths_ThrowOrFailClosed()
+    {
+        byte[] shortKey = new byte[31];
+        byte[] longKey = new byte[33];
+        string roomId = new('0', 64);
+
+        Assert.Throws<ArgumentException>(() => EdgeRelayFrameCodec.DerivePairKey32FromSecret("a", "b", shortKey));
+        Assert.Throws<ArgumentException>(() => EdgeRelayFrameCodec.DerivePairKey32FromSecret("a", "b", longKey));
+        Assert.Throws<ArgumentException>(() => EdgeRelayFrameCodec.DeriveRoomId(shortKey));
+        Assert.Throws<ArgumentException>(() => EdgeRelayFrameCodec.DeriveRoomId(longKey));
+        Assert.Throws<ArgumentException>(() => EdgeRelayFrameCodec.EncryptFrame(shortKey, roomId, "hi"u8));
+        Assert.Throws<ArgumentException>(() => EdgeRelayFrameCodec.EncryptFrame(longKey, roomId, "hi"u8));
+
+        byte[] validFrame = new byte[EdgeRelayFrameCodec.HeaderBytes + 4];
+        Assert.Null(EdgeRelayFrameCodec.TryDecryptFrame(shortKey, roomId, validFrame));
+        Assert.Null(EdgeRelayFrameCodec.TryDecryptFrame(longKey, roomId, validFrame));
     }
 }

@@ -26,7 +26,14 @@ public static class EdgeRelayFrameCodec
         {
             return null;
         }
-        return DerivePairKey32FromSecret(localDeviceId, remoteDeviceId, secret32);
+        try
+        {
+            return DerivePairKey32FromSecret(localDeviceId, remoteDeviceId, secret32);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(secret32);
+        }
     }
 
     public static byte[] DerivePairKey32FromSecret(string localDeviceId, string remoteDeviceId, ReadOnlySpan<byte> secret32)
@@ -36,7 +43,9 @@ public static class EdgeRelayFrameCodec
         string a = string.CompareOrdinal(localDeviceId, remoteDeviceId) <= 0 ? localDeviceId : remoteDeviceId;
         string b = string.CompareOrdinal(localDeviceId, remoteDeviceId) <= 0 ? remoteDeviceId : localDeviceId;
         byte[] salt = SHA256.HashData(Encoding.UTF8.GetBytes($"coval-pair-v5|{a}|{b}"));
-        return HKDF.DeriveKey(HashAlgorithmName.SHA256, secret32.ToArray(), 32, salt, "coval-wan-key-v5"u8.ToArray());
+        byte[] output = new byte[32];
+        HKDF.DeriveKey(HashAlgorithmName.SHA256, secret32, output, salt, "coval-wan-key-v5"u8);
+        return output;
     }
 
     public static string DeriveRoomId(ReadOnlySpan<byte> pairKey32)
@@ -44,10 +53,19 @@ public static class EdgeRelayFrameCodec
         if (pairKey32.Length != 32)
             throw new ArgumentException("Pair key must be exactly 32 bytes.", nameof(pairKey32));
         ReadOnlySpan<byte> prefix = "coval-relay-v5"u8;
-        byte[] combined = new byte[prefix.Length + pairKey32.Length];
-        prefix.CopyTo(combined);
-        pairKey32.CopyTo(combined.AsSpan(prefix.Length));
-        return Convert.ToHexStringLower(SHA256.HashData(combined));
+        Span<byte> combined = stackalloc byte[prefix.Length + 32];
+        Span<byte> digest = stackalloc byte[32];
+        try
+        {
+            prefix.CopyTo(combined);
+            pairKey32.CopyTo(combined[prefix.Length..]);
+            SHA256.HashData(combined, digest);
+            return Convert.ToHexStringLower(digest);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(combined);
+        }
     }
 
     public static byte[] EncryptFrame(ReadOnlySpan<byte> key32, string roomId, ReadOnlySpan<byte> plain)
