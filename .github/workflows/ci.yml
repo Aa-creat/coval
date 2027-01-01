@@ -91,7 +91,11 @@ jobs:
               emit_outputs true true true true true
               exit 0
             fi
-            CHANGED=$(git -c core.quotepath=false diff --name-only --no-renames "${BEFORE_SHA}...${HEAD_SHA}")
+            if ! CHANGED=$(git -c core.quotepath=false diff --name-only --no-renames "${BEFORE_SHA}...${HEAD_SHA}"); then
+              echo "git diff failed for ${BEFORE_SHA}...${HEAD_SHA}; falling back to full matrix."
+              emit_outputs true true true true true
+              exit 0
+            fi
           else
             emit_outputs true true true true true
             exit 0
@@ -110,9 +114,9 @@ jobs:
             WIN=true; WIN_FULL=true; AND=true; AND_APK=true; EDGE=true
           else
             echo "$CHANGED" | grep -qE '^(apps/windows/|global\.json$)' && WIN=true || true
-            echo "$CHANGED" | grep -qE '^(apps/windows/(Coval\.App/|native/|Coval\.ScreenEnc/|Coval\.ShellExt/|Coval\.VirtualCamSource/|installer/|Directory\.Build\.props$|Coval\.sln$)|global\.json$)' && WIN_FULL=true || true
+            echo "$CHANGED" | grep -qE '^(apps/windows/(Coval\.App/|Coval\.Platform\.Windows/|Coval\.Capabilities/|Coval\.Transport\.WebRtc/|native/|Coval\.ScreenEnc/|Coval\.ShellExt/|Coval\.VirtualCamSource/|installer/|Directory\.Build\.props$|Coval\.sln$|.*\.csproj$)|global\.json$)' && WIN_FULL=true || true
             echo "$CHANGED" | grep -qE '^apps/android/' && AND=true || true
-            echo "$CHANGED" | grep -qE '^apps/android/(app/|gradle/|build\.gradle\.kts$|settings\.gradle\.kts$|gradle\.properties$|gradlew$|core-media/(CMakeLists\.txt$|src/main/cpp/))' && AND_APK=true || true
+            echo "$CHANGED" | grep -qE '^apps/android/(app/|gradle/|build\.gradle\.kts$|[^/]+/build\.gradle\.kts$|settings\.gradle\.kts$|gradle\.properties$|gradlew$|core-media/src/main/cpp/)' && AND_APK=true || true
             echo "$CHANGED" | grep -qE '^infra/coval-edge/' && EDGE=true || true
           fi
 
