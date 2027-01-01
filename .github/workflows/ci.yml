@@ -24,7 +24,9 @@ jobs:
     timeout-minutes: 5
     outputs:
       windows: ${{ steps.filter.outputs.windows }}
+      windows_full: ${{ steps.filter.outputs.windows_full }}
       android: ${{ steps.filter.outputs.android }}
+      android_apk: ${{ steps.filter.outputs.android_apk }}
       edge: ${{ steps.filter.outputs.edge }}
     steps:
       - uses: actions/checkout@v4
@@ -62,33 +64,71 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
         run: |
-          if [ "$EVENT_NAME" != "pull_request" ]; then
-            echo "windows=true" >> "$GITHUB_OUTPUT"
-            echo "android=true" >> "$GITHUB_OUTPUT"
-            echo "edge=true" >> "$GITHUB_OUTPUT"
+          emit_outputs() {
+            echo "windows=$1" >> "$GITHUB_OUTPUT"
+            echo "windows_full=$2" >> "$GITHUB_OUTPUT"
+            echo "android=$3" >> "$GITHUB_OUTPUT"
+            echo "android_apk=$4" >> "$GITHUB_OUTPUT"
+            echo "edge=$5" >> "$GITHUB_OUTPUT"
+          }
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            echo "Full matrix triggered (event=$EVENT_NAME, ref_type=$GITHUB_REF_TYPE)"
+            emit_outputs true true true true true
             exit 0
           fi
 
-          CHANGED=$(git -c core.quotepath=false diff --name-only --no-renames "origin/${BASE_REF}...HEAD")
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            CHANGED=$(git -c core.quotepath=false diff --name-only --no-renames "origin/${BASE_REF}...HEAD")
+          elif [ "$EVENT_NAME" = "push" ]; then
+            if [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              echo "Push before SHA unavailable ($BEFORE_SHA); falling back to full matrix."
+              emit_outputs true true true true true
+              exit 0
+            fi
+            if ! CHANGED=$(git -c core.quotepath=false diff --name-only --no-renames "${BEFORE_SHA}...${HEAD_SHA}"); then
+              echo "git diff failed for ${BEFORE_SHA}...${HEAD_SHA}; falling back to full matrix."
+              emit_outputs true true true true true
+              exit 0
+            fi
+          else
+            emit_outputs true true true true true
+            exit 0
+          fi
+
           echo "Changed files:"
           echo "$CHANGED"
 
           WIN=false
+          WIN_FULL=false
           AND=false
+          AND_APK=false
           EDGE=false
 
-          if echo "$CHANGED" | grep -qE '^(\.github/workflows/ci\.yml|spec/)'; then
-            WIN=true; AND=true; EDGE=true
+          if echo "$CHANGED" | grep -qE '^(\.github/workflows/ci\.yml|spec/test-vectors/|spec/.*\.schema\.json$)'; then
+            WIN=true; WIN_FULL=true; AND=true; AND_APK=true; EDGE=true
           else
             echo "$CHANGED" | grep -qE '^(apps/windows/|global\.json$)' && WIN=true || true
+            echo "$CHANGED" | grep -qE '^(apps/windows/(Coval\.App/|Coval\.Platform\.Windows/|Coval\.Capabilities/|Coval\.Transport\.WebRtc/|native/|Coval\.ScreenEnc/|Coval\.ShellExt/|Coval\.VirtualCamSource/|installer/|Directory\.Build\.props$|Coval\.sln$|.*\.csproj$)|global\.json$)' && WIN_FULL=true || true
             echo "$CHANGED" | grep -qE '^apps/android/' && AND=true || true
+            echo "$CHANGED" | grep -qE '^apps/android/(app/|gradle/|build\.gradle\.kts$|[^/]+/build\.gradle\.kts$|settings\.gradle\.kts$|gradle\.properties$|gradlew$|core-media/src/main/cpp/)' && AND_APK=true || true
             echo "$CHANGED" | grep -qE '^infra/coval-edge/' && EDGE=true || true
           fi
 
-          echo "windows=$WIN" >> "$GITHUB_OUTPUT"
-          echo "android=$AND" >> "$GITHUB_OUTPUT"
-          echo "edge=$EDGE" >> "$GITHUB_OUTPUT"
+          # On push to main touching infra/coval-edge/**, deploy-edge.yml already runs
+          # npm ci, npm run typecheck, npm test, and wrangler deploy --dry-run.
+          if [ "$EVENT_NAME" = "push" ] && [ "$GITHUB_REF" = "refs/heads/main" ] && echo "$CHANGED" | grep -qE '^infra/coval-edge/'; then
+            echo "Edge verification on main push is handled by deploy-edge.yml; skipping duplicate edge-worker-verify."
+            EDGE=false
+          fi
+
+          echo "Targets: windows=$WIN (full=$WIN_FULL) android=$AND (apk=$AND_APK) edge=$EDGE"
+          emit_outputs "$WIN" "$WIN_FULL" "$AND" "$AND_APK" "$EDGE"
 
   windows-build-and-smoke:
     needs: changes
@@ -104,6 +144,7 @@ jobs:
           dotnet-version: '10.0.x'
 
       - name: Build pure C++ /MT COM DLLs
+        if: needs.changes.outputs.windows_full == 'true'
         shell: pwsh
         run: |
           cmake -S apps/windows/native -B apps/windows/build-native -A x64
@@ -114,6 +155,7 @@ jobs:
         run: dotnet test apps/windows/Coval.Core.Tests/Coval.Core.Tests.csproj --configuration Release
 
       - name: Publish trimmed Windows app and run smoke test
+        if: needs.changes.outputs.windows_full == 'true'
         shell: pwsh
         run: |
           dotnet publish apps/windows/Coval.App/Coval.App.csproj -c Release -r win-x64 -p:Platform=x64 -p:TrimmerSingleWarn=false
@@ -161,11 +203,17 @@ jobs:
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
-      - name: Run Android unit tests and build Debug APK
+      - name: Run Android unit tests (and Debug APK when app/native/Gradle changed)
         working-directory: apps/android
+        env:
+          ANDROID_APK: ${{ needs.changes.outputs.android_apk }}
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon testDebugUnitTest assembleDebug
+          if [ "$ANDROID_APK" = "true" ]; then
+            ./gradlew --no-daemon testDebugUnitTest assembleDebug
+          else
+            ./gradlew --no-daemon testDebugUnitTest
+          fi
 
   ci-gate:
     name: Coval CI Gate
