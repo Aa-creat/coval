@@ -134,6 +134,7 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
             if (WinFspPathMapper.IsSystemNoisePath(winPath) || !TryStatWinPath(winPath, out string posixPath, out bool isDir, out long size, out long mtimeMs))
                 return WinFspNative.STATUS_OBJECT_NAME_NOT_FOUND;
             IntPtr handle = _handles.Open(WinFspPathMapper.NormalizeWinPath(winPath), posixPath, isDir, size, mtimeMs);
+            if ((createOpts & WinFspNative.FILE_DELETE_ON_CLOSE) != 0) _handles.TrySetDelete(handle, true);
             *fileContext = handle;
             if (_handles.TryGetSnapshot(handle, out WinFspPathSnapshot snap))
                 WinFspNative.FillFileInfo(fileInfo, snap.IsDirectory, snap.SizeBytes, snap.ModifiedMs, WinFspNative.IsHiddenDotName(winPath));
@@ -159,7 +160,9 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
 
             InvalidateDirCache(WinFspPathMapper.GetParentWinPath(normWin));
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            *fileContext = _handles.Open(normWin, posixPath, isDir, 0, nowMs, markWritten: !isDir);
+            IntPtr handle = _handles.Open(normWin, posixPath, isDir, 0, nowMs, markWritten: !isDir);
+            if ((createOpts & WinFspNative.FILE_DELETE_ON_CLOSE) != 0) _handles.TrySetDelete(handle, true);
+            *fileContext = handle;
             WinFspNative.FillFileInfo(fileInfo, isDir, 0, nowMs, WinFspNative.IsHiddenDotName(normWin));
             return WinFspNative.STATUS_SUCCESS;
         }
@@ -208,8 +211,11 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
 
     private void ExecuteDeletePath(string winPath, string posixPath)
     {
-        _writeBuf.Discard(_peerId, posixPath); _ = _fs.MutateAsync(_peerId, new VfsMutateRequestPayload("delete", posixPath)).GetAwaiter().GetResult();
-        _mapper.OnDelete(winPath); _fs.InvalidatePathCache(_peerId, posixPath); InvalidateDirCache(WinFspPathMapper.GetParentWinPath(winPath));
+        _writeBuf.Discard(_peerId, posixPath);
+        bool deleted = _fs.MutateAsync(_peerId, new VfsMutateRequestPayload("delete", posixPath)).GetAwaiter().GetResult();
+        if (deleted) _mapper.OnDelete(winPath);
+        else WinFspDriveHost.Log($"Delete FAILED drive={DriveLetter} path={posixPath}");
+        _fs.InvalidatePathCache(_peerId, posixPath); InvalidateDirCache(WinFspPathMapper.GetParentWinPath(winPath));
     }
 
     private uint OnRead(IntPtr fs, IntPtr fileContext, IntPtr buffer, ulong offset, uint length, uint* bytesTransferred)

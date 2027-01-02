@@ -196,7 +196,16 @@ public sealed class WinFspHandleTable
                 return false;
             }
             FileFcb f = h.Fcb;
-            bool deleteNow = cleanupDeleteFlag && (h.DeleteOnClose || f.PendingDelete) && f.RefCount == 1;
+            if (cleanupDeleteFlag)
+            {
+                h.DeleteOnClose = true;
+                if (!f.PendingDelete)
+                {
+                    f.PendingDelete = true;
+                    f.DeleteVotes = Math.Max(1, f.DeleteVotes);
+                }
+            }
+            bool deleteNow = (cleanupDeleteFlag || h.DeleteOnClose || f.PendingDelete) && f.RefCount == 1;
             if (deleteNow)
             {
                 f.PendingDelete = false;
