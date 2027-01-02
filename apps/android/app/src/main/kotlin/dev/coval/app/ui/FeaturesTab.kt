@@ -46,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,7 +58,7 @@ import dev.coval.app.service.RemoteVfsEntry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private enum class FeatureSecondaryPage { NONE, GALLERY, SCREEN_CAST }
+private enum class FeatureSecondaryPage { NONE, GALLERY }
 private enum class FeatureOverlayCard { NONE, CLIPBOARD, FILES, NOTIFICATIONS, RECENT }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -119,15 +120,6 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
                 isExpandedScreen = isExpandedScreen,
                 onBack = { activePage = FeatureSecondaryPage.NONE },
                 onOpenFile = openRemoteFile
-            )
-            return
-        }
-        FeatureSecondaryPage.SCREEN_CAST -> {
-            ScreenCastSecondaryPage(
-                activePeer = activePeer,
-                isExpandedScreen = isExpandedScreen,
-                onBack = { activePage = FeatureSecondaryPage.NONE },
-                onFeedback = { feedbackBanner = it }
             )
             return
         }
@@ -351,7 +343,13 @@ private data class HubTileSpec(
 @Composable
 private fun HubCompactTileCard(tile: HubTileSpec, modifier: Modifier = Modifier) {
     Surface(
-        modifier = modifier.height(132.dp).clickable(onClick = tile.onClick),
+        modifier = modifier
+            .height(132.dp)
+            .clickable(
+                role = Role.Button,
+                onClickLabel = "${tile.actionHint}${tile.title}",
+                onClick = tile.onClick
+            ),
         shape = MaterialTheme.shapes.extraLarge,
         color = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
