@@ -52,7 +52,6 @@ fun SameAccountDevicesSection(onShowMessage: (String) -> Unit) {
     if (!state.isDeviceEnrolled && state.uiModel == null) return
 
     val candidates = state.uiModel?.candidateCards.orEmpty()
-    val revoked = state.uiModel?.revokedCards.orEmpty()
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -113,7 +112,7 @@ fun SameAccountDevicesSection(onShowMessage: (String) -> Unit) {
             }
         }
 
-        if (candidates.isEmpty() && revoked.isEmpty()) {
+        if (candidates.isEmpty()) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = MaterialTheme.shapes.extraLarge,
@@ -127,7 +126,7 @@ fun SameAccountDevicesSection(onShowMessage: (String) -> Unit) {
                 )
             }
         } else {
-            (candidates + revoked).forEach { card ->
+            candidates.forEach { card ->
                 val normId = card.deviceId.trim().lowercase(Locale.ROOT)
                 val isInFlight = state.inFlightDeviceIds.contains(normId)
                 SameAccountDeviceCard(

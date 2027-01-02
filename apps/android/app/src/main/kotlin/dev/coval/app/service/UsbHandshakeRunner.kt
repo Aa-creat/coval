@@ -22,6 +22,7 @@ object UsbHandshakeRunner {
 
     private val executor = Executors.newCachedThreadPool()
     private val activeClients = ConcurrentHashMap<String, LanTlsClient>()
+    private val outboundStartedMonoMs = ConcurrentHashMap<String, Long>()
     private val activeHostClients = ConcurrentHashMap<String, LanTlsClient>()
     private val dialingHosts = ConcurrentHashMap.newKeySet<String>()
     private val userDisconnectedPeers = ConcurrentHashMap.newKeySet<String>()
@@ -42,26 +43,13 @@ object UsbHandshakeRunner {
     fun configureServiceHooks(
         onDisconnected: (peerId: String, host: String, port: Int, reason: String) -> Unit,
         withShortWakeLock: (tag: String, timeoutMs: Long, block: () -> Unit) -> Unit
-    ) {
-        disconnectCallback = onDisconnected
-        wakeLockExecutor = withShortWakeLock
-    }
+    ) { disconnectCallback = onDisconnected; wakeLockExecutor = withShortWakeLock }
 
-    fun clearServiceHooks() {
-        disconnectCallback = null
-        wakeLockExecutor = null
-    }
+    fun clearServiceHooks() { disconnectCallback = null; wakeLockExecutor = null }
 
-    fun isUserDisconnected(peerDeviceId: String): Boolean =
-        userDisconnectedPeers.contains(peerDeviceId)
-
-    fun markRemoteDisconnected(peerDeviceId: String) {
-        userDisconnectedPeers.add(peerDeviceId)
-    }
-
-    fun clearUserDisconnected(peerDeviceId: String) {
-        userDisconnectedPeers.remove(peerDeviceId)
-    }
+    fun isUserDisconnected(peerDeviceId: String): Boolean = userDisconnectedPeers.contains(peerDeviceId)
+    fun markRemoteDisconnected(peerDeviceId: String) { userDisconnectedPeers.add(peerDeviceId) }
+    fun clearUserDisconnected(peerDeviceId: String) { userDisconnectedPeers.remove(peerDeviceId) }
 
     fun dialLoopbackAsync(port: Int, blackBox: BlackBoxLogger, isAlreadyTrusted: Boolean = false) =
         dialEndpointAsync("127.0.0.1", port, "usb", blackBox, isAlreadyTrusted, expectedPeerId = null, userInitiated = false)
@@ -82,6 +70,9 @@ object UsbHandshakeRunner {
 
     fun hasActiveClient(peerDeviceId: String): Boolean = activeClients.containsKey(peerDeviceId)
 
+    fun outboundAgeMs(peerDeviceId: String): Long? =
+        outboundStartedMonoMs[peerDeviceId]?.let { SystemClock.elapsedRealtime() - it }
+
     /** Drops every non-loopback outbound LAN link silently (used when this device's Wi-Fi changed). */
     fun closeAllLanLinks() {
         activeHostClients.entries.filter { !it.key.startsWith("127.0.0.1:") }.forEach { (key, client) ->
@@ -93,6 +84,7 @@ object UsbHandshakeRunner {
     }
 
     fun closeOutboundSilently(peerDeviceId: String) {
+        outboundStartedMonoMs.remove(peerDeviceId)
         activeClients.remove(peerDeviceId)?.let { runCatching { it.close() } }
     }
 
@@ -106,6 +98,7 @@ object UsbHandshakeRunner {
         dev.coval.app.network.WanAutoDialCoordinator.sendControlAndCloseRelay(peerDeviceId, frameType, reason)
         CvdtDataClientPool.unregisterEndpoint(peerDeviceId)
         val outbound = activeClients.remove(peerDeviceId)
+        outboundStartedMonoMs.remove(peerDeviceId)
         executor.execute {
             outbound?.let { client ->
                 runCatching { client.sendControlJson(envelope(frameType, JSONObject().put("reason", reason))) }
@@ -126,7 +119,7 @@ object UsbHandshakeRunner {
         userInitiated: Boolean
     ) {
         val key = "$host:$port"
-        if (userInitiated && !isAlreadyTrusted) {
+        if (userInitiated) {
             activeHostClients.remove(key)?.let { runCatching { it.close() } }
             dialingHosts.remove(key)
         }
@@ -169,6 +162,7 @@ object UsbHandshakeRunner {
                     userDisconnectedPeers.remove(peerId)
                 }
                 activeClients.put(peerId, live)?.let { old -> runCatching { old.close() } }
+                outboundStartedMonoMs[peerId] = SystemClock.elapsedRealtime()
                 activeHostClients["$host:$port"] = live
                 connectedPeerId = peerId
 
@@ -366,6 +360,7 @@ object UsbHandshakeRunner {
                     hbStop?.set(true)
                     AndroidSynergyHub.unregisterSender(peerId, synergySender)
                     val removedActive = activeClients.remove(peerId, live)
+                    if (removedActive) outboundStartedMonoMs.remove(peerId)
                     if (removedActive && !AndroidPeerServer.hasActiveInbound(peerId)) {
                         CvdtDataClientPool.unregisterEndpoint(peerId, cvdtCreds)
                     }

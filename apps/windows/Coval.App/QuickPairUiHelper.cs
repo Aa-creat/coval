@@ -80,7 +80,7 @@ internal static class QuickPairUiHelper
                 TextWrapping = TextWrapping.Wrap
             });
         }
-        else if (uiModel.CandidateCards.Count == 0 && uiModel.RevokedCards.Count == 0)
+        else if (uiModel.CandidateCards.Count == 0)
         {
             section.Children.Add(new TextBlock
             {
@@ -92,10 +92,16 @@ internal static class QuickPairUiHelper
         }
         else
         {
+            var inlineNotice = new TextBlock
+            {
+                FontSize = 12,
+                Foreground = AppLocalState.SecondaryTextBrush(),
+                TextWrapping = TextWrapping.Wrap,
+                Visibility = Visibility.Collapsed
+            };
             foreach (QuickPairDeviceCardModel card in uiModel.CandidateCards)
-                section.Children.Add(BuildSameAccountCandidateRow(card, runtime, getXamlRoot));
-            foreach (QuickPairDeviceCardModel revoked in uiModel.RevokedCards)
-                section.Children.Add(BuildSameAccountCandidateRow(revoked, runtime, getXamlRoot));
+                section.Children.Add(BuildSameAccountCandidateRow(card, runtime, getXamlRoot, inlineNotice));
+            section.Children.Add(inlineNotice);
         }
 
         container.Children.Add(AppLocalState.WrapFluentCard(section));
@@ -104,7 +110,8 @@ internal static class QuickPairUiHelper
     private static Border BuildSameAccountCandidateRow(
         QuickPairDeviceCardModel card,
         WindowsQuickPairRuntime runtime,
-        Func<XamlRoot?> getXamlRoot)
+        Func<XamlRoot?> getXamlRoot,
+        TextBlock? inlineNotice = null)
     {
         var row = new Grid { ColumnSpacing = 12 };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -144,16 +151,18 @@ internal static class QuickPairUiHelper
                 try
                 {
                     QuickPairOrchestrationResult result = await runtime.InitiateQuickPairAsync(card);
-                    if (result.State != QuickPairOrchestrationState.Accepted && getXamlRoot() is XamlRoot root)
+                    if (result.State != QuickPairOrchestrationState.Accepted)
                     {
-                        await ShowNoticeDialogAsync(root, "快捷配对未完成", $"未能与「{card.DisplayName}」完成配对：{result.Error ?? result.State.ToString()}");
+                        string msg = $"未能与「{card.DisplayName}」完成配对：{result.Error ?? result.State.ToString()}";
+                        if (inlineNotice is not null) { inlineNotice.Text = msg; inlineNotice.Visibility = Visibility.Visible; }
+                        else if (getXamlRoot() is XamlRoot root) await ShowNoticeDialogAsync(root, "快捷配对未完成", msg);
                     }
                 }
                 catch (OperationCanceledException) { }
                 catch (Exception ex)
                 {
-                    if (getXamlRoot() is XamlRoot root)
-                        await ShowNoticeDialogAsync(root, "快捷配对异常", ex.Message);
+                    if (inlineNotice is not null) { inlineNotice.Text = $"快捷配对异常：{ex.Message}"; inlineNotice.Visibility = Visibility.Visible; }
+                    else if (getXamlRoot() is XamlRoot root) await ShowNoticeDialogAsync(root, "快捷配对异常", ex.Message);
                 }
             };
             Grid.SetColumn(pairBtn, 1);

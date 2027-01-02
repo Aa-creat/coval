@@ -284,19 +284,11 @@ class MainActivity : ComponentActivity() {
                                 peerLinkKinds = peerLinkKinds,
                                 onConnectTrustedPeer = { peer ->
                                     UsbHandshakeRunner.clearUserDisconnected(peer.deviceId)
-                                    val live = discoveredPeers.firstOrNull { it.deviceId == peer.deviceId }
+                                    val live = LivePeerRegistry.snapshot().firstOrNull { it.deviceId == peer.deviceId } ?: discoveredPeers.firstOrNull { it.deviceId == peer.deviceId }
                                     val host = live?.hostAddress ?: peer.lastHostAddress
                                     val port = live?.controlPort ?: peer.controlPort
-                                    if (host.isNotBlank()) {
-                                        UsbHandshakeRunner.dialLanAsync(
-                                            host = host,
-                                            port = port,
-                                            blackBox = logger,
-                                            isAlreadyTrusted = true,
-                                            expectedPeerId = peer.deviceId,
-                                            userInitiated = true
-                                        )
-                                    }
+                                    if (host.isNotBlank()) UsbHandshakeRunner.dialLanAsync(host, port, logger, isAlreadyTrusted = true, expectedPeerId = peer.deviceId, userInitiated = true)
+                                    else LinkForegroundService.startSafely(this@MainActivity)
                                     dev.coval.app.network.WanAutoDialCoordinator.tryStartWanOfferAsync(this@MainActivity, peer.deviceId)
                                     scope.launch { snackbarHostState.showSnackbar("正在连接「${peer.deviceName}」") }
                                 },
@@ -313,11 +305,6 @@ class MainActivity : ComponentActivity() {
                                     scope.launch { snackbarHostState.showSnackbar("已取消与「${peer.deviceName}」的配对") }
                                 },
                                 onOpenAddDevice = openAddDevice,
-                                sameAccountSection = {
-                                    dev.coval.app.ui.SameAccountDevicesSection { msg ->
-                                        scope.launch { snackbarHostState.showSnackbar(msg) }
-                                    }
-                                },
                                 widthClass = widthClass,
                                 isExpandedScreen = isExpandedScreen
                             )
@@ -377,11 +364,15 @@ class MainActivity : ComponentActivity() {
                             },
                             onConnectManualHost = { host, port ->
                                 showManualPairDialog = false
-                                val trustedMatch = trustedPeers.firstOrNull { it.lastHostAddress == host }
-                                UsbHandshakeRunner.dialLanAsync(host, port, logger, isAlreadyTrusted = trustedMatch != null, expectedPeerId = trustedMatch?.deviceId, userInitiated = true)
-                                scope.launch { snackbarHostState.showSnackbar(if (trustedMatch != null) "正在连接 $host" else "正在发起配对") }
+                                UsbHandshakeRunner.dialLanAsync(host, port, logger, isAlreadyTrusted = true, expectedPeerId = null, userInitiated = true)
+                                scope.launch { snackbarHostState.showSnackbar("正在连接 $host") }
                             },
-                            onDismiss = { showManualPairDialog = false }
+                            onDismiss = { showManualPairDialog = false },
+                            sameAccountSection = {
+                                dev.coval.app.ui.SameAccountDevicesSection { msg ->
+                                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                                }
+                            }
                         )
                     }
 

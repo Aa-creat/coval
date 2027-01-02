@@ -211,29 +211,34 @@ public sealed class MainHubWindow : Window
     {
         try
         {
-            if (_navView.XamlRoot is null) return;
-            if (_activeAddDeviceDialog is not null)
-            {
-                _activeAddDeviceDialog.Hide();
-                _activeAddDeviceDialog = null;
-                await Task.Delay(140);
-            }
             string formatted = sasCode.Length == 6 ? $"{sasCode[..3]} {sasCode[3..]}" : sasCode;
-            ContentDialogResult result = ContentDialogResult.None;
-            for (int attempt = 0; attempt < 5; attempt++)
+            if (!_isWindowVisible)
+            {
+                _isWindowVisible = true; AppWindow.Show(); Activate();
+                _trayHost?.ShowBalloonNotification("配对新设备", $"「{peerName}」请求配对，安全码：{formatted}");
+                await Task.Delay(120);
+            }
+            if (_navView.XamlRoot is null) return;
+            if (_activeAddDeviceDialog is ContentDialog openAddDialog)
+            {
+                var closedTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Windows.Foundation.TypedEventHandler<ContentDialog, ContentDialogClosedEventArgs>? onClosed = null;
+                onClosed = (_, _) => { openAddDialog.Closed -= onClosed; closedTcs.TrySetResult(true); };
+                openAddDialog.Closed += onClosed; openAddDialog.Hide(); _activeAddDeviceDialog = null;
+                await Task.WhenAny(closedTcs.Task, Task.Delay(1000));
+            }
+            ContentDialogResult result = ContentDialogResult.None; bool dialogShown = false;
+            for (int attempt = 0; attempt < 12; attempt++)
             {
                 try
                 {
                     var dialog = new ContentDialog { Title = "配对新设备", Content = $"请确认「{peerName}」上显示的 6 位安全码一致：\n\n{formatted}", PrimaryButtonText = "确认信任", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Primary, XamlRoot = _navView.XamlRoot };
-                    result = await dialog.ShowAsync();
-                    break;
+                    result = await dialog.ShowAsync(); dialogShown = true; break;
                 }
-                catch { await Task.Delay(150); }
+                catch { await Task.Delay(200); }
             }
-            if (result == ContentDialogResult.Primary)
-                await _lanEngine.ConfirmSasPairingAsync(peerId, peerName, sasCode);
-            else
-                await _lanEngine.RejectSasPairingAsync(peerId);
+            if (dialogShown && result == ContentDialogResult.Primary) await _lanEngine.ConfirmSasPairingAsync(peerId, peerName, sasCode);
+            else if (dialogShown) await _lanEngine.RejectSasPairingAsync(peerId);
         }
         catch { }
     }
@@ -315,7 +320,6 @@ public sealed class MainHubWindow : Window
         {
             leftCol.Children.Add(AppLocalState.CreateFluentCard("暂未配对设备", "在手机端打开 Coval 并保持同一 Wi-Fi，即可发起配对。"));
         }
-        QuickPairUiHelper.AppendSameAccountDevicesSection(leftCol, _quickPairRuntime, () => _navView.XamlRoot);
 
         var rightCol = new StackPanel { Spacing = 16 };
         var hostPanel = new StackPanel { Spacing = 10 };
@@ -404,19 +408,15 @@ public sealed class MainHubWindow : Window
         _lanEngine.NearbyPeersChanged += onNearby;
         RefreshNearbyList();
 
-        var nearbyFrame = new Border
-        {
-            CornerRadius = new CornerRadius(12),
-            BorderThickness = new Thickness(1),
-            BorderBrush = AppLocalState.TryThemeBrush("ControlStrokeColorDefaultBrush"),
-            Background = AppLocalState.TryThemeBrush("LayerFillColorDefaultBrush"),
-            Padding = new Thickness(10),
-            Child = nearbyBox
-        };
-        var body = new StackPanel { Spacing = 14, MinWidth = 360 };
-        body.Children.Add(nearbyFrame);
-        body.Children.Add(manualBox);
-        dialog.Content = body;
+        var nearbyFrame = new Border { CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(1), BorderBrush = AppLocalState.TryThemeBrush("ControlStrokeColorDefaultBrush"), Background = AppLocalState.TryThemeBrush("LayerFillColorDefaultBrush"), Padding = new Thickness(10), Child = nearbyBox };
+        var sameAccountHost = new StackPanel { Spacing = 8 };
+        void RefreshSameAccountList() { sameAccountHost.Children.Clear(); QuickPairUiHelper.AppendSameAccountDevicesSection(sameAccountHost, _quickPairRuntime, () => _navView.XamlRoot); }
+        Action onQuickPairChanged = () => DispatcherQueue.TryEnqueue(RefreshSameAccountList);
+        _quickPairRuntime.StateChanged += onQuickPairChanged; RefreshSameAccountList();
+
+        var body = new StackPanel { Spacing = 14, MinWidth = 380 };
+        body.Children.Add(nearbyFrame); body.Children.Add(manualBox); body.Children.Add(sameAccountHost);
+        dialog.Content = new ScrollViewer { Content = body, MaxHeight = 520 };
 
         try
         {
@@ -427,17 +427,14 @@ public sealed class MainHubWindow : Window
                 string[] parts = manualBox.Text.Trim().Split(':');
                 string host = parts[0].Trim();
                 int port = parts.Length > 1 && int.TryParse(parts[1].Trim(), out int p) ? p : LanHubEngine.DefaultControlPort;
-                if (!string.IsNullOrEmpty(host))
-                {
-                    _ = _lanEngine.DialPeerAsync(host, port);
-                }
+                if (!string.IsNullOrEmpty(host)) _ = _lanEngine.DialPeerAsync(host, port);
             }
         }
         catch { }
         finally
         {
             if (ReferenceEquals(_activeAddDeviceDialog, dialog)) _activeAddDeviceDialog = null;
-            _lanEngine.NearbyPeersChanged -= onNearby;
+            _lanEngine.NearbyPeersChanged -= onNearby; _quickPairRuntime.StateChanged -= onQuickPairChanged;
             _lanEngine.SetStrangerDiscoveryActive(false);
         }
     }

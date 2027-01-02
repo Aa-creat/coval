@@ -151,7 +151,15 @@ public sealed class WinFspDriveHost : IDisposable
             {
                 Log($"MountDevice peer={peerId[..Math.Min(8, peerId.Length)]} name={deviceDisplayName} platform={devicePlatform} available={IsAvailable}");
                 if (!IsAvailable) return null;
-                if (_volumes.TryGetValue(peerId, out var existing)) return existing.DriveLetter;
+                if (_volumes.TryGetValue(peerId, out var existing))
+                {
+                    if (!string.IsNullOrWhiteSpace(devicePlatform) && !string.Equals(devicePlatform, "android", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ApplyExplorerDriveIcon(existing.DriveLetter[0], devicePlatform);
+                        CldApiNative.SHChangeNotify(CldApiNative.SHCNE_ASSOCCHANGED, CldApiNative.SHCNF_IDLIST, IntPtr.Zero, IntPtr.Zero);
+                    }
+                    return existing.DriveLetter;
+                }
 
                 string? driveLetter = PickAvailableDriveLetter(preferredDriveLetter);
                 Log($"Picked driveLetter={driveLetter ?? "null"}");

@@ -311,7 +311,7 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
 
     private uint OnCanDelete(IntPtr fs, IntPtr fileContext, char* fileNamePtr)
     {
-        try { if (!_handles.TryGetSnapshot(fileContext, out WinFspPathSnapshot snap)) return WinFspNative.STATUS_INVALID_PARAMETER; if (snap.WinPath == "\\") return WinFspNative.STATUS_ACCESS_DENIED; return snap.IsDirectory && GetOrFetchDirEntries(snap.WinPath, snap.PosixPath, forceRefresh: true).Count > 0 ? WinFspNative.STATUS_DIRECTORY_NOT_EMPTY : WinFspNative.STATUS_SUCCESS; }
+        try { if (!_handles.TryGetSnapshot(fileContext, out WinFspPathSnapshot snap)) return WinFspNative.STATUS_INVALID_PARAMETER; if (snap.WinPath == "\\") return WinFspNative.STATUS_ACCESS_DENIED; if (!snap.IsDirectory) return WinFspNative.STATUS_SUCCESS; if (!TryGetOrFetchDirEntries(snap.WinPath, snap.PosixPath, out var entries, forceRefresh: true)) return WinFspNative.STATUS_IO_DEVICE_ERROR; return entries.Count > 0 ? WinFspNative.STATUS_DIRECTORY_NOT_EMPTY : WinFspNative.STATUS_SUCCESS; }
         catch (Exception ex) { return LogEx(nameof(OnCanDelete), ex); }
     }
 
@@ -349,7 +349,7 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
             uint totalWritten = 0;
             *bytesTransferred = 0;
             if (!_handles.TryGetSnapshot(fileContext, out WinFspPathSnapshot snap) || !snap.IsDirectory) { WinFspDriveHost.Log($"ReadDir MISS drive={DriveLetter} h={fileContext}"); return WinFspNative.STATUS_NOT_A_DIRECTORY; }
-            List<(string WinName, VfsEntryDto Entry)> entries = GetOrFetchDirEntries(snap.WinPath, snap.PosixPath);
+            if (!TryGetOrFetchDirEntries(snap.WinPath, snap.PosixPath, out var entries)) return WinFspNative.STATUS_IO_DEVICE_ERROR;
             string? marker = markerPtr != null ? new(markerPtr) : null;
             bool passedMarker = marker is null;
             if (snap.WinPath != "\\")
@@ -402,15 +402,18 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
         return false;
     }
 
-    internal List<(string WinName, VfsEntryDto Entry)> GetOrFetchDirEntries(string winPath, string posixPath, bool forceRefresh = false)
+    internal List<(string WinName, VfsEntryDto Entry)> GetOrFetchDirEntries(string winPath, string posixPath, bool forceRefresh = false) => TryGetOrFetchDirEntries(winPath, posixPath, out var entries, forceRefresh) ? entries : [];
+
+    internal bool TryGetOrFetchDirEntries(string winPath, string posixPath, out List<(string WinName, VfsEntryDto Entry)> entries, bool forceRefresh = false)
     {
         string norm = WinFspPathMapper.NormalizeWinPath(winPath);
-        if (!forceRefresh && _dirCache.TryGet(norm, out var cachedEntries))
-            return cachedEntries;
+        if (!forceRefresh && _dirCache.TryGet(norm, out var cachedEntries)) { entries = cachedEntries; return true; }
         VfsListResultPayload? res = _fs.ListAsync(_peerId, posixPath).GetAwaiter().GetResult();
-        var mapped = res is not null && res.Ok ? _mapper.RegisterDirectoryEntries(norm, res.Entries) : [];
-        _dirCache.Set(norm, mapped);
-        return mapped;
+        if (res is null || !res.Ok) { Thread.Sleep(250); res = _fs.ListAsync(_peerId, posixPath).GetAwaiter().GetResult(); }
+        if (res is null || !res.Ok) { entries = []; return false; }
+        entries = _mapper.RegisterDirectoryEntries(norm, res.Entries);
+        _dirCache.Set(norm, entries);
+        return true;
     }
 
     public void NotifyRemoteChange(string changedPosixPath)
