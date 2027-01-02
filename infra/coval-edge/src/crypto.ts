@@ -2,6 +2,7 @@ export interface WakeTicketPayload {
   fcmToken: string;
   targetDeviceId: string;
   callerAuthPubHash: string;
+  callerAuthAlg?: string;
   expMs: number;
 }
 
@@ -146,6 +147,7 @@ export async function openWakeTicket(kGwHex: string, ticket: string): Promise<Wa
     typeof parsed.fcmToken !== "string" ||
     typeof parsed.targetDeviceId !== "string" ||
     typeof parsed.callerAuthPubHash !== "string" ||
+    (parsed.callerAuthAlg !== undefined && typeof parsed.callerAuthAlg !== "string") ||
     typeof parsed.expMs !== "number"
   ) {
     throw new Error("Invalid wakeTicket payload");

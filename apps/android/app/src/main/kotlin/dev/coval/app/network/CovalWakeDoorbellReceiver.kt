@@ -55,7 +55,7 @@ class CovalWakeDoorbellReceiver : BroadcastReceiver() {
 
             val trimmedExplicitPeerId = explicitPeerId?.trim()?.takeIf { it.isNotEmpty() }
             val filteredPeers = if (trimmedExplicitPeerId != null) {
-                trustedPeers.filter { it.deviceId == trimmedExplicitPeerId }
+                trustedPeers.filter { it.deviceId.equals(trimmedExplicitPeerId, ignoreCase = true) }
             } else {
                 trustedPeers
             }

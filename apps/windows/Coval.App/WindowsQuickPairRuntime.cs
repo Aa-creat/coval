@@ -215,7 +215,7 @@ internal sealed class WindowsQuickPairRuntime : IDisposable
                 try { EdgeSettingsStore.Save(cfg with { AccountEmail = result.Directory.Subject, IsDeviceEnrolled = true }); } catch { }
             }
         }
-        else if (result.Directory.StatusCode is 401 or 403 && cfg.IsDeviceEnrolled)
+        else if (cfg.IsDeviceEnrolled && ((result.Directory.StatusCode == 401 && string.Equals(result.Directory.Error, "device_not_enrolled", StringComparison.Ordinal)) || (result.Directory.StatusCode == 403 && string.Equals(result.Directory.Error, "device_revoked", StringComparison.Ordinal))))
         {
             if (Volatile.Read(ref _cacheEpoch) != epoch) return null;
             try { EdgeSettingsStore.Save(cfg with { IsDeviceEnrolled = false }); } catch { }

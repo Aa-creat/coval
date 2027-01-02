@@ -31,13 +31,14 @@
     "timestampMs": 1797998400000,
     "nonceHex": "<32-hex>",
     "alg": "HMAC-SHA256 | ES256 | ML-DSA-65 | ML-DSA-87 (optional, default HMAC-SHA256)",
+    "callerPubKeyB64": "<base64-or-base64url-spki-public-key (required when alg != HMAC-SHA256)>",
     "callerProofHex": "<lowercase-hex>",
     "e2eeDoorbellB64": "<max-512B-aes-gcm-ciphertext>"
   }
   ```
 - **`WakeGateDO` 内存态原子校验**：
-  1. 用 `K_gw` 解密 `wakeTicket`，校验 `expMs > now` 且内部 `targetDeviceId` 与请求一致；
-  2. 校验 `|now - timestampMs| <= 60_000`，核查内存 `recentNonces` 集合未重放，并按 `alg`（统一使用小写十六进制编码解码 `callerProofHex`：`HMAC-SHA256` 为 64-hex、`ES256` 为 128-hex 原始 `r||s`、`ML-DSA-65`/`ML-DSA-87` 为变长小写 hex 签名）验证与 `callerAuthPubHash` 匹配；
+  1. 用 `K_gw` 解密 `wakeTicket`，校验 `expMs > now` 且内部 `targetDeviceId` 与请求一致（单请求体上限 `24 KiB` 以兼容 `ML-DSA-87` 签名与 SPKI 公钥）；
+  2. 校验 `|now - timestampMs| <= 60_000`，核查内存 `recentNonces` 集合未重放，并按 `alg`（统一使用小写十六进制编码解码 `callerProofHex`：`HMAC-SHA256` 为 64-hex 对 `coval-wake-v5|{targetDeviceId}|{timestampMs}|{nonceHex}`；`ES256` 为 128-hex 原始 `r||s`、`ML-DSA-65` 为 6618-hex、`ML-DSA-87` 为 9254-hex，均对 `coval-wake-v5|{targetDeviceId}|{timestampMs}|{nonceHex}|{alg}` 签名，且必须校验 `SHA-256(spkiBytes) == callerAuthPubHash`）验证与 `callerAuthPubHash` 匹配；
   3. **15 分钟原子冷却**：检查内存 `lastWakeAtMs`；若 `now - lastWakeAtMs < 900_000`（15 分钟），返回 HTTP `429 Too Many Requests`（保护目标手机不被 Android 14–16 系统判定滥用高优 FCM 而静默降级）；
   4. 调用 FCM HTTP v1 API 下发 `android.priority = "HIGH"` 的纯 Data Message（不含 `notification` 字段），并更新 `lastWakeAtMs = now`。
 

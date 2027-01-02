@@ -36,6 +36,7 @@ internal static unsafe partial class WinFspNative
 
     public const uint FspCleanupDelete = 0x01;
     public const uint FILE_DIRECTORY_FILE = 0x00000001u;
+    public const uint FILE_DELETE_ON_CLOSE = 0x00001000u;
     public const uint FILE_ATTRIBUTE_HIDDEN = 0x02;
     public const uint FILE_ATTRIBUTE_DIRECTORY = 0x10;
     public const uint FILE_ATTRIBUTE_NORMAL = 0x80;
