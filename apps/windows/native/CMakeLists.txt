@@ -37,14 +37,16 @@ add_library(Coval.ScreenEnc SHARED
 target_compile_definitions(Coval.ScreenEnc PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(Coval.ScreenEnc PRIVATE ole32 gdi32 user32 d3d11 dxgi mfplat mfuuid wmcodecdspuuid)
 
-# 2. MbedTLS 4.3.0 (static /MT, DTLS-SRTP enabled via user config header, pinned SHA-256)
+# 2. MbedTLS 4.3.0 (static /MT, DTLS-SRTP + Win32 CRITICAL_SECTION threading via MBEDTLS_THREADING_ALT, pinned SHA-256)
 set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
 set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
 set(MBEDTLS_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
 set(USE_SHARED_MBEDTLS_LIBRARY OFF CACHE BOOL "" FORCE)
 set(USE_STATIC_MBEDTLS_LIBRARY ON CACHE BOOL "" FORCE)
+include_directories("${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 add_compile_definitions(
     MBEDTLS_USER_CONFIG_FILE="${CMAKE_CURRENT_SOURCE_DIR}/cmake/coval_mbedtls_config.h"
+    TF_PSA_CRYPTO_USER_CONFIG_FILE="${CMAKE_CURRENT_SOURCE_DIR}/cmake/coval_tf_psa_crypto_config.h"
 )
 
 FetchContent_Declare(
@@ -87,3 +89,7 @@ FetchContent_Declare(
     GIT_TAG af4d275e6a61ba3da7ed83dec8d2edb63f51a2bc
 )
 FetchContent_MakeAvailable(libdatachannel)
+
+target_sources(datachannel PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/mbedtls_win32_threading.cpp"
+)
