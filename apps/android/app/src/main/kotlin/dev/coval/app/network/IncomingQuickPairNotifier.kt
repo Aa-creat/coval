@@ -24,9 +24,29 @@ import dev.coval.core.transport.QuickPairIncomingPrompt
 object IncomingQuickPairNotifier {
     private const val TAG = "CovalQuickPairNotify"
     private const val REQ_CODE_OPEN_QUICK_PAIR = 4201
+    private const val SAS_NOTIFICATION_ID = 4202
 
     private val notifyLock = Any()
     private var lastNotifiedRequestId: String? = null
+
+    fun notifySasIfBackground(context: Context, peerName: String, sasCode: String) {
+        val appCtx = context.applicationContext
+        if (LivePeerRegistry.appForegroundActive || !hasNotificationPermission(appCtx)) return
+        val formatted = if (sasCode.length == 6) "${sasCode.substring(0, 3)} ${sasCode.substring(3)}" else sasCode
+        postNotice(
+            appCtx,
+            IncomingQuickPairNotice(
+                notificationId = SAS_NOTIFICATION_ID,
+                title = "配对请求 · $peerName",
+                body = "6 位安全码：$formatted，点击确认配对",
+                requestId = "sas-$sasCode",
+            ),
+        )
+    }
+
+    fun cancelSas(context: Context) {
+        runCatching { NotificationManagerCompat.from(context.applicationContext).cancel(SAS_NOTIFICATION_ID) }
+    }
 
     fun notifyIfBackground(context: Context, prompt: QuickPairIncomingPrompt) {
         val appCtx = context.applicationContext

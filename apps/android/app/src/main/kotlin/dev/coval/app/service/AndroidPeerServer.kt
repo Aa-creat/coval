@@ -95,7 +95,9 @@ class AndroidPeerServer(
                 val srv = LanTlsServer.bind(
                     port = port,
                     keyManagers = identity.keyManagers,
-                    isRevoked = { id -> AndroidTrustStore.isRevoked(context, id) }
+                    // Allow previously-unpaired LAN peers to initiate mutual 6-digit SAS re-pairing;
+                    // CVDT/CVMD/synergy remain strictly gated by AndroidTrustStore.isTrusted == true.
+                    isRevoked = { false }
                 )
                 server = srv
                 blackBox.log(

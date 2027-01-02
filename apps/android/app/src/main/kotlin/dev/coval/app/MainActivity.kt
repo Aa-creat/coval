@@ -113,6 +113,7 @@ class MainActivity : ComponentActivity() {
             var connectedIds by remember { mutableStateOf(LivePeerRegistry.connectedSnapshot()) }
             var peerLinkKinds by remember { mutableStateOf(LivePeerRegistry.linkKindSnapshot()) }
             var pendingSas by remember { mutableStateOf(LivePeerRegistry.pendingSas) }
+            var lastShownPairingError by remember { mutableStateOf("") }
             var diagnosticSummary by rememberSaveable { mutableStateOf<String?>(null) }
             var showManualPairDialog by rememberSaveable { mutableStateOf(false) }
             var manualHostInput by rememberSaveable { mutableStateOf("") }
@@ -198,6 +199,11 @@ class MainActivity : ComponentActivity() {
                         }
                         if (peerLinkKinds != nextKinds) peerLinkKinds = nextKinds
                         if (pendingSas != nextSas) pendingSas = nextSas
+                        val status = LivePeerRegistry.lastPairingStatus
+                        if ((status.startsWith("未能连接") || status.startsWith("对方已取消")) && status != lastShownPairingError) {
+                            lastShownPairingError = status
+                            scope.launch { snackbarHostState.showSnackbar(status) }
+                        }
                     }
                 }
                 LivePeerRegistry.addListener(listener)
@@ -364,7 +370,7 @@ class MainActivity : ComponentActivity() {
                             },
                             onConnectManualHost = { host, port ->
                                 showManualPairDialog = false
-                                UsbHandshakeRunner.dialLanAsync(host, port, logger, isAlreadyTrusted = true, expectedPeerId = null, userInitiated = true)
+                                UsbHandshakeRunner.dialLanAsync(host, port, logger, isAlreadyTrusted = false, expectedPeerId = null, userInitiated = true)
                                 scope.launch { snackbarHostState.showSnackbar("正在连接 $host") }
                             },
                             onDismiss = { showManualPairDialog = false },

@@ -72,7 +72,8 @@ public sealed class LanTlsSessionTransport : ISessionTransport
         TrustStore trustStore,
         TransportLinkKind linkKind = TransportLinkKind.Lan,
         string? expectedRemoteDeviceId = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool allowRevokedForPairing = false)
     {
         var tcp = new TcpClient { NoDelay = true, SendBufferSize = 1024 * 1024, ReceiveBufferSize = 1024 * 1024 };
         ConfigureTcpKeepAlive(tcp.Client);
@@ -89,7 +90,7 @@ public sealed class LanTlsSessionTransport : ISessionTransport
                 tcp.GetStream(),
                 leaveInnerStreamOpen: false,
                 userCertificateValidationCallback: (_, cert, _, _) =>
-                    ValidatePeerCertificate(cert, trustStore, expectedRemoteDeviceId, out capturedRemoteFp, out capturedRemoteSpkiDer));
+                    ValidatePeerCertificate(cert, trustStore, expectedRemoteDeviceId, allowRevokedForPairing, out capturedRemoteFp, out capturedRemoteSpkiDer));
 
             var clientCertContext = SslStreamCertificateContext.Create(
                 localIdentity.Certificate,
@@ -132,7 +133,8 @@ public sealed class LanTlsSessionTransport : ISessionTransport
         DeviceIdentity localIdentity,
         TrustStore trustStore,
         TransportLinkKind linkKind = TransportLinkKind.Lan,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool allowRevokedForPairing = false)
     {
         acceptedClient.NoDelay = true;
         acceptedClient.SendBufferSize = 1024 * 1024;
@@ -148,7 +150,7 @@ public sealed class LanTlsSessionTransport : ISessionTransport
                 acceptedClient.GetStream(),
                 leaveInnerStreamOpen: false,
                 userCertificateValidationCallback: (_, cert, _, _) =>
-                    ValidatePeerCertificate(cert, trustStore, expectedDeviceId: null, out capturedRemoteFp, out capturedRemoteSpkiDer));
+                    ValidatePeerCertificate(cert, trustStore, expectedDeviceId: null, allowRevokedForPairing, out capturedRemoteFp, out capturedRemoteSpkiDer));
 
             var serverCertContext = SslStreamCertificateContext.Create(
                 localIdentity.Certificate,
@@ -263,6 +265,7 @@ public sealed class LanTlsSessionTransport : ISessionTransport
         X509Certificate? cert,
         TrustStore trustStore,
         string? expectedDeviceId,
+        bool allowRevokedForPairing,
         out byte[]? spkiFp,
         out byte[]? spkiDerOut)
     {
@@ -275,7 +278,7 @@ public sealed class LanTlsSessionTransport : ISessionTransport
         byte[] fp = SHA256.HashData(spkiDer);
         string deviceId = Convert.ToHexStringLower(fp);
 
-        if (trustStore.IsRevoked(deviceId))
+        if (!allowRevokedForPairing && trustStore.IsRevoked(deviceId))
         {
             return false;
         }
@@ -322,10 +325,13 @@ public sealed class LanTlsListener : IDisposable
         DeviceIdentity localIdentity,
         TrustStore trustStore,
         TransportLinkKind linkKind = TransportLinkKind.Lan,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<bool>? allowRevokedForPairing = null)
     {
         TcpClient client = await _listener.AcceptTcpClientAsync(cancellationToken).ConfigureAwait(false);
-        return await LanTlsSessionTransport.AcceptAsync(client, localIdentity, trustStore, linkKind, cancellationToken)
+        return await LanTlsSessionTransport.AcceptAsync(
+                client, localIdentity, trustStore, linkKind, cancellationToken,
+                allowRevokedForPairing: allowRevokedForPairing?.Invoke() == true)
             .ConfigureAwait(false);
     }
 

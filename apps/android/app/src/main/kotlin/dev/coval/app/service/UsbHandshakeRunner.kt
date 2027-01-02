@@ -147,11 +147,12 @@ object UsbHandshakeRunner {
         var liveRef: LanTlsClient? = null
         runCatching {
             val identity = AndroidIdentityStore.loadOrCreate()
+            val allowRevokedForPairing = userInitiated && !isAlreadyTrusted
             val client = LanTlsClient.connect(
                 host = host,
                 port = port,
                 keyManagers = identity.keyManagers,
-                isRevoked = { id -> AndroidTrustStore.isRevoked(id) },
+                isRevoked = { id -> !allowRevokedForPairing && AndroidTrustStore.isRevoked(id) },
                 expectedRemoteDeviceId = expectedPeerId,
                 timeoutMs = CONNECT_HANDSHAKE_TIMEOUT_MS
             )
