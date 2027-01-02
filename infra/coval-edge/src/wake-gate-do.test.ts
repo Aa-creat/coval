@@ -150,7 +150,7 @@ test("WakeGateDO does not burn nonce, lock cooldown, or schedule alarm on upstre
     // Same nonce succeeds once upstream recovers.
     const res3 = await gate.fetch(makeWakeRequest("nonce-retryable"));
     assert.equal(res3.status, 200);
-    assert.deepEqual(await res3.json(), { status: "dispatched", fcmDispatched: true, cooldownSec: 900 });
+    assert.deepEqual(await res3.json(), { status: "dispatched", fcmDispatched: true, transport: "fcm", cooldownSec: 900 });
     assert.equal(mock.alarms.length, 1);
 
     // Structured error logs must never leak the FCM token or access token.
@@ -237,7 +237,7 @@ test("WakeGateDO invalidates cached service account token and retries once on FC
   try {
     const res = await gate.fetch(makeWakeRequest("nonce-401-retry"));
     assert.equal(res.status, 200);
-    assert.deepEqual(await res.json(), { status: "dispatched", fcmDispatched: true, cooldownSec: 900 });
+    assert.deepEqual(await res.json(), { status: "dispatched", fcmDispatched: true, transport: "fcm", cooldownSec: 900 });
     assert.equal(oauthCalls, 2);
     assert.deepEqual(fcmAuthHeaders, ["Bearer sa-token-1", "Bearer sa-token-2"]);
     assert.equal(mock.alarms.length, 1);

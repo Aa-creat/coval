@@ -1,6 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
 import { secureJson } from "./crypto.ts";
 import { FcmAccessTokenProvider, type FcmAuthEnv } from "./fcm-auth.ts";
+import {
+  dispatchUnifiedPushWake,
+  isUnifiedPushToken,
+  parseSafeUnifiedPushEndpoint,
+} from "./unified-push.ts";
 
 export interface WakeGateEnv extends FcmAuthEnv {}
 
@@ -13,6 +18,8 @@ export interface VerifiedWakeDispatchBody {
 export interface WakeDispatchRpcBody {
   status?: string;
   fcmDispatched?: boolean;
+  unifiedPushDispatched?: boolean;
+  transport?: "fcm" | "unifiedpush";
   cooldownSec?: number;
   error?: string;
   retryAfterSec?: number;
@@ -174,6 +181,47 @@ export class WakeGateDO extends DurableObject<WakeGateEnv> {
       };
     }
 
+    if (isUnifiedPushToken(body.fcmToken)) {
+      const parsedEndpoint = parseSafeUnifiedPushEndpoint(body.fcmToken);
+      if (!parsedEndpoint.ok || !parsedEndpoint.endpointUrl) {
+        return {
+          status: 400,
+          body: { error: parsedEndpoint.error ?? "invalid_unifiedpush_endpoint" },
+        };
+      }
+
+      const upRes = await dispatchUnifiedPushWake(
+        parsedEndpoint.endpointUrl,
+        { e2eeDoorbellB64: body.e2eeDoorbellB64 },
+        now,
+      );
+      if (!upRes || !upRes.ok) {
+        // Do NOT burn the nonce or lock the 15-minute cooldown when upstream UnifiedPush fails.
+        console.error(
+          JSON.stringify({
+            event: "unifiedpush_delivery_failed",
+            status: upRes?.status ?? 0,
+            reason: upRes ? "upstream_http_error" : "fetch_error",
+          }),
+        );
+        return { status: 502, body: { error: "unifiedpush_delivery_failed" } };
+      }
+
+      await this.scheduleAlarmAtLeast(now + COOLDOWN_MS);
+      this.recordNonce(body.nonceHex, now);
+      this.lastWakeAtMs = now;
+      return {
+        status: 200,
+        body: {
+          status: "dispatched",
+          fcmDispatched: false,
+          unifiedPushDispatched: true,
+          transport: "unifiedpush",
+          cooldownSec: 900,
+        },
+      };
+    }
+
     const projectId = this.tokenProvider.resolveProjectId(this.env);
     const hasFcmConfig = Boolean(projectId && (this.env.FCM_SERVICE_ACCOUNT_JSON || this.env.FCM_ACCESS_TOKEN));
     if (!hasFcmConfig || !projectId) {
@@ -216,7 +264,10 @@ export class WakeGateDO extends DurableObject<WakeGateEnv> {
     await this.scheduleAlarmAtLeast(now + COOLDOWN_MS);
     this.recordNonce(body.nonceHex, now);
     this.lastWakeAtMs = now;
-    return { status: 200, body: { status: "dispatched", fcmDispatched: true, cooldownSec: 900 } };
+    return {
+      status: 200,
+      body: { status: "dispatched", fcmDispatched: true, transport: "fcm", cooldownSec: 900 },
+    };
   }
 
   async alarm(): Promise<void> {
