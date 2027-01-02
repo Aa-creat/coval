@@ -51,12 +51,41 @@ object WanAutoDialCoordinator {
     fun isWanConnected(peerId: String): Boolean =
         isP2pConnected(peerId) || (confirmedPeers.contains(peerId) && activeClients[peerId]?.isOpen == true)
 
+    private fun markWanRelayOnline(peerId: String, peerName: String, senderFn: (String) -> Unit) {
+        confirmedPeers.add(peerId)
+        if (activeSenders.putIfAbsent(peerId, senderFn) == null) {
+            AndroidSynergyHub.registerSender(peerId, senderFn)
+        }
+        if (!UsbHandshakeRunner.hasActiveClient(peerId) && !AndroidPeerServer.hasActiveInbound(peerId)) {
+            LivePeerRegistry.markConnected(peerId, "已跨网连接「$peerName」", linkKind = "跨网直连")
+        }
+    }
+
     fun closeRelay(peerId: String) {
         confirmedPeers.remove(peerId)
         p2pDialPolicy.resetPeer(peerId)
         activeP2pSessions.remove(peerId)?.close()
         activeClients.remove(peerId)?.close()
         notifyStateChanged()
+    }
+
+    fun sendControlAndCloseRelay(peerId: String, frameType: String, reason: String) {
+        val p2p = activeP2pSessions[peerId]
+        val client = activeClients[peerId]
+        if (p2p == null && client == null) {
+            closeRelay(peerId)
+            return
+        }
+        val frameJson = dev.coval.core.transport.WanSessionControlPolicy.buildPeerControlEnvelopeJson(
+            frameType = frameType,
+            reason = reason,
+            monoMs = SystemClock.elapsedRealtime()
+        )
+        executor.execute {
+            runCatching { p2p?.sendControl(frameJson) }
+            runCatching { client?.sendPlaintext(frameJson) }
+            closeRelay(peerId)
+        }
     }
 
     fun closeAllRelays() {
@@ -287,32 +316,41 @@ object WanAutoDialCoordinator {
                 popSigner = AndroidQuickPairRuntime.createOptionalPopSigner(appCtx),
                 onPlaintextMessage = { json ->
                     runCatching {
-                        if (!dev.coval.app.security.AndroidTrustStore.isTrusted(appCtx, peerId)) {
-                            activeClients.remove(peerId, client)
-                            client.close()
-                            return@runCatching
-                        }
                         val env = JSONObject(json)
                         val type = env.optString("type")
-                        confirmedPeers.add(peerId)
-                        if (activeSenders.putIfAbsent(peerId, senderFn) == null) {
-                            AndroidSynergyHub.registerSender(peerId, senderFn)
-                        }
-                        if (!UsbHandshakeRunner.hasActiveClient(peerId) && !AndroidPeerServer.hasActiveInbound(peerId)) {
-                            LivePeerRegistry.markConnected(peerId, "已跨网连接「$peerName」", linkKind = "跨网直连")
-                        }
-                        if (type == "ping") {
-                            val pong = JSONObject().apply {
-                                put("v", 5)
-                                put("id", "wan-pong-${System.nanoTime()}")
-                                put("replyTo", env.optString("id"))
-                                put("monoMs", SystemClock.elapsedRealtime())
-                                put("type", "pong")
-                                put("payload", JSONObject().put("origin", "android-wan"))
-                            }.toString()
-                            senderFn(pong)
-                        } else if (type != "pong") {
-                            AndroidSynergyHub.handleIncomingControl(peerId, peerName, env, senderFn)
+                        val isTrusted = dev.coval.app.security.AndroidTrustStore.isTrusted(appCtx, peerId)
+                        when (dev.coval.core.transport.WanSessionControlPolicy.classifyInboundEnvelope(type, isTrusted)) {
+                            dev.coval.core.transport.WanInboundControlAction.DROP_UNTRUSTED -> {
+                                activeClients.remove(peerId, client)
+                                client.close()
+                                return@runCatching
+                            }
+                            dev.coval.core.transport.WanInboundControlAction.HANDLE_REMOTE_UNPAIR -> {
+                                dev.coval.app.service.AndroidSasCoordinator.handleRemoteUnpair(appCtx, peerId)
+                                client.close()
+                                return@runCatching
+                            }
+                            dev.coval.core.transport.WanInboundControlAction.HANDLE_REMOTE_DISCONNECT -> {
+                                UsbHandshakeRunner.markRemoteDisconnected(peerId)
+                                closeRelay(peerId)
+                                return@runCatching
+                            }
+                            dev.coval.core.transport.WanInboundControlAction.HANDLE_PING -> {
+                                markWanRelayOnline(peerId, peerName, senderFn)
+                                val pong = JSONObject().apply {
+                                    put("v", 5); put("id", "wan-pong-${System.nanoTime()}")
+                                    put("replyTo", env.optString("id")); put("monoMs", SystemClock.elapsedRealtime())
+                                    put("type", "pong"); put("payload", JSONObject().put("origin", "android-wan"))
+                                }.toString()
+                                senderFn(pong)
+                            }
+                            dev.coval.core.transport.WanInboundControlAction.IGNORE_PONG -> {
+                                markWanRelayOnline(peerId, peerName, senderFn)
+                            }
+                            dev.coval.core.transport.WanInboundControlAction.FORWARD_TO_SYNERGY -> {
+                                markWanRelayOnline(peerId, peerName, senderFn)
+                                AndroidSynergyHub.handleIncomingControl(peerId, peerName, env, senderFn)
+                            }
                         }
                     }
                 },

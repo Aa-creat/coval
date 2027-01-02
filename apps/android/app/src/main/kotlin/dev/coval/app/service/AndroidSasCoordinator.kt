@@ -168,6 +168,8 @@ object AndroidSasCoordinator {
     fun handleRemoteUnpair(context: Context, peerId: String) {
         clearPending(peerId)
         UsbHandshakeRunner.markRemoteDisconnected(peerId)
+        UsbHandshakeRunner.closeOutboundSilently(peerId)
+        AndroidPeerServer.disconnectInbound(peerId, sendDisconnectFrame = false)
         AndroidTrustStore.revoke(context, peerId)
         WanAutoDialCoordinator.closeRelay(peerId)
         LivePeerRegistry.markDisconnected(peerId)
