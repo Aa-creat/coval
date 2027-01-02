@@ -47,6 +47,27 @@ public sealed class VfsChangeTracker : IDisposable
         return epoch;
     }
 
+    public long NotifyDirectoryChanged(string peerId, string dirPosixPath)
+    {
+        string normDir = NormalizePosix(dirPosixPath);
+        long epoch = Interlocked.Increment(ref _globalEpoch);
+
+        _epochs.AddOrUpdate(MakeKey(peerId, normDir), static (_, ep) => ep, static (_, prev, ep) => Math.Max(prev, ep), epoch);
+
+        lock (_batchLock)
+        {
+            if (_disposed) return epoch;
+            if (!_pendingParents.TryGetValue(peerId, out var set))
+            {
+                set = new HashSet<string>(StringComparer.Ordinal);
+                _pendingParents[peerId] = set;
+            }
+            set.Add(normDir);
+            _flushTimer ??= new Timer(_ => FlushPending(), null, _coalesceWindowMs, Timeout.Infinite);
+        }
+        return epoch;
+    }
+
     public long GetPathEpoch(string peerId, string posixPath)
     {
         string norm = NormalizePosix(posixPath);

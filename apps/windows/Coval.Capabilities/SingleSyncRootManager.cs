@@ -173,12 +173,12 @@ public static partial class SingleSyncRootManager
             {
                 case "mkdir":
                     Directory.CreateDirectory(physical);
-                    return new VfsMutateResultPayload(true, null);
+                    return new VfsMutateResultPayload(true, null, Coval.Core.Vfs.VfsChangeTracker.GetParentPosix(safePath));
                 case "delete":
                     if (IsProtectedRootPath(safePath)) return new VfsMutateResultPayload(false, "禁止删除根目录或盘符根路径");
                     if (Directory.Exists(physical)) Directory.Delete(physical, recursive: true);
                     else if (File.Exists(physical)) File.Delete(physical);
-                    return new VfsMutateResultPayload(true, null);
+                    return new VfsMutateResultPayload(true, null, Coval.Core.Vfs.VfsChangeTracker.GetParentPosix(safePath));
                 case "rename":
                     string dstSafe = ClipboardGuard.NormalizeSafePosixPath(req.TargetPath);
                     if (IsProtectedRootPath(safePath) || IsProtectedRootPath(dstSafe)) return new VfsMutateResultPayload(false, "禁止重命名根目录或盘符根路径");
@@ -186,7 +186,7 @@ public static partial class SingleSyncRootManager
                     if (dst is null) return new VfsMutateResultPayload(false, "目标路径无效");
                     if (Directory.Exists(physical)) Directory.Move(physical, dst);
                     else if (File.Exists(physical)) File.Move(physical, dst, overwrite: true);
-                    return new VfsMutateResultPayload(true, null);
+                    return new VfsMutateResultPayload(true, null, Coval.Core.Vfs.VfsChangeTracker.GetParentPosix(dstSafe));
                 case "write_chunk":
                     if (req.Offset < 0) return new VfsMutateResultPayload(false, "无效写入偏移");
                     // Pre-check Base64 length before allocating decoded buffer (4 MiB -> 5,592,408 chars + whitespace margin)
@@ -200,7 +200,7 @@ public static partial class SingleSyncRootManager
                         fs.Seek(req.Offset, SeekOrigin.Begin);
                         fs.Write(bytes, 0, bytes.Length);
                     }
-                    return new VfsMutateResultPayload(true, null);
+                    return new VfsMutateResultPayload(true, null, Coval.Core.Vfs.VfsChangeTracker.GetParentPosix(safePath));
                 default:
                     return new VfsMutateResultPayload(false, "不支持的操作");
             }
