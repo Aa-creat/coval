@@ -5,6 +5,7 @@ namespace Coval.App;
 
 /// <summary>
 /// Zero-reflection Win32 system tray icon (Shell_NotifyIconW), single-instance wake listener,
+/// balloon notifications for background incoming Quick Pair requests (#173),
 /// and HKCU\Software\Microsoft\Windows\CurrentVersion\Run auto-start manager.
 /// </summary>
 internal sealed unsafe partial class WindowsTrayHost : IDisposable
@@ -14,12 +15,15 @@ internal sealed unsafe partial class WindowsTrayHost : IDisposable
     private const uint WM_LBUTTONUP = 0x0202;
     private const uint WM_LBUTTONDBLCLK = 0x0203;
     private const uint WM_RBUTTONUP = 0x0205;
+    private const uint NIN_BALLOONUSERCLICK = 0x0405;
     private const uint NIM_ADD = 0x00000000;
     private const uint NIM_MODIFY = 0x00000001;
     private const uint NIM_DELETE = 0x00000002;
     private const uint NIF_MESSAGE = 0x00000001;
     private const uint NIF_ICON = 0x00000002;
     private const uint NIF_TIP = 0x00000004;
+    private const uint NIF_INFO = 0x00000010;
+    private const uint NIIF_INFO = 0x00000001;
     private const uint IMAGE_ICON = 1;
     private const uint LR_LOADFROMFILE = 0x0010;
     private const uint LR_DEFAULTSIZE = 0x0040;
@@ -150,7 +154,7 @@ internal sealed unsafe partial class WindowsTrayHost : IDisposable
         if (msg == WM_APP_TRAY)
         {
             uint ev = (uint)lParam.ToInt64() & 0xFFFF;
-            if (ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK)
+            if (ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK || ev == NIN_BALLOONUSERCLICK)
             {
                 _onShow();
             }
@@ -192,6 +196,24 @@ internal sealed unsafe partial class WindowsTrayHost : IDisposable
         };
         string safe = string.IsNullOrWhiteSpace(tooltip) ? "Coval 多设备协同（点击打开）" : tooltip;
         for (int i = 0; i < safe.Length && i < 127; i++) nid.szTip[i] = safe[i];
+        _ = Shell_NotifyIconW(NIM_MODIFY, in nid);
+    }
+
+    public void ShowBalloonNotification(string title, string message)
+    {
+        if (!_iconAdded || _hwnd == IntPtr.Zero) return;
+        var nid = new NOTIFYICONDATAW
+        {
+            cbSize = (uint)sizeof(NOTIFYICONDATAW),
+            hWnd = _hwnd,
+            uID = 1,
+            uFlags = NIF_INFO,
+            dwInfoFlags = NIIF_INFO
+        };
+        string safeTitle = string.IsNullOrWhiteSpace(title) ? "Coval" : title;
+        string safeMsg = message ?? string.Empty;
+        for (int i = 0; i < safeTitle.Length && i < 63; i++) nid.szInfoTitle[i] = safeTitle[i];
+        for (int i = 0; i < safeMsg.Length && i < 255; i++) nid.szInfo[i] = safeMsg[i];
         _ = Shell_NotifyIconW(NIM_MODIFY, in nid);
     }
 

@@ -75,9 +75,9 @@ public sealed class MainHubWindow : Window
             DispatcherQueue.TryEnqueue(() => ShowSasVerificationDialogAsync(peerId, peerName, sasCode));
         _quickPairRuntime = new WindowsQuickPairRuntime(_identity, _trustStore, (id, name) => _ = _lanEngine.ConnectTrustedPeerAsync(id, name), (id, name) => _lanEngine.OnPeerRevoked(id, name), payload => _ = _synergyHub.BroadcastControlToOnlinePeersAsync(WindowsDeviceKeyRotator.BuildIdentityRotateEnvelope(payload)));
         _quickPairRuntime.StateChanged += () => DispatcherQueue.TryEnqueue(() => { if (_isWindowVisible && _currentPageTag == "devices" && _activeAddDeviceDialog is null && !SynergyOverlaysHelper.IsOverlayOpen) RenderDevicesView(preserveScroll: true); });
-        _quickPairRuntime.IncomingConsentRequested += prompt => DispatcherQueue.TryEnqueue(() => _ = QuickPairUiHelper.TryShowIncomingConsentDialogAsync(() => _isWindowVisible, () => _navView?.XamlRoot, _quickPairRuntime, prompt));
+        _quickPairRuntime.IncomingConsentRequested += prompt => DispatcherQueue.TryEnqueue(() => _ = QuickPairUiHelper.TryShowIncomingConsentDialogAsync(() => _isWindowVisible, () => _navView?.XamlRoot, _quickPairRuntime, prompt, (t, m) => _trayHost?.ShowBalloonNotification(t, m)));
         _trayHost = new WindowsTrayHost(
-            onShow: () => DispatcherQueue.TryEnqueue(() => { _isWindowVisible = true; _lanEngine.WakeFromUserActivity(); AppWindow.Show(); Activate(); if (_contentFrame.Content is null) { _pendingUiRefresh = false; RenderCurrentPage(); } else if (_pendingUiRefresh) { _pendingUiRefresh = false; RefreshCurrentPageIfChanged(); } }),
+            onShow: () => DispatcherQueue.TryEnqueue(() => { _isWindowVisible = true; _lanEngine.WakeFromUserActivity(); AppWindow.Show(); Activate(); if (_contentFrame.Content is null) { _pendingUiRefresh = false; RenderCurrentPage(); } else if (_pendingUiRefresh) { _pendingUiRefresh = false; RefreshCurrentPageIfChanged(); } _ = QuickPairUiHelper.TryFlushPendingBackgroundPromptAsync(() => _isWindowVisible, () => _navView?.XamlRoot, _quickPairRuntime); }),
             onExit: () => DispatcherQueue.TryEnqueue(() =>
             {
                 PersistCurrentSettings();

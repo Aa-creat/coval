@@ -63,6 +63,9 @@ object LivePeerRegistry {
     @Volatile
     internal var onBeaconModeChanged: (() -> Unit)? = null
 
+    @Volatile
+    internal var onAppForegrounded: (() -> Unit)? = null
+
     fun setStrangerDiscoveryActive(active: Boolean) {
         strangerDiscoveryActive = active
         onBeaconModeChanged?.invoke()
@@ -73,6 +76,7 @@ object LivePeerRegistry {
         if (appForegroundActive == active) return
         appForegroundActive = active
         onBeaconModeChanged?.invoke()
+        if (active) onAppForegrounded?.invoke()
     }
 
     fun onPeerDiscovered(peer: DiscoveredPeer) {

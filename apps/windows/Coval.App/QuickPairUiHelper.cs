@@ -7,7 +7,7 @@ namespace Coval.App;
 /// <summary>
 /// Fluent WinUI 3 UI helpers for Issue #173:
 /// - "同账号设备" group on the Devices page (zero auto-pairing, cancelable outbound quick-pair)
-/// - Single-step incoming quick-pair consent ContentDialog
+/// - Single-step incoming quick-pair consent ContentDialog with background tray notification wake-up
 /// </summary>
 internal static class QuickPairUiHelper
 {
@@ -172,21 +172,42 @@ internal static class QuickPairUiHelper
     }
 
     private static readonly SemaphoreSlim ConsentDialogGate = new(1, 1);
+    private static QuickPairIncomingPrompt? _pendingBackgroundPrompt;
+    private static string? _lastNotifiedRequestId;
 
     public static async Task TryShowIncomingConsentDialogAsync(
         Func<bool> isWindowVisible,
         Func<XamlRoot?> getXamlRoot,
         WindowsQuickPairRuntime runtime,
-        QuickPairIncomingPrompt prompt)
+        QuickPairIncomingPrompt prompt,
+        Action<string, string>? notifyBackground = null)
     {
         await ConsentDialogGate.WaitAsync();
         try
         {
-            if (!isWindowVisible() || getXamlRoot() is not XamlRoot root)
+            bool visible = isWindowVisible();
+            if (!visible || getXamlRoot() is not XamlRoot root)
             {
-                runtime.ReleasePromptedRequest(prompt.RequestId);
+                if (_pendingBackgroundPrompt is { } prev &&
+                    !string.Equals(prev.RequestId, prompt.RequestId, StringComparison.Ordinal))
+                {
+                    runtime.ReleasePromptedRequest(prev.RequestId);
+                }
+                _pendingBackgroundPrompt = prompt;
+                if (QuickPairNotificationPolicy.ShouldNotifyInBackground(false, prompt, _lastNotifiedRequestId))
+                {
+                    _lastNotifiedRequestId = prompt.RequestId;
+                    QuickPairNotificationContent notice = QuickPairNotificationPolicy.BuildNotification(prompt);
+                    notifyBackground?.Invoke(notice.Title, notice.Body);
+                }
                 return;
             }
+            if (_pendingBackgroundPrompt is { } stale &&
+                string.Equals(stale.RequestId, prompt.RequestId, StringComparison.Ordinal))
+            {
+                _pendingBackgroundPrompt = null;
+            }
+            _lastNotifiedRequestId = null;
             await ShowIncomingConsentDialogAsync(root, runtime, prompt);
         }
         catch
@@ -196,6 +217,29 @@ internal static class QuickPairUiHelper
         finally
         {
             ConsentDialogGate.Release();
+        }
+    }
+
+    public static async Task TryFlushPendingBackgroundPromptAsync(
+        Func<bool> isWindowVisible,
+        Func<XamlRoot?> getXamlRoot,
+        WindowsQuickPairRuntime runtime)
+    {
+        QuickPairIncomingPrompt? pending;
+        await ConsentDialogGate.WaitAsync();
+        try
+        {
+            pending = _pendingBackgroundPrompt;
+            _pendingBackgroundPrompt = null;
+            _lastNotifiedRequestId = null;
+        }
+        finally
+        {
+            ConsentDialogGate.Release();
+        }
+        if (pending is not null)
+        {
+            await TryShowIncomingConsentDialogAsync(isWindowVisible, getXamlRoot, runtime, pending);
         }
     }
 
