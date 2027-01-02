@@ -211,4 +211,20 @@ describe("coval-edge real workerd runtime integration (#126)", () => {
     );
     assert.equal(pkceStart.status, 503);
   });
+
+  it("bundles FIPS 204 ML-DSA verifier cleanly in workerd and routes ML-DSA-65 PoP without 501", async () => {
+    const res = await worker.fetch(`${ORIGIN}/health`, {
+      method: "GET",
+      headers: {
+        "X-Coval-Device-Id": "e".repeat(64),
+        "X-Coval-Key-Alg": "ML-DSA-65",
+        "X-Coval-Timestamp": String(Date.now()),
+        "X-Coval-Nonce": "33".repeat(16),
+        "X-Coval-Signature": "A".repeat(4412),
+      },
+    });
+    assert.equal(res.status, 401);
+    const body = (await res.json()) as { error: string };
+    assert.equal(body.error, "device_not_enrolled");
+  });
 });
