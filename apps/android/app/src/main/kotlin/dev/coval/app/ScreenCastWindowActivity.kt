@@ -7,6 +7,7 @@ import android.media.MediaFormat
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
@@ -106,7 +107,10 @@ class ScreenCastWindowActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
         val peerId = intent.getStringExtra(EXTRA_PEER_ID).orEmpty()
         val peerName = intent.getStringExtra(EXTRA_PEER_NAME).orEmpty().ifBlank { "远端设备" }
         if (peerId.isBlank()) {
@@ -223,6 +227,8 @@ private fun CastWindowContent(
                 shape = RoundedCornerShape(16.dp),
                 color = if (keyboardActive) MaterialTheme.colorScheme.primaryContainer
                 else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
+                contentColor = if (keyboardActive) MaterialTheme.colorScheme.onPrimaryContainer
+                else MaterialTheme.colorScheme.onSurface,
                 tonalElevation = 6.dp
             ) {
                 Box(modifier = Modifier.padding(12.dp)) {
@@ -244,6 +250,7 @@ private fun CastWindowContent(
                     .padding(start = 4.dp),
                 shape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp, topStart = 8.dp, bottomStart = 8.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.84f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 tonalElevation = 6.dp
             ) {
                 Box(modifier = Modifier.padding(horizontal = 6.dp, vertical = 18.dp)) {
@@ -287,6 +294,7 @@ private fun CastWindowContent(
                 modifier = Modifier.widthIn(min = 270.dp, max = 330.dp),
                 shape = RoundedCornerShape(24.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.95f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 tonalElevation = 8.dp
             ) {
                 Column(

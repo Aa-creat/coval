@@ -270,8 +270,7 @@ internal static class SynergyHubViewBuilder
     private static ScrollViewer BuildAllPhotosPage(Phase2SynergyHub hub, TrustedPeerRecord peer, string drive)
     {
         StackPanel root = AppLocalState.CreatePageContainer($"相册 · {peer.DisplayName}");
-        root.MaxWidth = 1040;
-        root.HorizontalAlignment = HorizontalAlignment.Center;
+        root.HorizontalAlignment = HorizontalAlignment.Stretch;
         var backBtn = new Button { Content = "← 返回协同功能", CornerRadius = new CornerRadius(8) };
         backBtn.Click += (_, _) => { _activePage = WinSecondaryPage.None; _allPhotosLimit = 60; hub.TriggerUiRefresh(); };
         root.Children.Add(backBtn);
@@ -304,8 +303,8 @@ internal static class SynergyHubViewBuilder
                                 string dayLabel = d == DateTime.Today ? $"今天 · {d:yyyy年MM月dd日}" : d == DateTime.Today.AddDays(-1) ? $"昨天 · {d:yyyy年MM月dd日}" : $"{d:yyyy年MM月dd日}";
                                 groupsHost.Children.Add(new TextBlock { Text = $"{dayLabel}（{dayGroup.Count()} 张）", FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new Thickness(0, 6, 0, 2) });
 
-                                List<UIElement> dayTiles = dayGroup.Select(f => (UIElement)CreatePhotoTile(f, 148)).ToList();
-                                groupsHost.Children.Add(UiLayoutHelpers.CreateFlowGroup(dayTiles, maxPerRow: 3, spacing: 12));
+                                List<FrameworkElement> dayTiles = dayGroup.Select(f => (FrameworkElement)CreatePhotoTile(f, 156)).ToList();
+                                groupsHost.Children.Add(UiLayoutHelpers.CreateResponsiveTileGrid(dayTiles, minItemWidth: 176, spacing: 12, initialWidth: groupsHost.ActualWidth));
                             }
                             renderedCount += batch.Count;
                             countLabel.Text = $"时间轴 · 共 {all.Count} 张（已显示 {renderedCount} 张 · 按住可拖出）";
@@ -321,7 +320,11 @@ internal static class SynergyHubViewBuilder
                         }
                     });
         });
-        return new ScrollViewer { Content = root };
+        return new ScrollViewer
+        {
+            Content = root,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
     }
 
     private static Button CreatePhotoTile(FileInfo f, double imgHeight)
@@ -329,12 +332,12 @@ internal static class SynergyHubViewBuilder
         string path = f.FullName;
         string ext = f.Extension.TrimStart('.').ToUpperInvariant();
         if (string.IsNullOrEmpty(ext)) ext = "IMG";
-        var card = new StackPanel { Spacing = 4, HorizontalAlignment = HorizontalAlignment.Center };
-        var img = new Image { Height = imgHeight, Width = imgHeight, Stretch = Stretch.Uniform };
-        var meta1 = new TextBlock { Text = $"{SynergyOverlaysHelper.FormatSize(f.Length)} · {ext}", FontSize = 11, Foreground = AppLocalState.SecondaryTextBrush(), HorizontalAlignment = HorizontalAlignment.Center };
-        var meta2 = new TextBlock { Text = $"{f.LastWriteTime:yyyy-MM-dd HH:mm:ss}", FontSize = 10, Foreground = AppLocalState.TertiaryTextBrush(), HorizontalAlignment = HorizontalAlignment.Center };
-        _ = LoadPhotoThumbnailAsync(img, path, imgHeight);
-        card.Children.Add(new Border { CornerRadius = new CornerRadius(10), Child = img });
+        var card = new StackPanel { Spacing = 4, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var img = new Image { Height = imgHeight, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center };
+        var meta1 = new TextBlock { Text = $"{SynergyOverlaysHelper.FormatSize(f.Length)} · {ext}", FontSize = 11, Foreground = AppLocalState.SecondaryTextBrush(), HorizontalAlignment = HorizontalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+        var meta2 = new TextBlock { Text = $"{f.LastWriteTime:yyyy-MM-dd HH:mm:ss}", FontSize = 10, Foreground = AppLocalState.TertiaryTextBrush(), HorizontalAlignment = HorizontalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+        _ = LoadPhotoThumbnailAsync(img, path);
+        card.Children.Add(new Border { Height = imgHeight, CornerRadius = new CornerRadius(10), HorizontalAlignment = HorizontalAlignment.Stretch, Child = img });
         card.Children.Add(meta1);
         card.Children.Add(meta2);
         var tile = new Button
@@ -342,7 +345,8 @@ internal static class SynergyHubViewBuilder
             Content = card,
             Padding = new Thickness(8),
             CornerRadius = new CornerRadius(12),
-            HorizontalAlignment = HorizontalAlignment.Left,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Background = AppLocalState.CardBackgroundBrush(),
             BorderBrush = AppLocalState.CardBorderBrush(),
             BorderThickness = new Thickness(1)
@@ -379,7 +383,7 @@ internal static class SynergyHubViewBuilder
         return result.OrderByDescending(f => f.LastWriteTimeUtc).Take(maxCount).ToList();
     }
 
-    private static async Task LoadPhotoThumbnailAsync(Image img, string path, double imgHeight)
+    private static async Task LoadPhotoThumbnailAsync(Image img, string path)
     {
         try
         {
@@ -395,8 +399,6 @@ internal static class SynergyHubViewBuilder
                         ras.Seek(0);
                         var thumbBmp = new BitmapImage { DecodePixelHeight = 360 };
                         await thumbBmp.SetSourceAsync(ras);
-                        if (thumbBmp.PixelWidth > 0 && thumbBmp.PixelHeight > 0)
-                            img.Width = Math.Clamp(imgHeight * thumbBmp.PixelWidth / thumbBmp.PixelHeight, 96, 224);
                         img.Source = thumbBmp;
                         return;
                     }
@@ -404,7 +406,6 @@ internal static class SynergyHubViewBuilder
                 }
             }
             var bmp = new BitmapImage(new Uri(path)) { DecodePixelHeight = 360 };
-            bmp.ImageOpened += (_, _) => { if (bmp.PixelWidth > 0 && bmp.PixelHeight > 0) img.Width = Math.Clamp(imgHeight * bmp.PixelWidth / bmp.PixelHeight, 96, 224); };
             img.Source = bmp;
         }
         catch (Exception ex) { Trace.TraceWarning($"[SynergyHubViewBuilder] Photo thumbnail load failed for '{path}': {ex.Message}"); }

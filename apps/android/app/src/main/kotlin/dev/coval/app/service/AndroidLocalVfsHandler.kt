@@ -149,8 +149,13 @@ internal object AndroidLocalVfsHandler {
                         if (isProtectedSystemPath(safePath)) {
                             errMsg = "禁止删除根目录或系统受保护目录"
                         } else {
-                            val rootPrefix = runCatching { Environment.getExternalStorageDirectory().canonicalPath + File.separator }.getOrDefault("")
-                            ok = rootPrefix.isNotEmpty() && deleteSafeWithinRoot(rootPrefix, target)
+                            val extRoot = Environment.getExternalStorageDirectory()
+                            ok = AndroidTrashHelper.moveToTrashWithinRoot(
+                                context = AndroidSynergyHub.getAppContext(),
+                                rootDir = extRoot,
+                                target = target,
+                            )
+                            if (!ok) errMsg = "移入回收站失败"
                         }
                     }
                     "rename" -> {
@@ -237,16 +242,17 @@ internal object AndroidLocalVfsHandler {
                 put("error", "单次批量删除路径数超过上限 (256)")
             }
         }
-        val rootPrefix = runCatching { Environment.getExternalStorageDirectory().canonicalPath + File.separator }.getOrDefault("")
+        val extRoot = Environment.getExternalStorageDirectory()
+        val appCtx = AndroidSynergyHub.getAppContext()
         val failed = JSONArray()
         var deletedCount = 0
         for (i in 0 until paths.length()) {
             val safePath = AndroidSynergyHub.normalizeSafePosixPath(paths.optString(i, "/"))
             val target = resolveAndroidRootFile(safePath)
-            val ok = if (target == null || rootPrefix.isEmpty() || isProtectedSystemPath(safePath)) {
+            val ok = if (target == null || isProtectedSystemPath(safePath)) {
                 false
             } else {
-                runCatching { deleteSafeWithinRoot(rootPrefix, target) }.getOrDefault(false)
+                runCatching { AndroidTrashHelper.moveToTrashWithinRoot(appCtx, extRoot, target) }.getOrDefault(false)
             }
             if (ok) deletedCount++ else failed.put(safePath)
         }
