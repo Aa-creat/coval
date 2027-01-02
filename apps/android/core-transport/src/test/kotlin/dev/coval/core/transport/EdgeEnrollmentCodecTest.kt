@@ -188,4 +188,19 @@ class EdgeEnrollmentCodecTest {
         assertFalse(decoded.isExpired(1_500_000L))
         assertTrue(decoded.isExpired(2_000_000L))
     }
+
+    @Test
+    fun createEs256EnrollRequestEncodesSpkiAsStandardBase64AndVerifierAcceptsLegacyBase64Url() {
+        val kp = generateP256KeyPair()
+        val spki = kp.public.encoded
+        val nowMs = 1_797_998_400_000L
+        val req = EdgeEnrollmentCodec.createEs256EnrollRequest(kp, nowMs)
+
+        assertEquals(java.util.Base64.getEncoder().encodeToString(spki), req.devicePubKeyB64)
+        assertEquals(0, req.devicePubKeyB64.length % 4)
+        assertTrue(EdgeEnrollmentCodec.verifyEnrollRequest(req, nowMs).isValid)
+
+        val legacyUrlReq = req.copy(devicePubKeyB64 = EdgeEnrollmentCodec.base64UrlEncode(spki))
+        assertTrue(EdgeEnrollmentCodec.verifyEnrollRequest(legacyUrlReq, nowMs).isValid)
+    }
 }
