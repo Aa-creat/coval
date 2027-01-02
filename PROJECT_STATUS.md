@@ -333,3 +333,9 @@
 ## Automated Cloudflare Workers Deploy Workflow (`ci/edge-wrangler-deploy-workflow`)
 
 - **Edge CI/CD (`#126` P1-8)**: Added [deploy-edge.yml](.github/workflows/deploy-edge.yml) triggered on `main` pushes touching `infra/coval-edge/**` and `workflow_dispatch` (with `dry_run` option), running `npm ci`, `npm run typecheck`, `npm test`, `npx --no-install wrangler deploy --dry-run`, and conditional `npx --no-install wrangler deploy` when `CLOUDFLARE_API_TOKEN` is configured.
+
+## Edge Enrollment Persistence, `/health` Guard & WinFsp Delete Fix (`fix/enrollment-persistence-health-ux-and-winfsp-delete`)
+
+- **Auth Persistence & `/health` Guard (`#116`, `#173`)**: Scoped automatic `IsDeviceEnrolled` / `isDeviceEnrolled` resets in [WindowsQuickPairRuntime.cs](apps/windows/Coval.App/WindowsQuickPairRuntime.cs) and [AndroidQuickPairRuntime.kt](apps/android/app/src/main/kotlin/dev/coval/app/network/AndroidQuickPairRuntime.kt) strictly to terminal `401 device_not_enrolled` and `403 device_revoked` errors; added pre-enrollment PoP signer guards in [EdgeAccountDialogHelper.cs](apps/windows/Coval.App/EdgeAccountDialogHelper.cs) and [EdgeAccountDialog.kt](apps/android/app/src/main/kotlin/dev/coval/app/ui/EdgeAccountDialog.kt) so unenrolled devices prompt for browser login instead of triggering WAF 403.
+- **WinFsp Delete Handling (`#115`)**: Added `FILE_DELETE_ON_CLOSE` (`0x00001000`) handling on `OnOpen`/`OnCreate` in [WinFspNative.cs](apps/windows/Coval.Capabilities/WinFspNative.cs) and [WinFspDeviceVolume.cs](apps/windows/Coval.Capabilities/WinFspDeviceVolume.cs), verified remote `MutateAsync("delete", ...)` return status before discarding `_writeBuf` or calling `_mapper.OnDelete`, and added regression tests in [WinFspHandleTableTests.cs](apps/windows/Coval.Core.Tests/WinFspHandleTableTests.cs).
+

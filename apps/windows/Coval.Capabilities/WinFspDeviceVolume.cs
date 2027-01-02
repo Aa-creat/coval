@@ -211,10 +211,9 @@ internal sealed unsafe class WinFspDeviceVolume : IDisposable
 
     private void ExecuteDeletePath(string winPath, string posixPath)
     {
-        _writeBuf.Discard(_peerId, posixPath);
         bool deleted = _fs.MutateAsync(_peerId, new VfsMutateRequestPayload("delete", posixPath)).GetAwaiter().GetResult();
-        if (deleted) _mapper.OnDelete(winPath);
-        else WinFspDriveHost.Log($"Delete FAILED drive={DriveLetter} path={posixPath}");
+        if (deleted) { _writeBuf.Discard(_peerId, posixPath); _mapper.OnDelete(winPath); }
+        else WinFspDriveHost.Log($"Delete FAILED drive={DriveLetter} path={posixPath} (local write buffer preserved)");
         _fs.InvalidatePathCache(_peerId, posixPath); InvalidateDirCache(WinFspPathMapper.GetParentWinPath(winPath));
     }
 

@@ -191,20 +191,25 @@ fun EdgeAccountDialog(onDismiss: () -> Unit) {
                             busy = true
                             statusText = "正在测试连接…"
                             scope.launch {
-                                val (res, hasCert, usedPop) = withContext(Dispatchers.IO) {
+                                val result = withContext(Dispatchers.IO) {
                                     val pfx = EdgeDoorbellClient.resolveClientCertFile(context.filesDir)
                                     val popSigner = AndroidQuickPairRuntime.createOptionalPopSigner(context)
+                                    if (popSigner == null && savedToken.isBlank()) {
+                                        return@withContext HealthCheckUiResult(null, pfx != null, false, true)
+                                    }
                                     val outcome = runCatching {
                                         EdgeDoorbellClient.checkHealthDetailed(target, savedToken.trim(), pfx, popSigner = popSigner)
                                     }.getOrElse { e ->
                                         dev.coval.core.transport.EdgeHealthOutcome(false, 0, e.message ?: e.javaClass.simpleName)
                                     }
-                                    Triple(outcome, pfx != null, popSigner != null)
+                                    HealthCheckUiResult(outcome, pfx != null, popSigner != null, false)
                                 }
                                 busy = false
+                                val res = result.outcome
                                 statusText = when {
-                                    res.ok -> if (usedPop) "连接成功（每设备硬件密钥 PoP 认证已通过）" else "连接测试成功，安全认证已通过"
-                                    res.statusCode > 0 -> "服务拒绝访问（状态码 ${res.statusCode}），请检查账号注册状态（凭证=${if (hasCert) "已就绪" else "未就绪"}）"
+                                    result.missingAuth || res == null -> "本机尚未完成账号登录绑定，请先点击下方「一键浏览器登录授权」后再测试连接。"
+                                    res.ok -> if (result.usedPop) "连接成功（每设备硬件密钥 PoP 认证已通过）" else "连接测试成功，安全认证已通过"
+                                    res.statusCode > 0 -> "服务拒绝访问（状态码 ${res.statusCode}），请检查账号注册状态（凭证=${if (result.hasCert) "已就绪" else "未就绪"}）"
                                     else -> "连接失败：${res.errorMessage ?: "请检查网络或凭证"}"
                                 }
                             }
@@ -373,3 +378,10 @@ fun EdgeAccountDialog(onDismiss: () -> Unit) {
         }
     }
 }
+
+private data class HealthCheckUiResult(
+    val outcome: dev.coval.core.transport.EdgeHealthOutcome?,
+    val hasCert: Boolean,
+    val usedPop: Boolean,
+    val missingAuth: Boolean,
+)
