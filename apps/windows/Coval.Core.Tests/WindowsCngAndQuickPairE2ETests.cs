@@ -38,8 +38,7 @@ public sealed class WindowsCngAndQuickPairE2ETests
             EdgeEnrollmentRequest enrollReq = EdgeEnrollmentCodec.CreateEs256EnrollRequest(key!, nowMs);
             Assert.Equal(identity.DeviceId, enrollReq.DeviceId);
             Assert.Equal("ES256", enrollReq.Alg);
-            string expectedSpkiB64u = Convert.ToBase64String(spkiDer).Replace('+', '-').Replace('/', '_').TrimEnd('=');
-            Assert.Equal(expectedSpkiB64u, enrollReq.DevicePubKeyB64);
+            Assert.Equal(Convert.ToBase64String(spkiDer), enrollReq.DevicePubKeyB64);
 
             EdgeEnrollmentVerifyResult enrollVerify = EdgeEnrollmentCodec.VerifyEnrollRequest(enrollReq, nowMs);
             Assert.True(enrollVerify.IsValid, enrollVerify.ErrorCode);

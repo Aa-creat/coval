@@ -221,7 +221,7 @@ test("verifyEnrollmentPop accepts unpadded base64url SPKI and canonicalizes to s
     true,
     ["sign", "verify"],
   )) as CryptoKeyPair;
-  const spki = new Uint8Array(await crypto.subtle.exportKey("spki", kp.publicKey));
+  const spki = new Uint8Array((await crypto.subtle.exportKey("spki", kp.publicKey)) as ArrayBuffer);
   const deviceId = await sha256Hex(spki);
   const nowMs = 1_750_000_000_000;
   const nonceHex = "0123456789abcdef0123456789abcdef";
