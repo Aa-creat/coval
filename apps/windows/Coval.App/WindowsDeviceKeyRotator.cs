@@ -77,4 +77,35 @@ internal static class WindowsDeviceKeyRotator
             staged?.Dispose();
         }
     }
+
+    /// <summary>
+    /// Algorithm-agile two-phase device key rotation supporting ES256, ML-DSA-65, and ML-DSA-87
+    /// via <see cref="EdgeDeviceKeyRotationOrchestrator.RotateAsync"/> (#133, #116).
+    /// </summary>
+    public static Task<EdgeRotateDeviceOutcome> RotateWithProviderAsync(
+        EdgeDeviceKeyRotationOrchestrator orchestrator,
+        IIdentityKeyProvider oldKey,
+        Func<IIdentityKeyProvider> stageNewKey,
+        Action commitStagedKey,
+        Action rollbackStagedKey,
+        string baseUrl,
+        string? label,
+        string? reason,
+        CancellationToken ct,
+        Action<IdentityRotationPayload>? onPeerRotationSigned = null,
+        bool disposeStagedKey = true)
+    {
+        ArgumentNullException.ThrowIfNull(orchestrator);
+        return orchestrator.RotateAsync(
+            baseUrl: baseUrl,
+            oldKey: oldKey,
+            stageNewKey: stageNewKey,
+            commitStagedKey: commitStagedKey,
+            rollbackStagedKey: rollbackStagedKey,
+            label: string.IsNullOrWhiteSpace(label) ? Environment.MachineName : label,
+            reason: reason,
+            ct: ct,
+            onPeerRotationSigned: onPeerRotationSigned,
+            disposeStagedKey: disposeStagedKey);
+    }
 }

@@ -7,6 +7,7 @@ import java.net.URL
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
@@ -96,6 +97,22 @@ object EdgeDoorbellClient {
         return ks
     }
 
+    data class AsymmetricWakeProof(
+        val alg: String,
+        val callerPubKeyB64: String,
+        val callerProofHex: String,
+    )
+
+    fun buildWakeTranscript(
+        targetDeviceIdHex: String,
+        timestampMs: Long,
+        nonceHex: String,
+        alg: String? = null,
+    ): String {
+        val base = "coval-wake-v5|${targetDeviceIdHex.lowercase()}|$timestampMs|${nonceHex.lowercase()}"
+        return if (alg.isNullOrEmpty() || alg == "HMAC-SHA256") base else "$base|$alg"
+    }
+
     fun computeCallerProofHex(
         callerAuthPubHashHex: String,
         targetDeviceIdHex: String,
@@ -105,8 +122,60 @@ object EdgeDoorbellClient {
         val keyBytes = hexToBytes(callerAuthPubHashHex)
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(keyBytes, "HmacSHA256"))
-        val payload = "coval-wake-v5|${targetDeviceIdHex.lowercase()}|$timestampMs|${nonceHex.lowercase()}"
+        val payload = buildWakeTranscript(targetDeviceIdHex, timestampMs, nonceHex)
         return bytesToHex(mac.doFinal(payload.toByteArray(Charsets.UTF_8)))
+    }
+
+    fun computeAsymmetricCallerProofHex(
+        callerIdentity: IdentityKeyProvider,
+        targetDeviceIdHex: String,
+        timestampMs: Long,
+        nonceHex: String,
+    ): AsymmetricWakeProof {
+        val alg = callerIdentity.wireAlgorithm
+        require(EdgeEnrollmentCodec.isSupportedAlgorithm(alg)) {
+            "Unsupported wake proof algorithm: $alg"
+        }
+        val spkiBytes = callerIdentity.exportSubjectPublicKeyInfo()
+        val spkiDeviceId = EdgeEnrollmentCodec.computeDeviceIdFromSpki(spkiBytes)
+        require(spkiDeviceId == callerIdentity.deviceId) {
+            "Identity provider deviceId does not match SHA-256(SPKI)."
+        }
+        val transcript = buildWakeTranscript(targetDeviceIdHex, timestampMs, nonceHex, alg)
+            .toByteArray(Charsets.UTF_8)
+        val sig = callerIdentity.signData(transcript)
+        require(sig.isNotEmpty()) { "Identity provider returned an empty wake proof signature." }
+        return AsymmetricWakeProof(
+            alg = alg,
+            callerPubKeyB64 = Base64.getEncoder().encodeToString(spkiBytes),
+            callerProofHex = bytesToHex(sig),
+        )
+    }
+
+    internal fun buildWakeRequestJson(
+        targetDeviceIdHex: String,
+        wakeTicket: String,
+        timestampMs: Long,
+        nonceHex: String,
+        callerProofHex: String,
+        e2eeDoorbellB64: String,
+        alg: String? = null,
+        callerPubKeyB64: String? = null,
+    ): String = buildString {
+        append('{')
+        append("\"targetDeviceId\":\"").append(escapeJson(targetDeviceIdHex.lowercase())).append("\",")
+        append("\"wakeTicket\":\"").append(escapeJson(wakeTicket)).append("\",")
+        append("\"timestampMs\":").append(timestampMs).append(',')
+        append("\"nonceHex\":\"").append(nonceHex.lowercase()).append("\",")
+        if (!alg.isNullOrEmpty()) {
+            append("\"alg\":\"").append(escapeJson(alg)).append("\",")
+        }
+        if (!callerPubKeyB64.isNullOrEmpty()) {
+            append("\"callerPubKeyB64\":\"").append(escapeJson(callerPubKeyB64)).append("\",")
+        }
+        append("\"callerProofHex\":\"").append(callerProofHex).append("\",")
+        append("\"e2eeDoorbellB64\":\"").append(escapeJson(e2eeDoorbellB64)).append("\"")
+        append('}')
     }
 
     fun checkHealth(
@@ -270,19 +339,53 @@ object EdgeDoorbellClient {
         val nonceBytes = ByteArray(16).also { secureRandom.nextBytes(it) }
         val nonceHex = bytesToHex(nonceBytes)
         val proofHex = computeCallerProofHex(callerAuthPubHashHex, targetDeviceIdHex, timestampMs, nonceHex)
-        val bodyJson = buildString {
-            append('{')
-            append("\"targetDeviceId\":\"").append(escapeJson(targetDeviceIdHex.lowercase())).append("\",")
-            append("\"wakeTicket\":\"").append(escapeJson(wakeTicket)).append("\",")
-            append("\"timestampMs\":").append(timestampMs).append(',')
-            append("\"nonceHex\":\"").append(nonceHex).append("\",")
-            append("\"callerProofHex\":\"").append(proofHex).append("\",")
-            append("\"e2eeDoorbellB64\":\"").append(escapeJson(e2eeDoorbellB64)).append("\"")
-            append('}')
-        }
-        val bodyBytes = bodyJson.toByteArray(Charsets.UTF_8)
+        val bodyJson = buildWakeRequestJson(
+            targetDeviceIdHex = targetDeviceIdHex,
+            wakeTicket = wakeTicket,
+            timestampMs = timestampMs,
+            nonceHex = nonceHex,
+            callerProofHex = proofHex,
+            e2eeDoorbellB64 = e2eeDoorbellB64,
+        )
+        return postWakeJson(normalized, bodyJson, bearerToken, clientPfxFile, popSigner)
+    }
 
-        val url = URL("${normalized}v1/wake")
+    fun sendWake(
+        baseUrl: String,
+        targetDeviceIdHex: String,
+        callerIdentity: IdentityKeyProvider,
+        wakeTicket: String,
+        e2eeDoorbellB64: String,
+        timestampMs: Long = System.currentTimeMillis(),
+        bearerToken: String? = null,
+        clientPfxFile: File? = null,
+        popSigner: EdgeRequestPopSigner? = null,
+    ): EdgeWakeOutcome {
+        val normalized = requireHttpsBaseUrl(baseUrl)
+        val nonceHex = bytesToHex(ByteArray(16).also { secureRandom.nextBytes(it) })
+        val proof = computeAsymmetricCallerProofHex(callerIdentity, targetDeviceIdHex, timestampMs, nonceHex)
+        val bodyJson = buildWakeRequestJson(
+            targetDeviceIdHex = targetDeviceIdHex,
+            wakeTicket = wakeTicket,
+            timestampMs = timestampMs,
+            nonceHex = nonceHex,
+            callerProofHex = proof.callerProofHex,
+            e2eeDoorbellB64 = e2eeDoorbellB64,
+            alg = proof.alg,
+            callerPubKeyB64 = proof.callerPubKeyB64,
+        )
+        return postWakeJson(normalized, bodyJson, bearerToken, clientPfxFile, popSigner)
+    }
+
+    private fun postWakeJson(
+        normalizedBaseUrl: String,
+        bodyJson: String,
+        bearerToken: String?,
+        clientPfxFile: File?,
+        popSigner: EdgeRequestPopSigner?,
+    ): EdgeWakeOutcome {
+        val bodyBytes = bodyJson.toByteArray(Charsets.UTF_8)
+        val url = URL("${normalizedBaseUrl}v1/wake")
         val conn = (url.openConnection() as HttpsURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
