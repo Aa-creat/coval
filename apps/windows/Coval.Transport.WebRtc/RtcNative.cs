@@ -40,6 +40,9 @@ public struct RtcConfiguration
     public nint ProxyServer;
     public nint BindAddress;
     public int CertificateType;
+    public nint CertificatePemFile;
+    public nint KeyPemFile;
+    public nint KeyPemPass;
     public int IceTransportPolicy;
     public byte EnableIceTcp;
     public byte EnableIceUdpMux;
@@ -49,6 +52,7 @@ public struct RtcConfiguration
     public ushort PortRangeEnd;
     public int Mtu;
     public int MaxMessageSize;
+    public byte DisableFingerprintVerification;
 }
 
 [StructLayout(LayoutKind.Sequential)]

@@ -54,6 +54,15 @@ public sealed class EdgeDeviceKeyRotationOrchestrator
             disposeStagedKey: true).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Executes an algorithm-agile two-phase device key rotation against POST /v1/devices/rotate.
+    /// </summary>
+    /// <param name="disposeStagedKey">
+    /// When <see langword="true"/> (default), the <see cref="IIdentityKeyProvider"/> returned by
+    /// <paramref name="stageNewKey"/> is disposed in <c>finally</c> on both success and failure.
+    /// Pass <see langword="false"/> if the caller retains or caches that provider instance after
+    /// <paramref name="commitStagedKey"/> succeeds.
+    /// </param>
     public async Task<EdgeRotateDeviceOutcome> RotateAsync(
         string baseUrl,
         IIdentityKeyProvider oldKey,

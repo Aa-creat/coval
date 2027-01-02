@@ -37,6 +37,9 @@ public sealed class EdgePqcAlgorithmAgileClientTests
 
         using var badProvider = new MismatchedDeviceIdProvider(ml65);
         Assert.Throws<ArgumentException>(() => EdgeEnrollmentCodec.CreateEnrollRequest(badProvider, FixedNowMs));
+
+        using var emptySigProvider = new EmptySignatureProvider(ml65);
+        Assert.Throws<CryptographicException>(() => EdgeEnrollmentCodec.CreateEnrollRequest(emptySigProvider, FixedNowMs));
     }
 
     [Fact]
@@ -65,6 +68,10 @@ public sealed class EdgePqcAlgorithmAgileClientTests
         using var badProvider = new MismatchedDeviceIdProvider(ml65);
         Assert.Throws<ArgumentException>(() =>
             EdgeDeviceAuthSigner.Sign(badProvider, "GET", "/v1/devices", ReadOnlySpan<byte>.Empty, FixedNowMs));
+
+        using var emptySigProvider = new EmptySignatureProvider(ml65);
+        Assert.Throws<CryptographicException>(() =>
+            EdgeDeviceAuthSigner.Sign(emptySigProvider, "GET", "/v1/devices", ReadOnlySpan<byte>.Empty, FixedNowMs));
     }
 
     [Fact]
@@ -307,6 +314,17 @@ public sealed class EdgePqcAlgorithmAgileClientTests
         public byte[] ExportSubjectPublicKeyInfo() => inner.ExportSubjectPublicKeyInfo();
         public byte[] SignData(ReadOnlySpan<byte> data) => inner.SignData(data);
         public bool VerifyData(ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature) => inner.VerifyData(data, signature);
+        public void Dispose() { }
+    }
+
+    private sealed class EmptySignatureProvider(IIdentityKeyProvider inner) : IIdentityKeyProvider
+    {
+        public IdentityKeyAlgorithm Algorithm => inner.Algorithm;
+        public string WireAlgorithm => inner.WireAlgorithm;
+        public string DeviceId => inner.DeviceId;
+        public byte[] ExportSubjectPublicKeyInfo() => inner.ExportSubjectPublicKeyInfo();
+        public byte[] SignData(ReadOnlySpan<byte> data) => Array.Empty<byte>();
+        public bool VerifyData(ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature) => false;
         public void Dispose() { }
     }
 

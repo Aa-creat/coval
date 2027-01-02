@@ -79,6 +79,44 @@ public static class Program
             throw new InvalidOperationException("Invalid SCTP settings profile.");
         }
 
+        if (!RtcPeerSession.IsNativeLibraryAvailable)
+        {
+            throw new InvalidOperationException("Native datachannel.dll failed to load or initialize under PublishTrimmed.");
+        }
+
+        using (var rtcSmoke = new RtcPeerSession("smoke-peer", "smoke-session"))
+        {
+            if (!rtcSmoke.TryOpenAsOfferer())
+            {
+                throw new InvalidOperationException("Native datachannel.dll offerer creation failed under PublishTrimmed.");
+            }
+        }
+
+        if (!OpusAudioCodec.TryLoadNativeLibrary())
+        {
+            throw new InvalidOperationException("Native opus.dll failed to load under PublishTrimmed.");
+        }
+
+        using (var opusEnc = new OpusEncoderSession())
+        using (var opusDec = new OpusDecoderSession())
+        {
+            short[] pcmIn = new short[OpusAudioCodec.DefaultFrameSamplesPerChannel * OpusAudioCodec.DefaultChannels];
+            for (int i = 0; i < OpusAudioCodec.DefaultFrameSamplesPerChannel; i++)
+            {
+                short s = (short)(Math.Sin(2.0 * Math.PI * 440.0 * i / OpusAudioCodec.DefaultSampleRate) * 8000.0);
+                pcmIn[i * 2] = s;
+                pcmIn[i * 2 + 1] = s;
+            }
+            byte[] encoded = new byte[OpusAudioCodec.MaxPacketBytes];
+            short[] pcmOut = new short[pcmIn.Length];
+            int nBytes = opusEnc.Encode(pcmIn, encoded);
+            int nDecoded = opusDec.Decode(encoded.AsSpan(0, nBytes), pcmOut);
+            if (nBytes <= 0 || nDecoded != OpusAudioCodec.DefaultFrameSamplesPerChannel)
+            {
+                throw new InvalidOperationException("Native opus.dll encode/decode smoke round-trip failed.");
+            }
+        }
+
         _ = SingleSyncRootLayout.GetDeviceVirtualFolderPath("OnePlus 13");
         _ = AdbSmartSocketProtocol.EncodeCommand("host:track-devices");
         _ = AdbUsbWakeClient.BuildUsbWakeShellCommand(47820);

@@ -56,6 +56,16 @@ class EdgePqcAlgorithmAgileClientTest {
         override fun verifyData(data: ByteArray, signature: ByteArray): Boolean = inner.verifyData(data, signature)
     }
 
+    private class EmptySignatureProvider(
+        private val inner: IdentityKeyProvider,
+    ) : IdentityKeyProvider {
+        override val algorithm: IdentityKeyAlgorithm get() = inner.algorithm
+        override val deviceId: String get() = inner.deviceId
+        override fun exportSubjectPublicKeyInfo(): ByteArray = inner.exportSubjectPublicKeyInfo()
+        override fun signData(data: ByteArray): ByteArray = ByteArray(0)
+        override fun verifyData(data: ByteArray, signature: ByteArray): Boolean = false
+    }
+
     @Test
     fun `EdgeEnrollmentCodec createEnrollRequest supports ML-DSA-65 and ML-DSA-87 and rejects mismatched deviceId`() {
         val ml65 = SyntheticPqcIdentityProvider(IdentityKeyAlgorithm.ML_DSA_65, "ml65-enroll")
@@ -82,6 +92,9 @@ class EdgePqcAlgorithmAgileClientTest {
 
         assertThrows(IllegalArgumentException::class.java) {
             EdgeEnrollmentCodec.createEnrollRequest(MismatchedDeviceIdProvider(ml65), fixedNowMs)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            EdgeEnrollmentCodec.createEnrollRequest(EmptySignatureProvider(ml65), fixedNowMs)
         }
     }
 
@@ -120,6 +133,11 @@ class EdgePqcAlgorithmAgileClientTest {
         assertThrows(IllegalArgumentException::class.java) {
             EdgeDeviceAuthSigner.sign(
                 MismatchedDeviceIdProvider(ml65), "GET", "/v1/devices", ByteArray(0), fixedNowMs,
+            )
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            EdgeDeviceAuthSigner.sign(
+                EmptySignatureProvider(ml65), "GET", "/v1/devices", ByteArray(0), fixedNowMs,
             )
         }
     }
