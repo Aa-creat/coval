@@ -107,20 +107,15 @@ internal static class WanAutoDialCoordinator
     public static async Task SendControlAndCloseWanSessionAsync(string peerId, string frameType, string reason)
     {
         ControlEnvelope env = WanSessionControlPolicy.BuildPeerControlEnvelope(frameType, reason, MonotonicClock.NowMs());
-        using var sendCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(800));
+        var tasks = new List<Task>(2);
         if (ActiveP2pSessions.TryGetValue(peerId, out WanWebRtcSession? p2p))
-        {
-            try { await p2p.SendControlAsync(env, sendCts.Token).ConfigureAwait(false); } catch { }
-        }
+            tasks.Add(Task.Run(async () => { using var cts = new CancellationTokenSource(800); try { await p2p.SendControlAsync(env, cts.Token).ConfigureAwait(false); } catch { } }));
         if (ActiveRelays.TryGetValue(peerId, out ActiveWanRelay? relay))
         {
-            try
-            {
-                string json = JsonSerializer.Serialize(env, CovalJsonContext.Default.ControlEnvelope);
-                await SendEncryptedPlaintextAsync(relay, json, sendCts.Token).ConfigureAwait(false);
-            }
-            catch { }
+            string json = JsonSerializer.Serialize(env, CovalJsonContext.Default.ControlEnvelope);
+            tasks.Add(Task.Run(async () => { using var cts = new CancellationTokenSource(800); try { await SendEncryptedPlaintextAsync(relay, json, cts.Token).ConfigureAwait(false); } catch { } }));
         }
+        if (tasks.Count > 0) await Task.WhenAll(tasks).ConfigureAwait(false);
         CloseWanSession(peerId);
     }
 
@@ -340,7 +335,7 @@ internal static class WanAutoDialCoordinator
                 if (env is null) continue;
                 Volatile.Write(ref relay.LastRxMonoMs, MonotonicClock.NowMs());
 
-                bool isTrusted = IsPeerTrustedCheck?.Invoke(peerId) ?? (AppLocalState.ActiveTrustStore?.IsTrusted(peerId) ?? true);
+                bool isTrusted = IsPeerTrustedCheck?.Invoke(peerId) ?? (AppLocalState.ActiveTrustStore?.IsTrusted(peerId) ?? false);
                 WanInboundControlAction action = WanSessionControlPolicy.ClassifyInboundEnvelope(env.Type, isTrusted);
                 if (action == WanInboundControlAction.DropUntrusted)
                 {

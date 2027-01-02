@@ -95,7 +95,7 @@ class WanWebRtcSession private constructor(
             val env = JSONObject(String(payload, Charsets.UTF_8))
             val type = env.optString("type")
             val appCtx = dev.coval.app.security.AndroidTrustStore.appContextOrNull()
-            val isTrusted = appCtx?.let { dev.coval.app.security.AndroidTrustStore.isTrusted(it, peerId) } ?: true
+            val isTrusted = appCtx?.let { dev.coval.app.security.AndroidTrustStore.isTrusted(it, peerId) } ?: false
             when (dev.coval.core.transport.WanSessionControlPolicy.classifyInboundEnvelope(type, isTrusted)) {
                 dev.coval.core.transport.WanInboundControlAction.DROP_UNTRUSTED -> close()
                 dev.coval.core.transport.WanInboundControlAction.HANDLE_REMOTE_UNPAIR -> {

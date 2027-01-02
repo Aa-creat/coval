@@ -294,7 +294,7 @@ internal sealed class WanWebRtcSession : IDisposable
         {
             ControlEnvelope? env = JsonSerializer.Deserialize(payload, CovalJsonContext.Default.ControlEnvelope);
             if (env is null) return;
-            bool isTrusted = WanAutoDialCoordinator.IsPeerTrustedCheck?.Invoke(_peerId) ?? (AppLocalState.ActiveTrustStore?.IsTrusted(_peerId) ?? true);
+            bool isTrusted = WanAutoDialCoordinator.IsPeerTrustedCheck?.Invoke(_peerId) ?? (AppLocalState.ActiveTrustStore?.IsTrusted(_peerId) ?? false);
             WanInboundControlAction action = WanSessionControlPolicy.ClassifyInboundEnvelope(env.Type, isTrusted);
             if (action == WanInboundControlAction.DropUntrusted) { NotifyClosed(); return; }
             if (action == WanInboundControlAction.HandlePing)
