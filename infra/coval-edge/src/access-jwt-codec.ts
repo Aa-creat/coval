@@ -34,7 +34,7 @@ export async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string>
   return hex;
 }
 
-function encodeStandardBase64(bytes: Uint8Array): string {
+export function encodeStandardBase64(bytes: Uint8Array): string {
   let bin = "";
   for (const b of bytes) bin += String.fromCharCode(b);
   return btoa(bin);
@@ -105,6 +105,10 @@ export function decodeBase64Url(input: string): Uint8Array<ArrayBuffer> | null {
   const decoded = decodeStandardBase64(padded);
   if (!decoded || encodeBase64Url(decoded) !== input) return null;
   return decoded;
+}
+
+export function decodeBase64OrBase64Url(input: string): Uint8Array<ArrayBuffer> | null {
+  return decodeStandardBase64(input) ?? decodeBase64Url(input);
 }
 
 export function decodeStandardBase64(input: string): Uint8Array<ArrayBuffer> | null {

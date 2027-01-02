@@ -4,8 +4,10 @@ import {
   DEFAULT_JWKS_MIN_REFRESH_MS,
   DEFAULT_JWKS_TTL_MS,
   JwksCache,
+  decodeBase64OrBase64Url,
   decodeBase64Url,
   decodeStandardBase64,
+  encodeStandardBase64,
   matchesAudience,
   normalizeTeamDomain,
   parseJsonObject,
@@ -19,8 +21,10 @@ export {
   DEFAULT_JWKS_MIN_REFRESH_MS,
   DEFAULT_JWKS_TTL_MS,
   JwksCache,
+  decodeBase64OrBase64Url,
   decodeBase64Url,
   decodeStandardBase64,
+  encodeStandardBase64,
   normalizeTeamDomain,
   sha256Hex,
   type FetchLike,
@@ -69,6 +73,7 @@ export interface EnrollmentPopVerifyResult {
   ok: boolean;
   status: number;
   error?: string;
+  canonicalSpkiBase64?: string;
 }
 
 export type PqcPopVerifier = (
@@ -252,7 +257,7 @@ export async function verifyEnrollmentPop(
     return { ok: false, status: 409, error: "timestamp_out_of_window" };
   }
 
-  const spkiBytes = decodeStandardBase64(req.devicePubKeyB64);
+  const spkiBytes = decodeBase64OrBase64Url(req.devicePubKeyB64);
   if (!spkiBytes || spkiBytes.byteLength === 0) {
     return { ok: false, status: 400, error: "invalid_public_key" };
   }
@@ -291,7 +296,7 @@ export async function verifyEnrollmentPop(
         sigBytes,
         transcriptBytes,
       );
-      return valid ? { ok: true, status: 200 } : { ok: false, status: 403, error: "invalid_pop_signature" };
+      return valid ? { ok: true, status: 200, canonicalSpkiBase64: encodeStandardBase64(spkiBytes) } : { ok: false, status: 403, error: "invalid_pop_signature" };
     } catch {
       return { ok: false, status: 400, error: "invalid_spki_key" };
     }
@@ -301,5 +306,5 @@ export async function verifyEnrollmentPop(
     return { ok: false, status: 501, error: "pqc_verifier_unavailable" };
   }
   const pqcOk = await options.pqcVerifier(req.alg, spkiBytes, transcriptBytes, sigBytes);
-  return pqcOk ? { ok: true, status: 200 } : { ok: false, status: 403, error: "invalid_pop_signature" };
+  return pqcOk ? { ok: true, status: 200, canonicalSpkiBase64: encodeStandardBase64(spkiBytes) } : { ok: false, status: 403, error: "invalid_pop_signature" };
 }
