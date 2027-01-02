@@ -1,10 +1,11 @@
 cmake_minimum_required(VERSION 3.24)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
 project(CovalWindowsNativeCom LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>" CACHE STRING "" FORCE)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG "${CMAKE_BINARY_DIR}")
@@ -37,7 +38,22 @@ add_library(Coval.ScreenEnc SHARED
 target_compile_definitions(Coval.ScreenEnc PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(Coval.ScreenEnc PRIVATE ole32 gdi32 user32 d3d11 dxgi mfplat mfuuid wmcodecdspuuid)
 
-# 2. MbedTLS 4.3.0 (static /MT, DTLS-SRTP + Win32 CRITICAL_SECTION threading via MBEDTLS_THREADING_ALT, pinned SHA-256)
+# 2. libopus 1.6.1 (shared opus.dll /MT, 48 kHz stereo 20ms In-band FEC, pinned SHA-256)
+# Declared before MbedTLS so opus never inherits MbedTLS-only include dirs or user-config macros.
+set(OPUS_BUILD_SHARED_LIBRARY ON CACHE BOOL "" FORCE)
+set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+
+FetchContent_Declare(
+    opus
+    URL https://github.com/xiph/opus/archive/refs/tags/v1.6.1.tar.gz
+    URL_HASH SHA256=bf0b97ec7a65890b8db90ef94c4d6c18de12584c3085031953a10986f5917745
+)
+FetchContent_MakeAvailable(opus)
+
+# 3. MbedTLS 4.3.0 (static /MT, DTLS-SRTP + Win32 CRITICAL_SECTION threading via MBEDTLS_THREADING_ALT, pinned SHA-256)
 set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
 set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
 set(MBEDTLS_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
@@ -57,20 +73,6 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(mbedtls)
 
 list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
-
-# 3. libopus 1.6.1 (shared opus.dll /MT, 48 kHz stereo 20ms In-band FEC, pinned SHA-256)
-set(OPUS_BUILD_SHARED_LIBRARY ON CACHE BOOL "" FORCE)
-set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
-set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
-set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
-set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
-
-FetchContent_Declare(
-    opus
-    URL https://github.com/xiph/opus/archive/refs/tags/v1.6.1.tar.gz
-    URL_HASH SHA256=bf0b97ec7a65890b8db90ef94c4d6c18de12584c3085031953a10986f5917745
-)
-FetchContent_MakeAvailable(opus)
 
 # 4. Upstream zero-fork libdatachannel v0.25.0 (shared datachannel.dll: ICE libjuice + DTLS MbedTLS + PR-SCTP usrsctp)
 set(USE_MBEDTLS ON CACHE BOOL "" FORCE)

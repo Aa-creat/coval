@@ -64,8 +64,9 @@ public static class OpusAudioCodec
 
 public sealed class OpusEncoderSession : IDisposable
 {
+    private readonly object _sync = new();
     private nint _handle;
-    private int _disposed;
+    private bool _disposed;
 
     public int SampleRate { get; }
     public int Channels { get; }
@@ -93,23 +94,41 @@ public sealed class OpusEncoderSession : IDisposable
         if (handle == 0 || err != OpusNative.OpusOk)
         {
             if (handle != 0) OpusNative.OpusEncoderDestroy(handle);
+            GC.SuppressFinalize(this);
             throw new InvalidOperationException($"opus_encoder_create failed with error {err}.");
+        }
+
+        try
+        {
+            ApplyEncoderCtl(handle, OpusNative.SetBitrateRequest, bitrateBps, "SET_BITRATE");
+            ApplyEncoderCtl(handle, OpusNative.SetInbandFecRequest, enableInbandFec ? 1 : 0, "SET_INBAND_FEC");
+            ApplyEncoderCtl(handle, OpusNative.SetPacketLossPercRequest, expectedPacketLossPercent, "SET_PACKET_LOSS_PERC");
+            ApplyEncoderCtl(handle, OpusNative.SetComplexityRequest, 6, "SET_COMPLEXITY");
+        }
+        catch
+        {
+            OpusNative.OpusEncoderDestroy(handle);
+            GC.SuppressFinalize(this);
+            throw;
         }
 
         _handle = handle;
         SampleRate = sampleRate;
         Channels = channels;
         FrameSamplesPerChannel = frameSamplesPerChannel;
+    }
 
-        _ = OpusNative.OpusEncoderCtlInt(_handle, OpusNative.SetBitrateRequest, bitrateBps);
-        _ = OpusNative.OpusEncoderCtlInt(_handle, OpusNative.SetInbandFecRequest, enableInbandFec ? 1 : 0);
-        _ = OpusNative.OpusEncoderCtlInt(_handle, OpusNative.SetPacketLossPercRequest, expectedPacketLossPercent);
-        _ = OpusNative.OpusEncoderCtlInt(_handle, OpusNative.SetComplexityRequest, 6);
+    private static void ApplyEncoderCtl(nint handle, int request, int value, string name)
+    {
+        int rc = OpusNative.OpusEncoderCtlInt(handle, request, value);
+        if (rc != OpusNative.OpusOk)
+        {
+            throw new InvalidOperationException($"opus_encoder_ctl({name}) failed with error {rc}.");
+        }
     }
 
     public unsafe int Encode(ReadOnlySpan<short> pcmInterleaved, Span<byte> outputBuffer)
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         int expectedSamples = OpusAudioCodec.ExpectedInterleavedSamples(FrameSamplesPerChannel, Channels);
         if (pcmInterleaved.Length < expectedSamples)
         {
@@ -120,30 +139,49 @@ public sealed class OpusEncoderSession : IDisposable
             throw new ArgumentException("Output buffer cannot be empty.", nameof(outputBuffer));
         }
 
-        fixed (short* pcmPtr = pcmInterleaved)
-        fixed (byte* outPtr = outputBuffer)
+        lock (_sync)
         {
-            int encoded = OpusNative.OpusEncode(_handle, (nint)pcmPtr, FrameSamplesPerChannel, (nint)outPtr, outputBuffer.Length);
-            if (encoded < 0)
+            ObjectDisposedException.ThrowIf(_disposed || _handle == 0, this);
+            fixed (short* pcmPtr = pcmInterleaved)
+            fixed (byte* outPtr = outputBuffer)
             {
-                throw new InvalidOperationException($"opus_encode failed with error {encoded}.");
+                int encoded = OpusNative.OpusEncode(_handle, (nint)pcmPtr, FrameSamplesPerChannel, (nint)outPtr, outputBuffer.Length);
+                if (encoded < 0)
+                {
+                    throw new InvalidOperationException($"opus_encode failed with error {encoded}.");
+                }
+                return encoded;
             }
-            return encoded;
         }
     }
 
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        nint h = Interlocked.Exchange(ref _handle, 0);
+        DisposeCore();
+        GC.SuppressFinalize(this);
+    }
+
+    ~OpusEncoderSession() => DisposeCore();
+
+    private void DisposeCore()
+    {
+        nint h;
+        lock (_sync)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            h = _handle;
+            _handle = 0;
+        }
         if (h != 0) OpusNative.OpusEncoderDestroy(h);
     }
 }
 
 public sealed class OpusDecoderSession : IDisposable
 {
+    private readonly object _sync = new();
     private nint _handle;
-    private int _disposed;
+    private bool _disposed;
 
     public int SampleRate { get; }
     public int Channels { get; }
@@ -159,6 +197,7 @@ public sealed class OpusDecoderSession : IDisposable
         if (handle == 0 || err != OpusNative.OpusOk)
         {
             if (handle != 0) OpusNative.OpusDecoderDestroy(handle);
+            GC.SuppressFinalize(this);
             throw new InvalidOperationException($"opus_decoder_create failed with error {err}.");
         }
 
@@ -170,42 +209,59 @@ public sealed class OpusDecoderSession : IDisposable
 
     public unsafe int Decode(ReadOnlySpan<byte> encodedPacket, Span<short> pcmOutInterleaved, bool decodeFec = false)
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         int expectedSamples = OpusAudioCodec.ExpectedInterleavedSamples(FrameSamplesPerChannel, Channels);
         if (pcmOutInterleaved.Length < expectedSamples)
         {
             throw new ArgumentException($"Expected at least {expectedSamples} PCM16 output samples.", nameof(pcmOutInterleaved));
         }
 
-        fixed (short* outPtr = pcmOutInterleaved)
+        lock (_sync)
         {
-            int decodedPerCh;
-            if (encodedPacket.IsEmpty)
+            ObjectDisposedException.ThrowIf(_disposed || _handle == 0, this);
+            fixed (short* outPtr = pcmOutInterleaved)
             {
-                // Packet-loss concealment (PLC): pass NULL data pointer and len=0.
-                decodedPerCh = OpusNative.OpusDecode(_handle, 0, 0, (nint)outPtr, FrameSamplesPerChannel, 0);
-            }
-            else
-            {
-                fixed (byte* inPtr = encodedPacket)
+                int decodedPerCh;
+                if (encodedPacket.IsEmpty)
                 {
-                    decodedPerCh = OpusNative.OpusDecode(
-                        _handle, (nint)inPtr, encodedPacket.Length, (nint)outPtr, FrameSamplesPerChannel, decodeFec ? 1 : 0);
+                    // Packet-loss concealment (PLC): pass NULL data pointer and len=0.
+                    decodedPerCh = OpusNative.OpusDecode(_handle, 0, 0, (nint)outPtr, FrameSamplesPerChannel, 0);
                 }
-            }
+                else
+                {
+                    fixed (byte* inPtr = encodedPacket)
+                    {
+                        decodedPerCh = OpusNative.OpusDecode(
+                            _handle, (nint)inPtr, encodedPacket.Length, (nint)outPtr, FrameSamplesPerChannel, decodeFec ? 1 : 0);
+                    }
+                }
 
-            if (decodedPerCh < 0)
-            {
-                throw new InvalidOperationException($"opus_decode failed with error {decodedPerCh}.");
+                if (decodedPerCh < 0)
+                {
+                    throw new InvalidOperationException($"opus_decode failed with error {decodedPerCh}.");
+                }
+                return decodedPerCh;
             }
-            return decodedPerCh;
         }
     }
 
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        nint h = Interlocked.Exchange(ref _handle, 0);
+        DisposeCore();
+        GC.SuppressFinalize(this);
+    }
+
+    ~OpusDecoderSession() => DisposeCore();
+
+    private void DisposeCore()
+    {
+        nint h;
+        lock (_sync)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            h = _handle;
+            _handle = 0;
+        }
         if (h != 0) OpusNative.OpusDecoderDestroy(h);
     }
 }
