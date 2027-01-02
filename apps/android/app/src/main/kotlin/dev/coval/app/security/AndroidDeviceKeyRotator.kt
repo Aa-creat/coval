@@ -6,6 +6,7 @@ import dev.coval.app.ui.EdgeRelayConfigStore
 import dev.coval.core.transport.EdgeAccountDirectoryClient
 import dev.coval.core.transport.EdgeDeviceKeyRotationOrchestrator
 import dev.coval.core.transport.EdgeRotateDeviceOutcome
+import dev.coval.core.transport.IdentityKeyProvider
 
 /**
  * App-layer coordinator executing two-phase AndroidKeyStore key rotation against
@@ -51,6 +52,42 @@ object AndroidDeviceKeyRotator {
             },
         )
 
+        if (outcome.ok) {
+            AndroidQuickPairRuntime.resetCachedState(ctx)
+            AndroidQuickPairRuntime.refreshNow(ctx)
+        }
+        return outcome
+    }
+
+    /**
+     * Algorithm-agile two-phase device key rotation supporting ES256, ML-DSA-65, and ML-DSA-87
+     * via [EdgeDeviceKeyRotationOrchestrator.rotate] (#133, #116).
+     */
+    fun rotateWithProvider(
+        context: Context,
+        oldKey: IdentityKeyProvider,
+        stageNewKey: () -> IdentityKeyProvider,
+        commitStagedKey: () -> Unit,
+        rollbackStagedKey: () -> Unit,
+        reason: String = "user_requested_rotation",
+    ): EdgeRotateDeviceOutcome {
+        val ctx = context.applicationContext
+        val cfg = EdgeRelayConfigStore.load(ctx)
+        require(cfg.isDeviceEnrolled && cfg.baseUrl.isNotBlank()) {
+            "请先配置服务地址并完成本机设备注册后再轮换密钥"
+        }
+        val outcome = orchestrator.rotate(
+            baseUrl = cfg.baseUrl.trim(),
+            oldKey = oldKey,
+            stageNewKey = stageNewKey,
+            commitStagedKey = commitStagedKey,
+            rollbackStagedKey = rollbackStagedKey,
+            label = AndroidDeviceInfo.getDeviceName(),
+            reason = reason,
+            onPeerRotationSigned = { payload ->
+                AndroidIdentityRotationRuntime.broadcastLocalRotation(payload)
+            },
+        )
         if (outcome.ok) {
             AndroidQuickPairRuntime.resetCachedState(ctx)
             AndroidQuickPairRuntime.refreshNow(ctx)

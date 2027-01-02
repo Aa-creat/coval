@@ -5,6 +5,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Coval.Core.Security;
 
 namespace Coval.Core.Doorbell;
 
@@ -24,7 +25,9 @@ public sealed record EdgeWakeRequest(
     [property: JsonPropertyName("timestampMs")] long TimestampMs,
     [property: JsonPropertyName("nonceHex")] string NonceHex,
     [property: JsonPropertyName("callerProofHex")] string CallerProofHex,
-    [property: JsonPropertyName("e2eeDoorbellB64")] string E2eeDoorbellB64);
+    [property: JsonPropertyName("e2eeDoorbellB64")] string E2eeDoorbellB64,
+    [property: JsonPropertyName("alg")] string? Alg = null,
+    [property: JsonPropertyName("callerPubKeyB64")] string? CallerPubKeyB64 = null);
 
 public sealed record EdgeWakeResponse(
     [property: JsonPropertyName("status")] string? Status = null,
@@ -173,17 +176,26 @@ public sealed class EdgeDoorbellClient : IDisposable
         _ownedCert?.Dispose();
     }
 
+    public static string BuildWakeTranscript(
+        string targetDeviceIdHex,
+        long timestampMs,
+        string nonceHex,
+        string? alg = null) =>
+        EdgeWakeProofCodec.BuildWakeTranscript(targetDeviceIdHex, timestampMs, nonceHex, alg);
+
     public static string ComputeCallerProofHex(
         string callerAuthPubHashHex,
         string targetDeviceIdHex,
         long timestampMs,
-        string nonceHex)
-    {
-        byte[] key = Convert.FromHexString(callerAuthPubHashHex);
-        byte[] msg = Encoding.UTF8.GetBytes($"coval-wake-v5|{targetDeviceIdHex.ToLowerInvariant()}|{timestampMs}|{nonceHex.ToLowerInvariant()}");
-        byte[] mac = HMACSHA256.HashData(key, msg);
-        return Convert.ToHexStringLower(mac);
-    }
+        string nonceHex) =>
+        EdgeWakeProofCodec.ComputeHmacCallerProofHex(callerAuthPubHashHex, targetDeviceIdHex, timestampMs, nonceHex);
+
+    public static (string Alg, string CallerPubKeyB64, string CallerProofHex) ComputeAsymmetricCallerProofHex(
+        IIdentityKeyProvider callerIdentity,
+        string targetDeviceIdHex,
+        long timestampMs,
+        string nonceHex) =>
+        EdgeWakeProofCodec.ComputeAsymmetricCallerProofHex(callerIdentity, targetDeviceIdHex, timestampMs, nonceHex);
 
     public async Task<bool> CheckHealthAsync(Uri baseUri, string? bearerToken = null, CancellationToken cancellationToken = default)
     {
@@ -347,6 +359,47 @@ public sealed class EdgeDoorbellClient : IDisposable
             proofHex,
             Convert.ToBase64String(cipher));
 
+        return await PostWakeRequestAsync(baseUri, payload, bearerToken, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<EdgeWakeResult> SendWakeAsync(
+        Uri baseUri,
+        string targetDeviceIdHex,
+        IIdentityKeyProvider callerIdentity,
+        string wakeTicket,
+        ReadOnlyMemory<byte> pairKey32,
+        string wakeMessage,
+        string? bearerToken = null,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureHttps(baseUri);
+        ArgumentNullException.ThrowIfNull(callerIdentity);
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        string nonceHex = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+        (string alg, string callerPubKeyB64, string proofHex) = ComputeAsymmetricCallerProofHex(
+            callerIdentity, targetDeviceIdHex, nowMs, nonceHex);
+        byte[] aad = Encoding.UTF8.GetBytes(targetDeviceIdHex.ToLowerInvariant());
+        byte[] cipher = DoorbellCrypto.EncryptDoorbell(pairKey32.Span, Encoding.UTF8.GetBytes(wakeMessage), aad);
+
+        var payload = new EdgeWakeRequest(
+            targetDeviceIdHex.ToLowerInvariant(),
+            wakeTicket,
+            nowMs,
+            nonceHex,
+            proofHex,
+            Convert.ToBase64String(cipher),
+            alg,
+            callerPubKeyB64);
+
+        return await PostWakeRequestAsync(baseUri, payload, bearerToken, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<EdgeWakeResult> PostWakeRequestAsync(
+        Uri baseUri,
+        EdgeWakeRequest payload,
+        string? bearerToken,
+        CancellationToken cancellationToken)
+    {
         Uri target = new(EnsureTrailingSlash(baseUri), "v1/wake");
         byte[] bodyBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload, EdgeJsonContext.Default.EdgeWakeRequest));
         using var content = new ByteArrayContent(bodyBytes);

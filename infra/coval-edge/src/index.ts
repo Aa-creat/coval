@@ -4,8 +4,8 @@ import {
   openWakeTicket,
   sealWakeTicket,
   secureJson,
-  verifyCallerProofHex,
 } from "./crypto.ts";
+import { verifyWakeCallerProof } from "./wake-proof.ts";
 import { DeviceRegistryDO } from "./device-registry-do.ts";
 import { verifyEdgeMtlsClientAuth } from "./mtls-guard.ts";
 import { QuickPairDurableObject } from "./quick-pair-do.ts";
@@ -72,6 +72,8 @@ interface WakeRequestBody {
   wakeTicket: string;
   timestampMs: number;
   nonceHex: string;
+  alg?: string;
+  callerPubKeyB64?: string;
   callerProofHex: string;
   e2eeDoorbellB64: string;
 }
@@ -83,7 +85,7 @@ const MAX_DOORBELL_B64_LEN = 768;
 const BASE64_RE = /^[A-Za-z0-9+/_-]+={0,2}$/;
 const DECIMAL_INT_RE = /^\d+$/;
 const MAX_TICKET_BODY_BYTES = 4 * 1024;
-const MAX_WAKE_BODY_BYTES = 8 * 1024;
+const MAX_WAKE_BODY_BYTES = 24 * 1024;
 const MAX_QUICK_PAIR_BODY_BYTES = 16 * 1024;
 const MAX_DEVICE_ROTATE_BODY_BYTES = 32 * 1024;
 const MAX_SIGNAL_BODY_BYTES = 20 * 1024;
@@ -359,15 +361,24 @@ export default {
         return secureJson({ error: "forbidden" }, 403);
       }
 
-      const proofOk = await verifyCallerProofHex(
-        ticket.callerAuthPubHash,
-        normalizedTarget,
-        body.timestampMs,
-        body.nonceHex.toLowerCase(),
-        body.callerProofHex,
-      );
-      if (!proofOk) {
-        return secureJson({ error: "forbidden" }, 403);
+      if (
+        (body.alg !== undefined && typeof body.alg !== "string") ||
+        (body.callerPubKeyB64 !== undefined && typeof body.callerPubKeyB64 !== "string")
+      ) {
+        return secureJson({ error: "invalid_request_fields" }, 400);
+      }
+
+      const proofResult = await verifyWakeCallerProof({
+        callerAuthPubHash: ticket.callerAuthPubHash,
+        targetDeviceId: normalizedTarget,
+        timestampMs: body.timestampMs,
+        nonceHex: body.nonceHex.toLowerCase(),
+        callerProofHex: body.callerProofHex,
+        alg: body.alg,
+        callerPubKeyB64: body.callerPubKeyB64,
+      });
+      if (!proofResult.ok) {
+        return secureJson({ error: proofResult.error ?? "forbidden" }, proofResult.status);
       }
 
       const stub = getNamedDurableObjectStub(env.WAKE_GATE_DO, normalizedTarget);
