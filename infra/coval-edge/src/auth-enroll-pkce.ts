@@ -382,7 +382,7 @@ export async function handleBrowserEnrollComplete(
   const record: EnrollmentRecord = {
     deviceId: enrollReq.deviceId,
     alg: enrollReq.alg,
-    devicePubKeyB64: enrollReq.devicePubKeyB64,
+    devicePubKeyB64: popResult.canonicalSpkiBase64 ?? enrollReq.devicePubKeyB64,
     label,
     enrolledAtMs: nowMs,
     enrolledBySub: grant.subject,

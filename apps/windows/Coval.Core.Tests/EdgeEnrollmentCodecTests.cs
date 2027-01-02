@@ -164,4 +164,20 @@ public sealed class EdgeEnrollmentCodecTests
         Assert.False(decoded!.IsExpired(1_500_000L));
         Assert.True(decoded.IsExpired(2_000_000L));
     }
+
+    [Fact]
+    public void CreateEs256EnrollRequest_EncodesSpkiAsStandardBase64_AndVerifierAcceptsLegacyBase64Url()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        byte[] spki = key.ExportSubjectPublicKeyInfo();
+        long nowMs = 1_797_998_400_000L;
+        EdgeEnrollmentRequest req = EdgeEnrollmentCodec.CreateEs256EnrollRequest(key, nowMs);
+
+        Assert.Equal(Convert.ToBase64String(spki), req.DevicePubKeyB64);
+        Assert.Equal(0, req.DevicePubKeyB64.Length % 4);
+        Assert.True(EdgeEnrollmentCodec.VerifyEnrollRequest(req, nowMs).IsValid);
+
+        EdgeEnrollmentRequest legacyUrlReq = req with { DevicePubKeyB64 = EdgeEnrollmentCodec.Base64UrlEncode(spki) };
+        Assert.True(EdgeEnrollmentCodec.VerifyEnrollRequest(legacyUrlReq, nowMs).IsValid);
+    }
 }

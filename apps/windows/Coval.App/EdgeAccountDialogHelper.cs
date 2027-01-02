@@ -13,9 +13,6 @@ namespace Coval.App;
 /// </summary>
 internal static class EdgeAccountDialogHelper
 {
-    private const string SavedTokenPlaceholder = "已保存（留空保持不变，输入新值以覆盖）";
-    private const string EmptyTokenPlaceholder = "可选：过渡期兼容令牌";
-
     public static async Task ShowEdgeAndAccountDialogAsync(
         XamlRoot xamlRoot,
         WindowsQuickPairRuntime? runtime,
@@ -35,11 +32,6 @@ internal static class EdgeAccountDialogHelper
             Header = "自托管服务地址（HTTPS）",
             PlaceholderText = "https://your-service.example.com",
             Text = current.BaseUrl
-        };
-        var tokenBox = new PasswordBox
-        {
-            Header = "访问令牌（可选，过渡期兼容）",
-            PlaceholderText = string.IsNullOrEmpty(current.IssueToken) ? EmptyTokenPlaceholder : SavedTokenPlaceholder
         };
         var localStandbyToggle = new ToggleSwitch
         {
@@ -92,12 +84,11 @@ internal static class EdgeAccountDialogHelper
                 return;
             }
             EdgeRelaySettings latest = EdgeSettingsStore.Load();
-            string effectiveToken = string.IsNullOrEmpty(tokenBox.Password) ? latest.IssueToken : tokenBox.Password;
             bool urlChanged = !string.Equals(trimmedUrl, latest.BaseUrl, StringComparison.OrdinalIgnoreCase);
             var updated = latest with
             {
                 BaseUrl = trimmedUrl,
-                IssueToken = effectiveToken,
+                IssueToken = latest.IssueToken,
                 LocalStandbyListenerEnabled = localStandbyToggle.IsOn,
                 IsDeviceEnrolled = urlChanged ? false : latest.IsDeviceEnrolled,
                 AccountEmail = urlChanged ? string.Empty : latest.AccountEmail
@@ -105,8 +96,6 @@ internal static class EdgeAccountDialogHelper
             try { EdgeSettingsStore.Save(updated); }
             catch (Exception ex) { statusText.Text = $"保存失败（凭据加密异常）：{ex.Message}"; return; }
             if (urlChanged) runtime?.ResetCachedState();
-            tokenBox.Password = string.Empty;
-            tokenBox.PlaceholderText = string.IsNullOrEmpty(updated.IssueToken) ? EmptyTokenPlaceholder : SavedTokenPlaceholder;
             statusText.Text = string.IsNullOrEmpty(trimmedUrl) ? "已清空并切回纯局域网模式" : "已保存自托管配置";
             RebuildAccountSection();
         };
@@ -123,14 +112,13 @@ internal static class EdgeAccountDialogHelper
             try
             {
                 EdgeRelaySettings latest = EdgeSettingsStore.Load();
-                string effectiveToken = string.IsNullOrEmpty(tokenBox.Password) ? latest.IssueToken : tokenBox.Password;
                 string? pfxPath = EdgeDoorbellClient.ResolveClientCertPath(AppLocalState.GetDataDir());
                 EdgeRequestPopSigner? popSigner = WindowsQuickPairRuntime.CreateOptionalPopSigner();
                 using EdgeDoorbellClient client = EdgeDoorbellClient.CreateWithOptionalPfx(pfxPath, popSigner: popSigner, popCacheIdentity: WindowsQuickPairRuntime.ActiveDeviceId);
-                (bool ok, int code) = await client.CheckHealthDetailedAsync(uri!, effectiveToken);
+                (bool ok, int code) = await client.CheckHealthDetailedAsync(uri!, latest.IssueToken);
                 statusText.Text = ok
                     ? $"连通测试成功（HTTP {code}），{(popSigner is not null ? "设备 PoP 鉴权" : "认证")}已通过"
-                    : $"服务拒绝访问（HTTP {code}），请检查账号绑定、令牌或客户端证书";
+                    : $"服务拒绝访问（HTTP {code}），请检查账号绑定或客户端证书";
             }
             catch (Exception ex) { statusText.Text = $"无法连接到该服务地址：{ex.InnerException?.Message ?? ex.Message}"; }
         };
@@ -142,14 +130,11 @@ internal static class EdgeAccountDialogHelper
             catch (Exception ex) { statusText.Text = $"清空失败：{ex.Message}"; return; }
             runtime?.ResetCachedState();
             urlBox.Text = string.Empty;
-            tokenBox.Password = string.Empty;
-            tokenBox.PlaceholderText = EmptyTokenPlaceholder;
             statusText.Text = "已清空并切回纯局域网模式";
             RebuildAccountSection();
         };
 
         panel.Children.Add(urlBox);
-        panel.Children.Add(tokenBox);
         panel.Children.Add(localStandbyToggle);
         panel.Children.Add(UiLayoutHelpers.CreateFlowGroup([saveBtn, testBtn, clearBtn], maxPerRow: 3));
         panel.Children.Add(statusText);

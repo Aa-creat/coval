@@ -40,7 +40,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -68,9 +67,7 @@ fun EdgeAccountDialog(onDismiss: () -> Unit) {
         browserEnrollState.phase == BrowserEnrollPhase.COMPLETING
 
     var baseUrl by remember { mutableStateOf(initial.baseUrl) }
-    // Security: never pre-fill decrypted legacy token.
     var savedToken by remember { mutableStateOf(initial.issueToken) }
-    var tokenInput by remember { mutableStateOf("") }
     var localStandbyEnabled by remember { mutableStateOf(initial.localStandbyListenerEnabled) }
     var busy by remember { mutableStateOf(false) }
     var statusText by remember {
@@ -116,20 +113,6 @@ fun EdgeAccountDialog(onDismiss: () -> Unit) {
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
-                    value = tokenInput,
-                    onValueChange = { tokenInput = it },
-                    label = { Text("兼容访问令牌（可选）") },
-                    placeholder = {
-                        Text(
-                            if (savedToken.isNotEmpty()) "已保存（留空保持不变，输入新值以覆盖）"
-                            else "使用账号登录后无需填写共享令牌",
-                        )
-                    },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -162,14 +145,11 @@ fun EdgeAccountDialog(onDismiss: () -> Unit) {
                             val cur = EdgeRelayConfigStore.load(context)
                             val normalizedUrl = baseUrl.trim()
                             val urlChanged = !normalizedUrl.equals(cur.baseUrl.trim(), ignoreCase = true)
-                            val effectiveToken = tokenInput.ifEmpty { savedToken }
-                            savedToken = effectiveToken
-                            tokenInput = ""
                             EdgeRelayConfigStore.save(
                                 context,
                                 cur.copy(
                                     baseUrl = normalizedUrl,
-                                    issueToken = effectiveToken,
+                                    issueToken = savedToken,
                                     localStandbyListenerEnabled = localStandbyEnabled,
                                     accountEmail = if (urlChanged) "" else cur.accountEmail,
                                     isDeviceEnrolled = if (urlChanged) false else cur.isDeviceEnrolled,
@@ -183,7 +163,7 @@ fun EdgeAccountDialog(onDismiss: () -> Unit) {
                         enabled = !busy,
                         shape = CovalShapeTokens.LargeIncreased,
                         onClick = {
-                            baseUrl = ""; savedToken = ""; tokenInput = ""
+                            baseUrl = ""; savedToken = ""
                             AndroidBrowserEnrollController.cancelPending()
                             runCatching {
                                 EdgeRelayConfigStore.save(
@@ -204,7 +184,6 @@ fun EdgeAccountDialog(onDismiss: () -> Unit) {
                                 statusText = "请先填写有效的 https:// 服务地址"
                                 return@OutlinedButton
                             }
-                            val effectiveToken = tokenInput.ifEmpty { savedToken }.trim()
                             busy = true
                             statusText = "正在测试连接…"
                             scope.launch {
@@ -212,7 +191,7 @@ fun EdgeAccountDialog(onDismiss: () -> Unit) {
                                     val pfx = EdgeDoorbellClient.resolveClientCertFile(context.filesDir)
                                     val popSigner = AndroidQuickPairRuntime.createOptionalPopSigner(context)
                                     val outcome = runCatching {
-                                        EdgeDoorbellClient.checkHealthDetailed(target, effectiveToken, pfx, popSigner = popSigner)
+                                        EdgeDoorbellClient.checkHealthDetailed(target, savedToken.trim(), pfx, popSigner = popSigner)
                                     }.getOrElse { e ->
                                         dev.coval.core.transport.EdgeHealthOutcome(false, 0, e.message ?: e.javaClass.simpleName)
                                     }
@@ -221,7 +200,7 @@ fun EdgeAccountDialog(onDismiss: () -> Unit) {
                                 busy = false
                                 statusText = when {
                                     res.ok -> if (usedPop) "连接成功（每设备硬件密钥 PoP 认证已通过）" else "连接测试成功，安全认证已通过"
-                                    res.statusCode > 0 -> "服务拒绝访问（状态码 ${res.statusCode}），请检查账号注册或令牌（凭证=${if (hasCert) "已就绪" else "未就绪"}）"
+                                    res.statusCode > 0 -> "服务拒绝访问（状态码 ${res.statusCode}），请检查账号注册状态（凭证=${if (hasCert) "已就绪" else "未就绪"}）"
                                     else -> "连接失败：${res.errorMessage ?: "请检查网络或凭证"}"
                                 }
                             }

@@ -214,3 +214,35 @@ test("verifyEnrollmentPop dispatches ML-DSA-65 to pluggable PQC verifier", async
   });
   assert.equal(okRes.ok, true);
 });
+
+test("verifyEnrollmentPop accepts unpadded base64url SPKI and canonicalizes to standard Base64", async () => {
+  const kp = (await crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    true,
+    ["sign", "verify"],
+  )) as CryptoKeyPair;
+  const spki = new Uint8Array((await crypto.subtle.exportKey("spki", kp.publicKey)) as ArrayBuffer);
+  const deviceId = await sha256Hex(spki);
+  const nowMs = 1_750_000_000_000;
+  const nonceHex = "0123456789abcdef0123456789abcdef";
+  const transcript = `coval-enroll-v5|${deviceId}|ES256|${nowMs}|${nonceHex}|${deviceId}`;
+  const sig = new Uint8Array(
+    await crypto.subtle.sign(
+      { name: "ECDSA", hash: "SHA-256" },
+      kp.privateKey,
+      new TextEncoder().encode(transcript),
+    ),
+  );
+  const req: EdgeEnrollmentRequest = {
+    deviceId,
+    alg: "ES256",
+    devicePubKeyB64: toBase64Url(spki),
+    timestampMs: nowMs,
+    nonceHex,
+    popSignatureB64Url: toBase64Url(sig),
+  };
+
+  const res = await verifyEnrollmentPop(req, { nowMs });
+  assert.equal(res.ok, true);
+  assert.equal(res.canonicalSpkiBase64, toBase64(spki));
+});

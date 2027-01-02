@@ -257,7 +257,10 @@ export async function handleAccessEnrollmentRequest(
     });
   }
 
-  const record = buildRecord(payloadResult.req, payloadResult.label, jwtResult.claims, nowMs);
+  const canonicalReq: EdgeEnrollmentRequest = popResult.canonicalSpkiBase64
+    ? { ...payloadResult.req, devicePubKeyB64: popResult.canonicalSpkiBase64 }
+    : payloadResult.req;
+  const record = buildRecord(canonicalReq, payloadResult.label, jwtResult.claims, nowMs);
   let sinkResult: EnrollmentSinkResult;
   try {
     sinkResult = await options.sink(record);
