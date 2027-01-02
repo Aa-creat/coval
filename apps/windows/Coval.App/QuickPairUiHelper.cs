@@ -173,6 +173,7 @@ internal static class QuickPairUiHelper
 
     private static readonly SemaphoreSlim ConsentDialogGate = new(1, 1);
     private static QuickPairIncomingPrompt? _pendingBackgroundPrompt;
+    private static long _pendingBackgroundExpiresAtMonoMs;
     private static string? _lastNotifiedRequestId;
 
     public static async Task TryShowIncomingConsentDialogAsync(
@@ -194,9 +195,10 @@ internal static class QuickPairUiHelper
                     runtime.ReleasePromptedRequest(prev.RequestId);
                 }
                 _pendingBackgroundPrompt = prompt;
+                _pendingBackgroundExpiresAtMonoMs = Environment.TickCount64 + Math.Max(0L, prompt.RemainingMs);
                 if (QuickPairNotificationPolicy.ShouldNotifyInBackground(false, prompt, _lastNotifiedRequestId))
                 {
-                    _lastNotifiedRequestId = prompt.RequestId;
+                    _lastNotifiedRequestId = prompt.RequestId.Trim();
                     QuickPairNotificationContent notice = QuickPairNotificationPolicy.BuildNotification(prompt);
                     notifyBackground?.Invoke(notice.Title, notice.Body);
                 }
@@ -206,6 +208,7 @@ internal static class QuickPairUiHelper
                 string.Equals(stale.RequestId, prompt.RequestId, StringComparison.Ordinal))
             {
                 _pendingBackgroundPrompt = null;
+                _pendingBackgroundExpiresAtMonoMs = 0;
             }
             _lastNotifiedRequestId = null;
             await ShowIncomingConsentDialogAsync(root, runtime, prompt);
@@ -226,21 +229,28 @@ internal static class QuickPairUiHelper
         WindowsQuickPairRuntime runtime)
     {
         QuickPairIncomingPrompt? pending;
+        long expiresAtMonoMs;
         await ConsentDialogGate.WaitAsync();
         try
         {
             pending = _pendingBackgroundPrompt;
+            expiresAtMonoMs = _pendingBackgroundExpiresAtMonoMs;
             _pendingBackgroundPrompt = null;
+            _pendingBackgroundExpiresAtMonoMs = 0;
             _lastNotifiedRequestId = null;
         }
         finally
         {
             ConsentDialogGate.Release();
         }
-        if (pending is not null)
+        if (pending is null)
+            return;
+        if (Environment.TickCount64 >= expiresAtMonoMs)
         {
-            await TryShowIncomingConsentDialogAsync(isWindowVisible, getXamlRoot, runtime, pending);
+            runtime.ReleasePromptedRequest(pending.RequestId);
+            return;
         }
+        await TryShowIncomingConsentDialogAsync(isWindowVisible, getXamlRoot, runtime, pending);
     }
 
     public static async Task ShowIncomingConsentDialogAsync(

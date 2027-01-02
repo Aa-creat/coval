@@ -25,29 +25,33 @@ object IncomingQuickPairNotifier {
     private const val TAG = "CovalQuickPairNotify"
     private const val REQ_CODE_OPEN_QUICK_PAIR = 4201
 
-    @Volatile
+    private val notifyLock = Any()
     private var lastNotifiedRequestId: String? = null
 
     fun notifyIfBackground(context: Context, prompt: QuickPairIncomingPrompt) {
         val appCtx = context.applicationContext
         val hasPerm = hasNotificationPermission(appCtx)
-        if (!IncomingQuickPairPolicy.shouldPostNotification(
-                isAppForeground = LivePeerRegistry.appForegroundActive,
-                hasNotificationPermission = hasPerm,
-                requestId = prompt.requestId,
-                lastNotifiedRequestId = lastNotifiedRequestId,
-            )
-        ) {
-            return
-        }
-        val notice = IncomingQuickPairPolicy.buildNotice(prompt)
-        if (postNotice(appCtx, notice)) {
-            lastNotifiedRequestId = prompt.requestId
+        synchronized(notifyLock) {
+            if (!IncomingQuickPairPolicy.shouldPostNotification(
+                    isAppForeground = LivePeerRegistry.appForegroundActive,
+                    hasNotificationPermission = hasPerm,
+                    requestId = prompt.requestId,
+                    lastNotifiedRequestId = lastNotifiedRequestId,
+                )
+            ) {
+                return
+            }
+            val notice = IncomingQuickPairPolicy.buildNotice(prompt)
+            if (postNotice(appCtx, notice)) {
+                lastNotifiedRequestId = prompt.requestId.trim()
+            }
         }
     }
 
     fun cancel(context: Context) {
-        lastNotifiedRequestId = null
+        synchronized(notifyLock) {
+            lastNotifiedRequestId = null
+        }
         runCatching {
             NotificationManagerCompat.from(context.applicationContext)
                 .cancel(IncomingQuickPairPolicy.NOTIFICATION_ID)

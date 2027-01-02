@@ -35,6 +35,7 @@ public sealed class QuickPairNotificationPolicyTests
         Assert.False(QuickPairNotificationPolicy.ShouldNotifyInBackground(true, prompt, null));
         Assert.False(QuickPairNotificationPolicy.ShouldNotifyInBackground(false, null, null));
         Assert.False(QuickPairNotificationPolicy.ShouldNotifyInBackground(false, prompt, "req-1"));
+        Assert.False(QuickPairNotificationPolicy.ShouldNotifyInBackground(false, MakePrompt(" req-1 "), "req-1 "));
         Assert.True(QuickPairNotificationPolicy.ShouldNotifyInBackground(false, prompt, null));
         Assert.True(QuickPairNotificationPolicy.ShouldNotifyInBackground(false, prompt, "req-0"));
     }
@@ -57,5 +58,12 @@ public sealed class QuickPairNotificationPolicyTests
         string longName = new('A', 400);
         var longNotice = QuickPairNotificationPolicy.BuildNotification(MakePrompt("req-3", callerName: longName));
         Assert.True(longNotice.Body.Length <= QuickPairNotificationPolicy.MaxTrayBodyChars);
+
+        // Place a UTF-16 surrogate pair (rocket emoji) right across the 255-char boundary:
+        // body starts with '「' (1 char), so 253 'A's + "🚀" puts the high surrogate at index 254.
+        string emojiBoundaryName = new string('A', QuickPairNotificationPolicy.MaxTrayBodyChars - 2) + "🚀";
+        var emojiNotice = QuickPairNotificationPolicy.BuildNotification(MakePrompt("req-4", callerName: emojiBoundaryName));
+        Assert.True(emojiNotice.Body.Length <= QuickPairNotificationPolicy.MaxTrayBodyChars);
+        Assert.False(char.IsHighSurrogate(emojiNotice.Body[^1]));
     }
 }
