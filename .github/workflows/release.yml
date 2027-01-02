@@ -129,10 +129,10 @@ jobs:
         run: |
           cmake -S apps/windows/native -B apps/windows/build-native -A x64
           cmake --build apps/windows/build-native --config Release --parallel
-          foreach ($dll in @("Coval.ScreenEnc.dll", "Coval.ShellExt.dll", "Coval.VirtualCamSource.dll", "datachannel.dll", "opus.dll")) {
-            $src = "apps/windows/build-native/$dll"
+          foreach ($bin in @("Coval.exe", "Coval.ScreenEnc.dll", "Coval.ShellExt.dll", "Coval.VirtualCamSource.dll", "datachannel.dll", "opus.dll")) {
+            $src = "apps/windows/build-native/$bin"
             if (-not (Test-Path $src)) {
-              Write-Error "Missing required native /MT DLL after CMake build: $src"
+              Write-Error "Missing required native /MT binary after CMake build: $src"
               exit 1
             }
           }
@@ -153,18 +153,27 @@ jobs:
           RELEASE_TAG: ${{ needs.resolve-tag.outputs.tag }}
         run: |
           $pubDir = "apps/windows/Coval.App/bin/x64/Release/net10.0-windows10.0.22621.0/win-x64/publish"
+          $stageDir = "dist/Coval-Windows-x64-stage"
+          $appDir = Join-Path $stageDir "app"
+          if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $appDir | Out-Null
+          Copy-Item "apps/windows/build-native/Coval.exe" (Join-Path $stageDir "Coval.exe") -Force
+          Copy-Item "$pubDir\*" $appDir -Recurse -Force
           foreach ($dll in @("Coval.ScreenEnc.dll", "Coval.ShellExt.dll", "Coval.VirtualCamSource.dll", "datachannel.dll", "opus.dll")) {
             $src = "apps/windows/build-native/$dll"
             if (-not (Test-Path $src)) {
               Write-Error "Missing required native /MT DLL: $src"
               exit 1
             }
-            Copy-Item $src (Join-Path $pubDir $dll) -Force
+            Copy-Item $src (Join-Path $appDir $dll) -Force
           }
-          Get-ChildItem $pubDir -Filter *.pdb -ErrorAction SilentlyContinue | Remove-Item -Force
+          Get-ChildItem $appDir -Filter *.pdb -ErrorAction SilentlyContinue | Remove-Item -Force
+          & (Join-Path $stageDir "Coval.exe") --ci-smoke-test
+          if ($LASTEXITCODE -ne 0) { Write-Error "Launcher smoke test failed with exit code $LASTEXITCODE"; exit 1 }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $zipPath = "dist/Coval-Windows-x64-$env:RELEASE_TAG.zip"
-          Compress-Archive -Path "$pubDir\*" -DestinationPath $zipPath -Force
+          Compress-Archive -Path "$stageDir\*" -DestinationPath $zipPath -Force
+          Remove-Item $stageDir -Recurse -Force
           Get-Item $zipPath | Select-Object Name, Length
 
       - name: Upload Windows release artifact

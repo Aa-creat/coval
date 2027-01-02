@@ -1,14 +1,10 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices.WindowsRuntime;
 using Coval.Core.Security;
-using Coval.Core.Vfs;
-using Windows.Storage.Streams;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace Coval.App;
 
@@ -24,16 +20,21 @@ internal static class SynergyHubViewBuilder
 
     private static string? _selectedPeerId;
     private static WinSecondaryPage _activePage = WinSecondaryPage.None;
-    private static int _allPhotosLimit = 60;
+    private static int _allPhotosLimit = 30;
     private static readonly string[] ImageExts = [".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".heic", ".heif"];
     private static readonly HashSet<string> IgnoredRecentExts = new(StringComparer.OrdinalIgnoreCase)
         { ".lnk", ".url", ".ini", ".tmp", ".db", ".exe", ".bat", ".cmd", ".ps1", ".vbs", ".msi", ".scr" };
 
     public static string ComputeSignature(Phase2SynergyHub hub, IReadOnlyList<TrustedPeerRecord> trustedPeers, Func<string, bool> isOnline)
     {
+        if (_activePage == WinSecondaryPage.Gallery)
+        {
+            string? mount = _selectedPeerId is not null && isOnline(_selectedPeerId) ? hub.GetMountPoint(_selectedPeerId) : null;
+            return $"{_activePage}|{_selectedPeerId}|{mount}";
+        }
         string peers = string.Join(",", trustedPeers.Where(p => isOnline(p.DeviceId)).Select(p => $"{p.DeviceId}:{hub.GetMountPoint(p.DeviceId)}:{Phase3MediaUiHelper.HasActiveViewer(p.DeviceId)}"));
         string senderId = Phase3MediaUiHelper.GetActiveSenderTarget(hub)?.PeerId ?? "";
-        return $"{_activePage}|{_selectedPeerId}|{_allPhotosLimit}|{senderId}|{VirtualCamSessionController.IsActive}|{VirtualCamSessionController.ActivePeerId}|{VirtualCamSessionController.UseFront}|{Phase3MediaUiHelper.IsIncomingAudioMuted}|{peers}|{hub.GetSynergyFeedSignature()}";
+        return $"{_activePage}|{_selectedPeerId}|{senderId}|{VirtualCamSessionController.IsActive}|{VirtualCamSessionController.ActivePeerId}|{VirtualCamSessionController.UseFront}|{Phase3MediaUiHelper.IsIncomingAudioMuted}|{peers}|{hub.GetSynergyFeedSignature()}";
     }
 
     public static ScrollViewer Build(
@@ -52,6 +53,7 @@ internal static class SynergyHubViewBuilder
 
         if (_activePage == WinSecondaryPage.Gallery && activePeer is not null && activeDrive is not null)
             return BuildAllPhotosPage(hub, activePeer, activeDrive);
+        PhotoGalleryCacheHelper.CancelActiveSession();
         if (_activePage == WinSecondaryPage.ScreenCast)
             return BuildScreenCastPage(hub, activePeer);
         _activePage = WinSecondaryPage.None;
@@ -269,72 +271,93 @@ internal static class SynergyHubViewBuilder
 
     private static ScrollViewer BuildAllPhotosPage(Phase2SynergyHub hub, TrustedPeerRecord peer, string drive)
     {
+        CancellationToken sessionCt = PhotoGalleryCacheHelper.BeginNewSession();
         StackPanel root = AppLocalState.CreatePageContainer($"相册 · {peer.DisplayName}");
-        root.MaxWidth = 1040;
-        root.HorizontalAlignment = HorizontalAlignment.Center;
+        root.HorizontalAlignment = HorizontalAlignment.Stretch;
+        var navRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
         var backBtn = new Button { Content = "← 返回协同功能", CornerRadius = new CornerRadius(8) };
-        backBtn.Click += (_, _) => { _activePage = WinSecondaryPage.None; _allPhotosLimit = 60; hub.TriggerUiRefresh(); };
-        root.Children.Add(backBtn);
+        backBtn.Click += (_, _) => { PhotoGalleryCacheHelper.CancelActiveSession(); _activePage = WinSecondaryPage.None; _allPhotosLimit = 30; hub.TriggerUiRefresh(); };
+        var refreshBtn = new Button { Content = "刷新相册", CornerRadius = new CornerRadius(8) };
+        navRow.Children.Add(backBtn);
+        navRow.Children.Add(refreshBtn);
+        root.Children.Add(navRow);
+
         var host = new StackPanel { Spacing = 12 };
-        host.Children.Add(new TextBlock { Text = "正在加载全部照片（按住照片可直接拖出到桌面或其他应用）...", Foreground = AppLocalState.SecondaryTextBrush() });
         root.Children.Add(host);
-        int limit = _allPhotosLimit;
         DispatcherQueue dq = DispatcherQueue.GetForCurrentThread();
-        _ = Task.Run(() =>
+
+        void LoadPhotos(bool forceRefresh)
         {
-            List<FileInfo> all = FindRecentPhotos(drive, int.MaxValue);
-                    List<FileInfo> slice = all.Take(limit).ToList();
-                    dq.TryEnqueue(() =>
+            CancellationToken ct = forceRefresh ? PhotoGalleryCacheHelper.BeginNewSession() : sessionCt;
+            host.Children.Clear();
+            host.Children.Add(new TextBlock { Text = "正在加载照片（按住照片可直接拖出到桌面或其他应用）...", Foreground = AppLocalState.SecondaryTextBrush() });
+            int limit = _allPhotosLimit;
+            _ = Task.Run(() =>
+            {
+                List<FileInfo> all = PhotoGalleryCacheHelper.GetOrScanPhotos(drive, d => FindRecentPhotos(d, int.MaxValue), forceRefresh);
+                if (ct.IsCancellationRequested) return;
+                List<FileInfo> slice = all.Take(limit).ToList();
+                dq.TryEnqueue(() =>
+                {
+                    if (ct.IsCancellationRequested) return;
+                    host.Children.Clear();
+                    if (all.Count == 0) { host.Children.Add(new TextBlock { Text = "未找到照片。", Foreground = AppLocalState.SecondaryTextBrush() }); return; }
+                    var countLabel = new TextBlock { Text = $"时间轴 · 共 {all.Count} 张（已显示 {slice.Count} 张 · 按住可拖出）", FontSize = 13, Foreground = AppLocalState.SecondaryTextBrush() };
+                    host.Children.Add(countLabel);
+                    var groupsHost = new StackPanel { Spacing = 12 };
+                    host.Children.Add(groupsHost);
+
+                    int renderedCount = 0;
+                    void AppendRange(int startIdx, int count)
                     {
-                        host.Children.Clear();
-                        if (all.Count == 0) { host.Children.Add(new TextBlock { Text = "未找到照片。", Foreground = AppLocalState.SecondaryTextBrush() }); return; }
-                        var countLabel = new TextBlock { Text = $"时间轴 · 共 {all.Count} 张（已显示 {slice.Count} 张 · 按住可拖出）", FontSize = 13, Foreground = AppLocalState.SecondaryTextBrush() };
-                        host.Children.Add(countLabel);
-                        var groupsHost = new StackPanel { Spacing = 12 };
-                        host.Children.Add(groupsHost);
-
-                        int renderedCount = 0;
-                        void AppendRange(int startIdx, int count)
+                        List<FileInfo> batch = all.Skip(startIdx).Take(count).ToList();
+                        if (batch.Count == 0) return;
+                        foreach (IGrouping<DateTime, FileInfo> dayGroup in batch.GroupBy(f => f.LastWriteTime.Date).OrderByDescending(g => g.Key))
                         {
-                            List<FileInfo> batch = all.Skip(startIdx).Take(count).ToList();
-                            if (batch.Count == 0) return;
-                            foreach (IGrouping<DateTime, FileInfo> dayGroup in batch.GroupBy(f => f.LastWriteTime.Date).OrderByDescending(g => g.Key))
-                            {
-                                DateTime d = dayGroup.Key;
-                                string dayLabel = d == DateTime.Today ? $"今天 · {d:yyyy年MM月dd日}" : d == DateTime.Today.AddDays(-1) ? $"昨天 · {d:yyyy年MM月dd日}" : $"{d:yyyy年MM月dd日}";
-                                groupsHost.Children.Add(new TextBlock { Text = $"{dayLabel}（{dayGroup.Count()} 张）", FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new Thickness(0, 6, 0, 2) });
+                            DateTime d = dayGroup.Key;
+                            string dayLabel = d == DateTime.Today ? $"今天 · {d:yyyy年MM月dd日}" : d == DateTime.Today.AddDays(-1) ? $"昨天 · {d:yyyy年MM月dd日}" : $"{d:yyyy年MM月dd日}";
+                            groupsHost.Children.Add(new TextBlock { Text = $"{dayLabel}（{dayGroup.Count()} 张）", FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new Thickness(0, 6, 0, 2) });
 
-                                List<UIElement> dayTiles = dayGroup.Select(f => (UIElement)CreatePhotoTile(f, 148)).ToList();
-                                groupsHost.Children.Add(UiLayoutHelpers.CreateFlowGroup(dayTiles, maxPerRow: 3, spacing: 12));
-                            }
-                            renderedCount += batch.Count;
-                            countLabel.Text = $"时间轴 · 共 {all.Count} 张（已显示 {renderedCount} 张 · 按住可拖出）";
+                            List<FrameworkElement> dayTiles = dayGroup.Select(f => (FrameworkElement)CreatePhotoTile(f, 156, ct)).ToList();
+                            groupsHost.Children.Add(UiLayoutHelpers.CreateResponsiveTileGrid(dayTiles, minItemWidth: 176, spacing: 12, initialWidth: groupsHost.ActualWidth));
                         }
+                        renderedCount += batch.Count;
+                        countLabel.Text = $"时间轴 · 共 {all.Count} 张（已显示 {renderedCount} 张 · 按住可拖出）";
+                    }
 
-                        AppendRange(0, slice.Count);
+                    AppendRange(0, slice.Count);
 
-                        if (renderedCount < all.Count)
-                        {
-                            Button moreBtn = AppLocalState.CreatePrimaryButton($"加载更多（剩余 {all.Count - renderedCount} 张）");
-                            moreBtn.Click += (_, _) => { _allPhotosLimit += 60; AppendRange(renderedCount, 60); if (renderedCount >= all.Count) host.Children.Remove(moreBtn); else moreBtn.Content = $"加载更多（剩余 {all.Count - renderedCount} 张）"; };
-                            host.Children.Add(moreBtn);
-                        }
-                    });
-        });
-        return new ScrollViewer { Content = root };
+                    if (renderedCount < all.Count)
+                    {
+                        Button moreBtn = AppLocalState.CreatePrimaryButton($"加载更多（剩余 {all.Count - renderedCount} 张）");
+                        moreBtn.Click += (_, _) => { _allPhotosLimit += 30; AppendRange(renderedCount, 30); if (renderedCount >= all.Count) host.Children.Remove(moreBtn); else moreBtn.Content = $"加载更多（剩余 {all.Count - renderedCount} 张）"; };
+                        host.Children.Add(moreBtn);
+                    }
+                });
+            }, ct);
+        }
+
+        refreshBtn.Click += (_, _) => { PhotoGalleryCacheHelper.InvalidateDrive(drive); LoadPhotos(forceRefresh: true); };
+        LoadPhotos(forceRefresh: false);
+
+        return new ScrollViewer
+        {
+            Content = root,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
     }
 
-    private static Button CreatePhotoTile(FileInfo f, double imgHeight)
+    private static Button CreatePhotoTile(FileInfo f, double imgHeight, CancellationToken ct)
     {
         string path = f.FullName;
         string ext = f.Extension.TrimStart('.').ToUpperInvariant();
         if (string.IsNullOrEmpty(ext)) ext = "IMG";
-        var card = new StackPanel { Spacing = 4, HorizontalAlignment = HorizontalAlignment.Center };
-        var img = new Image { Height = imgHeight, Width = imgHeight, Stretch = Stretch.Uniform };
-        var meta1 = new TextBlock { Text = $"{SynergyOverlaysHelper.FormatSize(f.Length)} · {ext}", FontSize = 11, Foreground = AppLocalState.SecondaryTextBrush(), HorizontalAlignment = HorizontalAlignment.Center };
-        var meta2 = new TextBlock { Text = $"{f.LastWriteTime:yyyy-MM-dd HH:mm:ss}", FontSize = 10, Foreground = AppLocalState.TertiaryTextBrush(), HorizontalAlignment = HorizontalAlignment.Center };
-        _ = LoadPhotoThumbnailAsync(img, path, imgHeight);
-        card.Children.Add(new Border { CornerRadius = new CornerRadius(10), Child = img });
+        var card = new StackPanel { Spacing = 4, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var img = new Image { Height = imgHeight, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center };
+        var meta1 = new TextBlock { Text = $"{SynergyOverlaysHelper.FormatSize(f.Length)} · {ext}", FontSize = 11, Foreground = AppLocalState.SecondaryTextBrush(), HorizontalAlignment = HorizontalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+        var meta2 = new TextBlock { Text = $"{f.LastWriteTime:yyyy-MM-dd HH:mm:ss}", FontSize = 10, Foreground = AppLocalState.TertiaryTextBrush(), HorizontalAlignment = HorizontalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+        _ = PhotoGalleryCacheHelper.LoadThumbnailAsync(img, f, ct);
+        card.Children.Add(new Border { Height = imgHeight, CornerRadius = new CornerRadius(10), HorizontalAlignment = HorizontalAlignment.Stretch, Child = img });
         card.Children.Add(meta1);
         card.Children.Add(meta2);
         var tile = new Button
@@ -342,7 +365,8 @@ internal static class SynergyHubViewBuilder
             Content = card,
             Padding = new Thickness(8),
             CornerRadius = new CornerRadius(12),
-            HorizontalAlignment = HorizontalAlignment.Left,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Background = AppLocalState.CardBackgroundBrush(),
             BorderBrush = AppLocalState.CardBorderBrush(),
             BorderThickness = new Thickness(1)
@@ -377,58 +401,5 @@ internal static class SynergyHubViewBuilder
             catch (Exception ex) { Trace.TraceWarning($"[SynergyHubViewBuilder] Enumerate files failed for '{dir}': {ex.Message}"); }
         }
         return result.OrderByDescending(f => f.LastWriteTimeUtc).Take(maxCount).ToList();
-    }
-
-    private static async Task LoadPhotoThumbnailAsync(Image img, string path, double imgHeight)
-    {
-        try
-        {
-            if (path.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase))
-            {
-                byte[]? exifThumb = await Task.Run(() => TryReadEmbeddedExifThumbnail(path));
-                if (exifThumb is { Length: > 0 })
-                {
-                    try
-                    {
-                        using var ras = new InMemoryRandomAccessStream();
-                        await ras.WriteAsync(exifThumb.AsBuffer());
-                        ras.Seek(0);
-                        var thumbBmp = new BitmapImage { DecodePixelHeight = 360 };
-                        await thumbBmp.SetSourceAsync(ras);
-                        if (thumbBmp.PixelWidth > 0 && thumbBmp.PixelHeight > 0)
-                            img.Width = Math.Clamp(imgHeight * thumbBmp.PixelWidth / thumbBmp.PixelHeight, 96, 224);
-                        img.Source = thumbBmp;
-                        return;
-                    }
-                    catch (Exception ex) { Trace.TraceWarning($"[SynergyHubViewBuilder] EXIF thumbnail decode failed for '{path}', falling back: {ex.Message}"); }
-                }
-            }
-            var bmp = new BitmapImage(new Uri(path)) { DecodePixelHeight = 360 };
-            bmp.ImageOpened += (_, _) => { if (bmp.PixelWidth > 0 && bmp.PixelHeight > 0) img.Width = Math.Clamp(imgHeight * bmp.PixelWidth / bmp.PixelHeight, 96, 224); };
-            img.Source = bmp;
-        }
-        catch (Exception ex) { Trace.TraceWarning($"[SynergyHubViewBuilder] Photo thumbnail load failed for '{path}': {ex.Message}"); }
-    }
-
-    private static byte[]? TryReadEmbeddedExifThumbnail(string path)
-    {
-        try
-        {
-            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096);
-            byte[] head = new byte[CvdtProtocol.LightHeadReadThresholdBytes];
-            int total = 0;
-            while (total < head.Length)
-            {
-                int n = fs.Read(head, total, head.Length - total);
-                if (n <= 0) break;
-                total += n;
-            }
-            return VfsEmbeddedThumbnailExtractor.TryExtractEmbeddedJpegThumbnail(head.AsSpan(0, total), out byte[] thumb) ? thumb : null;
-        }
-        catch (Exception ex)
-        {
-            Trace.TraceWarning($"[SynergyHubViewBuilder] EXIF head read failed for '{path}': {ex.Message}");
-            return null;
-        }
     }
 }

@@ -176,8 +176,10 @@ public static partial class SingleSyncRootManager
                     return new VfsMutateResultPayload(true, null, Coval.Core.Vfs.VfsChangeTracker.GetParentPosix(safePath));
                 case "delete":
                     if (IsProtectedRootPath(safePath)) return new VfsMutateResultPayload(false, "禁止删除根目录或盘符根路径");
-                    if (Directory.Exists(physical)) Directory.Delete(physical, recursive: true);
-                    else if (File.Exists(physical)) File.Delete(physical);
+                    if (!WindowsRecycleBinHelper.TryMoveToRecycleBin(physical, out string? trashError))
+                    {
+                        return new VfsMutateResultPayload(false, trashError ?? "移入回收站失败");
+                    }
                     return new VfsMutateResultPayload(true, null, Coval.Core.Vfs.VfsChangeTracker.GetParentPosix(safePath));
                 case "rename":
                     string dstSafe = ClipboardGuard.NormalizeSafePosixPath(req.TargetPath);

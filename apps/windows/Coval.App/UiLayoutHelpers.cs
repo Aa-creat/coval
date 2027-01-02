@@ -116,6 +116,65 @@ internal static partial class UiLayoutHelpers
         return outer;
     }
 
+    public static int ComputeResponsiveColumns(double availableWidth, double minItemWidth, double spacing)
+    {
+        if (double.IsNaN(availableWidth) || double.IsInfinity(availableWidth) || availableWidth <= 0)
+            return 1;
+        double safeMin = Math.Max(48, minItemWidth);
+        double safeSpacing = Math.Max(0, spacing);
+        return Math.Max(1, (int)Math.Floor((availableWidth + safeSpacing) / (safeMin + safeSpacing)));
+    }
+
+    public static Grid CreateResponsiveTileGrid(
+        IReadOnlyList<FrameworkElement> items,
+        double minItemWidth = 176,
+        double spacing = 12,
+        double initialWidth = 0)
+    {
+        var grid = new Grid
+        {
+            ColumnSpacing = spacing,
+            RowSpacing = spacing,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        if (items.Count == 0) return grid;
+
+        int lastColumns = -1;
+        void Reflow(double width)
+        {
+            int cols = ComputeResponsiveColumns(width > 0 ? width : 760, minItemWidth, spacing);
+            if (cols == lastColumns) return;
+            lastColumns = cols;
+
+            grid.Children.Clear();
+            grid.ColumnDefinitions.Clear();
+            grid.RowDefinitions.Clear();
+
+            for (int c = 0; c < cols; c++)
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            int rows = (items.Count + cols - 1) / cols;
+            for (int r = 0; r < rows; r++)
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            for (int i = 0; i < items.Count; i++)
+            {
+                FrameworkElement el = items[i];
+                el.HorizontalAlignment = HorizontalAlignment.Stretch;
+                Grid.SetRow(el, i / cols);
+                Grid.SetColumn(el, i % cols);
+                grid.Children.Add(el);
+            }
+        }
+
+        Reflow(initialWidth);
+        grid.SizeChanged += (_, e) =>
+        {
+            if (e.NewSize.Width > 0) Reflow(e.NewSize.Width);
+        };
+        return grid;
+    }
+
     public static Dictionary<string, (string Host, int Port)> LoadPeerEndpoints()
     {
         var map = new Dictionary<string, (string Host, int Port)>(StringComparer.Ordinal);

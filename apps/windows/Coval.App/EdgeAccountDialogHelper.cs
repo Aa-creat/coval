@@ -49,6 +49,7 @@ internal static class EdgeAccountDialogHelper
         };
         var accountDevicesHost = new StackPanel { Spacing = 8 };
         using var dialogClosedCts = new CancellationTokenSource();
+        bool initialDirRefreshTriggered = false;
 
         void RebuildAccountSection()
         {
@@ -67,11 +68,12 @@ internal static class EdgeAccountDialogHelper
 
             if (!latest.IsDeviceEnrolled)
             {
+                initialDirRefreshTriggered = false;
                 BuildEnrollmentControls(accountDevicesHost, runtime, urlBox, statusText, RebuildAccountSection, dialogClosedCts.Token);
                 return;
             }
 
-            BuildEnrolledAccountControls(accountDevicesHost, runtime, latest, statusText, RebuildAccountSection);
+            BuildEnrolledAccountControls(accountDevicesHost, runtime, latest, statusText, RebuildAccountSection, dialogClosedCts.Token, ref initialDirRefreshTriggered);
         }
 
         Button saveBtn = AppLocalState.CreatePrimaryButton("保存配置");
@@ -230,7 +232,9 @@ internal static class EdgeAccountDialogHelper
         WindowsQuickPairRuntime runtime,
         EdgeRelaySettings latest,
         TextBlock statusText,
-        Action rebuild)
+        Action rebuild,
+        CancellationToken dialogClosedToken,
+        ref bool initialDirRefreshTriggered)
     {
         string accountTitle = string.IsNullOrWhiteSpace(latest.AccountEmail)
             ? "已绑定本机设备（按设备公钥 PoP 鉴权）"
@@ -286,16 +290,54 @@ internal static class EdgeAccountDialogHelper
         host.Children.Add(UiLayoutHelpers.CreateFlowGroup([refreshDirBtn, rotateKeyBtn, signOutBtn], maxPerRow: 3));
 
         (_, SameAccountDirectorySnapshot? dir, _) = runtime.GetSnapshot();
-        if (dir?.Reconciliation is null) return;
+        if (dir?.Reconciliation is null)
+        {
+            host.Children.Add(new TextBlock
+            {
+                Text = "正在加载账号下的设备列表…",
+                FontSize = 12,
+                Opacity = 0.72
+            });
+            if (!initialDirRefreshTriggered && !dialogClosedToken.IsCancellationRequested)
+            {
+                initialDirRefreshTriggered = true;
+                _ = Task.Run(async () =>
+                {
+                    try { await runtime.RefreshAsync(dialogClosedToken).ConfigureAwait(false); } catch { }
+                    if (!dialogClosedToken.IsCancellationRequested)
+                    {
+                        host.DispatcherQueue?.TryEnqueue(() =>
+                        {
+                            if (!dialogClosedToken.IsCancellationRequested) rebuild();
+                        });
+                    }
+                }, CancellationToken.None);
+            }
+            return;
+        }
+
+        List<ReconciledAccountDevice> activeDevices = dir.Reconciliation.Devices
+            .Where(d => d.State != AccountDeviceTrustState.RevokedRemote)
+            .ToList();
+        int revokedCount = dir.Reconciliation.Devices.Count - activeDevices.Count;
 
         host.Children.Add(new TextBlock
         {
-            Text = "账号下的设备",
+            Text = $"账号下的设备（{activeDevices.Count}）",
             FontSize = 13,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             Margin = new Thickness(0, 4, 0, 0)
         });
-        foreach (ReconciledAccountDevice dev in dir.Reconciliation.Devices)
+        if (activeDevices.Count == 0)
+        {
+            host.Children.Add(new TextBlock
+            {
+                Text = "当前账号下暂无其他活跃设备。",
+                FontSize = 12,
+                Opacity = 0.72
+            });
+        }
+        foreach (ReconciledAccountDevice dev in activeDevices)
         {
             var row = new Grid { ColumnSpacing = 8 };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -304,7 +346,7 @@ internal static class EdgeAccountDialogHelper
             bool isSelf = string.Equals(dev.DeviceId, runtime.LocalDeviceId, StringComparison.OrdinalIgnoreCase);
             string fp = QuickPairUiPresenter.FormatShortFingerprint(dev.DeviceId);
             string displayName = string.IsNullOrWhiteSpace(dev.Label) ? $"设备 {fp}" : dev.Label;
-            string stateLabel = isSelf ? "本机" : (dev.State == AccountDeviceTrustState.RevokedRemote ? "已吊销" : dev.State == AccountDeviceTrustState.Paired ? "已配对" : "未配对");
+            string stateLabel = isSelf ? "本机" : (dev.State == AccountDeviceTrustState.Paired ? "已配对" : "未配对");
             var devInfo = new TextBlock
             {
                 Text = $"{displayName}（{stateLabel} · {fp}）",
@@ -315,7 +357,7 @@ internal static class EdgeAccountDialogHelper
             Grid.SetColumn(devInfo, 0);
             row.Children.Add(devInfo);
 
-            if (!isSelf && dev.State != AccountDeviceTrustState.RevokedRemote)
+            if (!isSelf)
             {
                 var removeBtn = new Button { Content = "从此账号移除", FontSize = 12 };
                 removeBtn.Click += async (_, _) =>
@@ -334,6 +376,15 @@ internal static class EdgeAccountDialogHelper
                 row.Children.Add(removeBtn);
             }
             host.Children.Add(row);
+        }
+        if (revokedCount > 0)
+        {
+            host.Children.Add(new TextBlock
+            {
+                Text = $"已从账号移除 {revokedCount} 台历史设备（授权已吊销）。",
+                FontSize = 11,
+                Opacity = 0.65
+            });
         }
     }
 

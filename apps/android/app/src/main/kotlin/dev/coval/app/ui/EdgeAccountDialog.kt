@@ -2,6 +2,7 @@ package dev.coval.app.ui
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -31,6 +32,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +51,7 @@ import dev.coval.app.network.AndroidQuickPairRuntime
 import dev.coval.app.network.BrowserEnrollPhase
 import dev.coval.app.security.AndroidDeviceKeyRotator
 import dev.coval.app.ui.theme.CovalShapeTokens
+import dev.coval.core.transport.AccountDeviceTrustState
 import dev.coval.core.transport.EdgeDoorbellClient
 import dev.coval.core.transport.QuickPairUiPresenter
 import kotlinx.coroutines.Dispatchers
@@ -65,6 +68,12 @@ fun EdgeAccountDialog(onDismiss: () -> Unit) {
     val browserEnrollState by AndroidBrowserEnrollController.status.collectAsState()
     val waitingBrowser = browserEnrollState.phase == BrowserEnrollPhase.WAITING_CALLBACK ||
         browserEnrollState.phase == BrowserEnrollPhase.COMPLETING
+
+    LaunchedEffect(qpState.isDeviceEnrolled) {
+        if (qpState.isDeviceEnrolled && qpState.directory == null) {
+            withContext(Dispatchers.IO) { AndroidQuickPairRuntime.refreshNow(context) }
+        }
+    }
 
     var baseUrl by remember { mutableStateOf(initial.baseUrl) }
     var savedToken by remember { mutableStateOf(initial.issueToken) }
@@ -312,15 +321,45 @@ fun EdgeAccountDialog(onDismiss: () -> Unit) {
                                         }
                                     },
                                 ) { Text("轮换本机密钥") }
+                                OutlinedButton(
+                                    enabled = !busy,
+                                    shape = CovalShapeTokens.LargeIncreased,
+                                    onClick = {
+                                        busy = true
+                                        statusText = "正在退出本机账号注册并吊销服务端授权…"
+                                        scope.launch {
+                                            val res = withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    AndroidQuickPairRuntime.revokeDeviceFromAccount(
+                                                        context = context,
+                                                        targetDeviceId = AndroidQuickPairRuntime.localDeviceId,
+                                                        displayName = Build.MODEL?.ifBlank { "Android" } ?: "Android",
+                                                        reason = "user_sign_out",
+                                                    )
+                                                }.getOrElse { e -> dev.coval.core.transport.EdgeRevokeOutcome(statusCode = 0, ok = false, error = e.message) }
+                                            }
+                                            busy = false
+                                            statusText = if (res.ok) "已退出此设备的账号注册并吊销授权" else "本机已退出（服务端返回状态码 ${res.statusCode}）"
+                                        }
+                                    },
+                                ) { Text("退出此设备") }
                             }
                         }
 
-                        val accountDevices = qpState.directory?.reconciliation?.devices.orEmpty()
-                        if (accountDevices.isNotEmpty()) {
-                            Text("账号下的设备（${accountDevices.size}）", style = MaterialTheme.typography.titleSmall)
-                            val selfId = AndroidQuickPairRuntime.localDeviceId
-                            accountDevices.forEach { devRec ->
-                                val isSelf = devRec.deviceId.equals(selfId, ignoreCase = true)
+                        val allAccountDevices = qpState.directory?.reconciliation?.devices.orEmpty()
+                        val activeAccountDevices = allAccountDevices.filter { it.state != AccountDeviceTrustState.REVOKED_REMOTE }
+                        val revokedCount = allAccountDevices.size - activeAccountDevices.size
+                        if (qpState.isDeviceEnrolled && qpState.directory?.reconciliation != null) {
+                            Text("账号下的设备（${activeAccountDevices.size}）", style = MaterialTheme.typography.titleSmall)
+                            if (activeAccountDevices.isEmpty()) {
+                                Text(
+                                    text = "当前账号下暂无其他活跃设备",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            activeAccountDevices.forEach { devRec ->
+                                val stateLabel = if (devRec.state == AccountDeviceTrustState.PAIRED) "已配对" else "未配对"
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -328,13 +367,13 @@ fun EdgeAccountDialog(onDismiss: () -> Unit) {
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = devRec.label.orEmpty().ifBlank { "未命名设备" } + if (isSelf) "（本机）" else "",
+                                            text = devRec.label.orEmpty().ifBlank { "未命名设备" },
                                             style = MaterialTheme.typography.bodyMedium,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
-                                            text = "${QuickPairUiPresenter.formatShortFingerprint(devRec.deviceId)} · ${devRec.alg}",
+                                            text = "$stateLabel · ${QuickPairUiPresenter.formatShortFingerprint(devRec.deviceId)} · ${devRec.alg}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -343,7 +382,7 @@ fun EdgeAccountDialog(onDismiss: () -> Unit) {
                                         enabled = !busy,
                                         onClick = {
                                             busy = true
-                                            statusText = if (isSelf) "正在退出本机账号注册…" else "正在移除设备…"
+                                            statusText = "正在从账号移除设备…"
                                             scope.launch {
                                                 val res = withContext(Dispatchers.IO) {
                                                     runCatching {
@@ -356,14 +395,21 @@ fun EdgeAccountDialog(onDismiss: () -> Unit) {
                                                 }
                                                 busy = false
                                                 statusText = if (res.ok) {
-                                                    if (isSelf) "已退出此设备的账号注册" else "已从账号中移除该设备"
+                                                    "已从账号移除该设备并吊销授权"
                                                 } else {
-                                                    "操作失败：${res.error ?: "状态码 ${res.statusCode}"}"
+                                                    "移除失败：${res.error ?: "状态码 ${res.statusCode}"}"
                                                 }
                                             }
                                         },
-                                    ) { Text(if (isSelf) "退出此设备" else "从此账号移除") }
+                                    ) { Text("从此账号移除") }
                                 }
+                            }
+                            if (revokedCount > 0) {
+                                Text(
+                                    text = "已从账号移除 $revokedCount 台历史设备（授权已吊销）",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                         }
                     }

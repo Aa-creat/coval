@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Coval.Core.Media;
 using Coval.Core.Protocol;
 using Coval.Core.Security;
@@ -17,7 +18,7 @@ namespace Coval.App;
 /// Enforces explicit foreground user consent before Windows screen + system audio casting
 /// and presents a persistent always-on-top sharing indicator bar with a one-click stop button.
 /// </summary>
-internal static class ScreenCastConsentAndIndicator
+internal static partial class ScreenCastConsentAndIndicator
 {
     private const string DefaultTrayTooltip = "Coval 多设备协同（点击打开）";
     private static readonly ScreenCastConsentGate ConsentGate = new(ScreenCastConsentGate.DefaultPromptTimeoutMs);
@@ -150,7 +151,7 @@ internal static class ScreenCastConsentAndIndicator
             root.Child = row;
             win.Content = root;
 
-            ConfigureAlwaysOnTopWindow(win, width: 430, height: 56, centerTop: true);
+            ConfigureAlwaysOnTopWindow(win, widthDip: 440, heightDip: 56, centerTop: true);
             win.Closed += (_, _) =>
             {
                 lock (UiLock)
@@ -233,21 +234,49 @@ internal static class ScreenCastConsentAndIndicator
             try
             {
                 win = new Window { Title = "Coval 屏幕共享请求" };
-                var panel = new StackPanel { Spacing = 14, Padding = new Thickness(22, 18, 22, 18) };
-                panel.Children.Add(new TextBlock
+                string iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "coval.ico");
+                if (File.Exists(iconPath)) win.AppWindow.SetIcon(iconPath);
+
+                bool hasBackdrop = false;
+                try { win.SystemBackdrop = new MicaBackdrop(); hasBackdrop = true; } catch { }
+                win.AppWindow.TitleBar.ExtendsContentIntoTitleBar = true;
+                win.AppWindow.TitleBar.ButtonBackgroundColor = Colors.Transparent;
+                win.AppWindow.TitleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
+
+                Brush fallbackBg = Application.Current?.Resources.TryGetValue("ApplicationPageBackgroundThemeBrush", out object? resBrush) == true && resBrush is Brush b
+                    ? b
+                    : new SolidColorBrush(Color.FromArgb(255, 243, 243, 243));
+                var root = new Grid
+                {
+                    Background = hasBackdrop ? new SolidColorBrush(Colors.Transparent) : fallbackBg,
+                    Padding = new Thickness(24, 38, 24, 20)
+                };
+                root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+                root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+                var textPanel = new StackPanel { Spacing = 10 };
+                textPanel.Children.Add(new TextBlock
                 {
                     Text = "允许共享电脑屏幕与声音？",
                     FontSize = 18,
                     FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
                 });
-                panel.Children.Add(new TextBlock
+                textPanel.Children.Add(new TextBlock
                 {
                     Text = $"「{peerName}」请求查看你的电脑主屏幕画面并收听系统声音。如非本人操作，请立即拒绝。",
                     TextWrapping = TextWrapping.Wrap,
-                    Opacity = 0.88
+                    Opacity = 0.85
                 });
+                Grid.SetRow(textPanel, 0);
+                root.Children.Add(textPanel);
 
-                var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 10 };
+                var actions = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    Spacing = 10,
+                    Margin = new Thickness(0, 14, 0, 0)
+                };
                 var denyBtn = new Button { Content = "拒绝", MinWidth = 96, CornerRadius = new CornerRadius(8) };
                 var allowBtn = AppLocalState.CreatePrimaryButton("允许共享");
                 allowBtn.MinWidth = 108;
@@ -265,10 +294,11 @@ internal static class ScreenCastConsentAndIndicator
                 allowBtn.Click += (_, _) => Complete(true, null);
                 actions.Children.Add(denyBtn);
                 actions.Children.Add(allowBtn);
-                panel.Children.Add(actions);
+                Grid.SetRow(actions, 1);
+                root.Children.Add(actions);
 
-                win.Content = panel;
-                ConfigureAlwaysOnTopWindow(win, width: 440, height: 210, centerTop: false);
+                win.Content = root;
+                ConfigureAlwaysOnTopWindow(win, widthDip: 460, heightDip: 220, centerTop: false);
                 win.Closed += (_, _) => tcs.TrySetResult((false, "user_denied"));
 
                 timer = dq.CreateTimer();
@@ -301,9 +331,22 @@ internal static class ScreenCastConsentAndIndicator
         return tcs.Task;
     }
 
-    private static void ConfigureAlwaysOnTopWindow(Window win, int width, int height, bool centerTop)
+    [LibraryImport("user32.dll")]
+    private static partial uint GetDpiForWindow(IntPtr hwnd);
+
+    private static void ConfigureAlwaysOnTopWindow(Window win, int widthDip, int heightDip, bool centerTop)
     {
-        win.AppWindow.Resize(new SizeInt32(width, height));
+        double scale = 1.0;
+        try
+        {
+            IntPtr hwnd = WinRT.Interop.WindowNative.GetWindowHandle(win);
+            uint dpi = hwnd != IntPtr.Zero ? GetDpiForWindow(hwnd) : 96u;
+            if (dpi >= 96u) scale = dpi / 96.0;
+        }
+        catch { }
+
+        int scaledWidth = (int)Math.Ceiling(widthDip * scale);
+        int scaledHeight = (int)Math.Ceiling(heightDip * scale);
         if (win.AppWindow.Presenter is OverlappedPresenter presenter)
         {
             presenter.IsAlwaysOnTop = true;
@@ -312,11 +355,16 @@ internal static class ScreenCastConsentAndIndicator
             presenter.IsMinimizable = false;
             if (centerTop) presenter.SetBorderAndTitleBar(hasBorder: true, hasTitleBar: false);
         }
+        win.AppWindow.ResizeClient(new SizeInt32(scaledWidth, scaledHeight));
         try
         {
-            RectInt32 work = DisplayArea.Primary.WorkArea;
-            int x = work.X + Math.Max(0, (work.Width - width) / 2);
-            int y = centerTop ? work.Y + 12 : work.Y + Math.Max(0, (work.Height - height) / 2);
+            DisplayArea area = DisplayArea.GetFromWindowId(win.AppWindow.Id, DisplayAreaFallback.Primary);
+            RectInt32 work = area.WorkArea;
+            SizeInt32 outer = win.AppWindow.Size;
+            int w = outer.Width > 0 ? outer.Width : scaledWidth;
+            int h = outer.Height > 0 ? outer.Height : scaledHeight;
+            int x = work.X + Math.Max(0, (work.Width - w) / 2);
+            int y = centerTop ? work.Y + (int)Math.Ceiling(12 * scale) : work.Y + Math.Max(0, (work.Height - h) / 2);
             win.AppWindow.Move(new PointInt32(x, y));
         }
         catch (Exception ex)
