@@ -4,12 +4,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
-import android.util.Base64
 import dev.coval.app.security.AndroidIdentityStore
 import dev.coval.app.security.AndroidTrustStore
 import dev.coval.app.service.LinkForegroundService
-import dev.coval.core.transport.DoorbellCrypto
-import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
@@ -38,6 +35,54 @@ class CovalWakeDoorbellReceiver : BroadcastReceiver() {
             seenPayloads.entries.removeIf { nowMonoMs - it.value > REPLAY_TTL_MS }
             return seenPayloads.putIfAbsent(payloadKey, nowMonoMs) == null
         }
+
+        /**
+         * Decrypts and verifies an incoming E2EE wake doorbell payload (with optional explicit
+         * [explicitPeerId], or zero-metadata multi-peer matching when omitted) and starts
+         * [LinkForegroundService] on a verified fresh non-replayed wake frame.
+         */
+        internal fun handleIncomingDoorbell(
+            context: Context,
+            explicitPeerId: String?,
+            payloadB64: String,
+        ): Boolean {
+            val trimmedPayload = payloadB64.trim()
+            if (trimmedPayload.isEmpty()) return false
+
+            val localId = runCatching { AndroidIdentityStore.loadOrCreate().deviceId }.getOrNull() ?: return false
+            val trustedPeers = AndroidTrustStore.loadAll(context)
+            if (trustedPeers.isEmpty()) return false
+
+            val trimmedExplicitPeerId = explicitPeerId?.trim()?.takeIf { it.isNotEmpty() }
+            val filteredPeers = if (trimmedExplicitPeerId != null) {
+                trustedPeers.filter { it.deviceId.equals(trimmedExplicitPeerId, ignoreCase = true) }
+            } else {
+                trustedPeers
+            }
+            if (filteredPeers.isEmpty()) return false
+
+            val candidateKeys = LinkedHashMap<String, ByteArray>(filteredPeers.size)
+            for (peer in filteredPeers) {
+                val key = WanAutoDialCoordinator.derivePairKey32OrNull(localId, peer.deviceId, context)
+                if (key != null && key.size == 32) {
+                    candidateKeys[peer.deviceId] = key
+                }
+            }
+            if (candidateKeys.isEmpty()) return false
+
+            val matched = UnifiedPushProtocol.matchAndDecryptDoorbell(
+                localDeviceId = localId,
+                e2eeDoorbellB64 = trimmedPayload,
+                candidatePeerKeys = candidateKeys,
+                explicitPeerId = explicitPeerId,
+            ) ?: return false
+
+            if (verifyFreshnessAndRecordReplay(trimmedPayload, matched.decryptedUtf8)) {
+                LinkForegroundService.startSafely(context)
+                return true
+            }
+            return false
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent?) {
@@ -50,24 +95,10 @@ class CovalWakeDoorbellReceiver : BroadcastReceiver() {
             ACTION_REMOTE_DOORBELL_WAKE -> Unit
             else -> return
         }
-        val peerId = intent.getStringExtra(EXTRA_PEER_DEVICE_ID)?.trim().orEmpty()
+        val peerId = intent.getStringExtra(EXTRA_PEER_DEVICE_ID)?.trim()?.takeIf { it.isNotEmpty() }
         val payloadB64 = intent.getStringExtra(EXTRA_E2EE_DOORBELL_B64)?.trim().orEmpty()
-        if (peerId.isEmpty() || payloadB64.isEmpty()) return
+        if (payloadB64.isEmpty()) return
 
-        val peer = AndroidTrustStore.loadAll(context).firstOrNull {
-            it.deviceId.equals(peerId, ignoreCase = true)
-        } ?: return
-        val localId = runCatching { AndroidIdentityStore.loadOrCreate().deviceId }.getOrNull() ?: return
-        val pairKey = WanAutoDialCoordinator.derivePairKey32OrNull(localId, peer.deviceId, context) ?: return
-
-        val decrypted = runCatching {
-            val blob = Base64.decode(payloadB64, Base64.DEFAULT)
-            DoorbellCrypto.decryptDoorbell(pairKey, blob, localId.lowercase().toByteArray(StandardCharsets.UTF_8))
-        }.getOrNull() ?: return
-
-        val text = String(decrypted, StandardCharsets.UTF_8)
-        if (verifyFreshnessAndRecordReplay(payloadB64, text)) {
-            LinkForegroundService.startSafely(context)
-        }
+        handleIncomingDoorbell(context, peerId, payloadB64)
     }
 }
