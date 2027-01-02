@@ -124,7 +124,7 @@ object EdgeEnrollmentCodec {
         return EdgeEnrollmentRequest(
             deviceId = deviceId,
             alg = ALG_ES256,
-            devicePubKeyB64 = base64UrlEncode(spkiBytes),
+            devicePubKeyB64 = Base64.getEncoder().encodeToString(spkiBytes),
             timestampMs = timestampMs,
             nonceHex = resolvedNonce,
             popSignatureB64Url = base64UrlEncode(rawSig)
@@ -143,7 +143,7 @@ object EdgeEnrollmentCodec {
         if (!isLowerHex(request.deviceId, 64) || !isLowerHex(request.nonceHex, 32)) {
             return EdgeEnrollmentVerifyResult(false, 400, "invalid_field_format")
         }
-        val spkiBytes = tryBase64UrlDecode(request.devicePubKeyB64)
+        val spkiBytes = tryDecodeBase64OrUrl(request.devicePubKeyB64)
             ?: return EdgeEnrollmentVerifyResult(false, 400, "invalid_pubkey_encoding")
         if (spkiBytes.isEmpty()) return EdgeEnrollmentVerifyResult(false, 400, "invalid_pubkey_encoding")
 
@@ -196,7 +196,7 @@ object EdgeEnrollmentCodec {
         if (cert == null) return false
         if (!isLowerHex(cert.deviceId, 64) || !isSupportedAlgorithm(cert.alg)) return false
         if (cert.expiresAtMs <= cert.issuedAtMs) return false
-        val spki = tryBase64UrlDecode(cert.devicePubKeyB64) ?: return false
+        val spki = tryDecodeBase64OrUrl(cert.devicePubKeyB64) ?: return false
         val sig = tryBase64UrlDecode(cert.issuerSigB64Url) ?: return false
         if (spki.isEmpty() || sig.isEmpty()) return false
         return computeDeviceIdFromSpki(spki) == cert.deviceId
@@ -212,6 +212,26 @@ object EdgeEnrollmentCodec {
 
     fun base64UrlEncode(data: ByteArray): String =
         Base64.getUrlEncoder().withoutPadding().encodeToString(data)
+
+    fun tryDecodeBase64OrUrl(encoded: String?): ByteArray? =
+        tryStandardBase64Decode(encoded) ?: tryBase64UrlDecode(encoded)
+
+    fun tryStandardBase64Decode(encoded: String?): ByteArray? {
+        if (encoded.isNullOrEmpty() || encoded.length % 4 != 0) return null
+        val padStart = encoded.indexOf('=')
+        for (i in encoded.indices) {
+            val c = encoded[i]
+            if (c == '=') {
+                if (i < encoded.length - 2) return null
+                continue
+            }
+            if (padStart >= 0 && i > padStart) return null
+            val valid = (c in 'A'..'Z') || (c in 'a'..'z') || (c in '0'..'9') || c == '+' || c == '/'
+            if (!valid) return null
+        }
+        val decoded = runCatching { Base64.getDecoder().decode(encoded) }.getOrNull() ?: return null
+        return if (Base64.getEncoder().encodeToString(decoded) == encoded) decoded else null
+    }
 
     fun tryBase64UrlDecode(encoded: String?): ByteArray? {
         if (encoded.isNullOrEmpty() || encoded.length % 4 == 1) return null

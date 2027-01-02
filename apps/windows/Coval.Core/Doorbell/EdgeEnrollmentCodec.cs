@@ -99,7 +99,7 @@ public static class EdgeEnrollmentCodec
         return new EdgeEnrollmentRequest(
             DeviceId: deviceId,
             Alg: AlgEs256,
-            DevicePubKeyB64: Base64UrlEncode(spkiBytes),
+            DevicePubKeyB64: Convert.ToBase64String(spkiBytes),
             TimestampMs: timestampMs,
             NonceHex: resolvedNonce,
             PopSignatureB64Url: Base64UrlEncode(sig));
@@ -120,7 +120,7 @@ public static class EdgeEnrollmentCodec
         if (!IsLowerHex(request.DeviceId, 64) || !IsLowerHex(request.NonceHex, 32))
             return new EdgeEnrollmentVerifyResult(false, 400, "invalid_field_format");
 
-        if (!TryBase64UrlDecode(request.DevicePubKeyB64, out byte[] spkiBytes) || spkiBytes.Length == 0)
+        if (!TryDecodeBase64OrUrl(request.DevicePubKeyB64, out byte[] spkiBytes) || spkiBytes.Length == 0)
             return new EdgeEnrollmentVerifyResult(false, 400, "invalid_pubkey_encoding");
         if (!TryBase64UrlDecode(request.PopSignatureB64Url, out byte[] sigBytes) || sigBytes.Length == 0)
             return new EdgeEnrollmentVerifyResult(false, 400, "invalid_signature_encoding");
@@ -175,7 +175,7 @@ public static class EdgeEnrollmentCodec
         if (cert is null) return false;
         if (!IsLowerHex(cert.DeviceId, 64) || !IsSupportedAlgorithm(cert.Alg)) return false;
         if (cert.ExpiresAtMs <= cert.IssuedAtMs) return false;
-        if (!TryBase64UrlDecode(cert.DevicePubKeyB64, out byte[] spki) || spki.Length == 0) return false;
+        if (!TryDecodeBase64OrUrl(cert.DevicePubKeyB64, out byte[] spki) || spki.Length == 0) return false;
         if (!TryBase64UrlDecode(cert.IssuerSigB64Url, out byte[] sig) || sig.Length == 0) return false;
         return ComputeDeviceIdFromSpki(spki) == cert.DeviceId;
     }
@@ -194,6 +194,44 @@ public static class EdgeEnrollmentCodec
 
     public static string Base64UrlEncode(ReadOnlySpan<byte> data) =>
         Convert.ToBase64String(data).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    public static bool TryDecodeBase64OrUrl(string? encoded, out byte[] bytes)
+    {
+        bytes = Array.Empty<byte>();
+        if (string.IsNullOrEmpty(encoded)) return false;
+        if (TryStandardBase64Decode(encoded, out bytes)) return true;
+        return TryBase64UrlDecode(encoded, out bytes);
+    }
+
+    public static bool TryStandardBase64Decode(string? encoded, out byte[] bytes)
+    {
+        bytes = Array.Empty<byte>();
+        if (string.IsNullOrEmpty(encoded) || encoded.Length % 4 != 0) return false;
+        int padStart = encoded.IndexOf('=');
+        for (int i = 0; i < encoded.Length; i++)
+        {
+            char c = encoded[i];
+            if (c == '=')
+            {
+                if (i < encoded.Length - 2) return false;
+                continue;
+            }
+            if (padStart >= 0 && i > padStart) return false;
+            bool valid = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/';
+            if (!valid) return false;
+        }
+        try
+        {
+            byte[] decoded = Convert.FromBase64String(encoded);
+            if (!string.Equals(Convert.ToBase64String(decoded), encoded, StringComparison.Ordinal)) return false;
+            bytes = decoded;
+            return true;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
 
     public static bool TryBase64UrlDecode(string? encoded, out byte[] bytes)
     {
