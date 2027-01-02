@@ -150,6 +150,8 @@ class WanWebRtcOffererTest {
         assertNull(WanSignalCodec.decode("$encoded trailing"))
         assertNull(WanSignalCodec.decode("""{"type":"offer","sdp":"v=0","extra":undefined}"""))
         assertNull(WanSignalCodec.decode("""{"type":"offer","sdp":"v=0","candidates":[invalid]}"""))
+        assertNull(WanSignalCodec.decode("""{"type":"offer","sdp":"\uZZZZ"}"""))
+        assertNull(WanSignalCodec.decode("""{"type":"offer","sdp":"\u12"}"""))
         assertEquals(
             WanSignalPayload(type = "offer", sdp = "v=0", candidates = emptyList()),
             WanSignalCodec.decode("""{"type":"offer","sdp":"v=0","extra":null,"candidates":[]}   """)
@@ -271,5 +273,31 @@ class WanWebRtcOffererTest {
         policy.recordFailure("peer-b", 50_000L)
         policy.resetAll()
         assertTrue(policy.canAttempt("peer-b", 50_001L))
+    }
+
+    @Test
+    fun executeHandshakeCleansUpOnSetLocalOfferTimeoutAndSetRemoteFailure() {
+        val failLocal = FakeRtcOfferDriver(setLocalOk = false)
+        assertNull(WanWebRtcOfferer.executeHandshake(ByteArray(32), failLocal, FakeSignalGateway(), iceGatherDelayMs = 0L))
+        assertEquals(listOf(10, 11, 12), failLocal.closedDataChannels)
+        assertEquals(listOf(1), failLocal.closedPeerConnections)
+
+        val noOffer = FakeRtcOfferDriver(emitOfferOnSetLocal = false)
+        assertNull(
+            WanWebRtcOfferer.executeHandshake(
+                pairKey32 = ByteArray(32),
+                driver = noOffer,
+                gateway = FakeSignalGateway(),
+                offerTimeoutMs = 20L,
+                iceGatherDelayMs = 0L
+            )
+        )
+        assertEquals(listOf(10, 11, 12), noOffer.closedDataChannels)
+        assertEquals(listOf(1), noOffer.closedPeerConnections)
+
+        val failRemote = FakeRtcOfferDriver(setRemoteOk = false)
+        assertNull(WanWebRtcOfferer.executeHandshake(ByteArray(32), failRemote, FakeSignalGateway(), iceGatherDelayMs = 0L))
+        assertEquals(listOf(10, 11, 12), failRemote.closedDataChannels)
+        assertEquals(listOf(1), failRemote.closedPeerConnections)
     }
 }

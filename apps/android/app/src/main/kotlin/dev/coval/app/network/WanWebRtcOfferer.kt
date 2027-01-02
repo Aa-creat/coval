@@ -120,7 +120,7 @@ object WanWebRtcOfferer {
             }
 
             override fun onStateChange(pcId: Int, state: Int) {
-                if (state in intArrayOf(4, 5)) {
+                if (state == 4 || state == 5) {
                     earlyClosed.set(true)
                     outcomeLatch.countDown()
                 }
