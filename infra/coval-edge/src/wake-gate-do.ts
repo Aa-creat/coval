@@ -1,3 +1,4 @@
+import { DurableObject } from "cloudflare:workers";
 import { secureJson } from "./crypto.ts";
 import { FcmAccessTokenProvider, type FcmAuthEnv } from "./fcm-auth.ts";
 
@@ -7,6 +8,20 @@ export interface VerifiedWakeDispatchBody {
   fcmToken: string;
   nonceHex: string;
   e2eeDoorbellB64: string;
+}
+
+export interface WakeDispatchRpcBody {
+  status?: string;
+  fcmDispatched?: boolean;
+  cooldownSec?: number;
+  error?: string;
+  retryAfterSec?: number;
+}
+
+export interface WakeDispatchRpcResult {
+  status: number;
+  body: WakeDispatchRpcBody;
+  headers?: Record<string, string>;
 }
 
 export interface WakeGateStorageLike {
@@ -23,9 +38,8 @@ const COOLDOWN_MS = 900_000; // 15 minutes
 const SKEW_WINDOW_MS = 60_000;
 const MAX_RECENT_NONCES = 1024;
 
-export class WakeGateDO {
+export class WakeGateDO extends DurableObject<WakeGateEnv> {
   private readonly state: WakeGateStateLike;
-  private readonly env: WakeGateEnv;
   private readonly tokenProvider = new FcmAccessTokenProvider();
   private inFlight = false;
   // Strictly RAM-only state per spec/edge-doorbell.md §1.2 (never persists to DO storage).
@@ -33,9 +47,25 @@ export class WakeGateDO {
   private alarmAtMs = 0;
   private readonly recentNonces = new Map<string, number>();
 
-  constructor(state: WakeGateStateLike, env: WakeGateEnv) {
-    this.state = state;
-    this.env = env;
+  constructor(ctx: WakeGateStateLike | DurableObjectState, env: WakeGateEnv) {
+    super(ctx as DurableObjectState, env);
+    this.state = ctx;
+  }
+
+  async dispatchWake(body: Partial<VerifiedWakeDispatchBody>): Promise<WakeDispatchRpcResult> {
+    if (this.inFlight) {
+      return {
+        status: 429,
+        body: { error: "wake_in_progress", retryAfterSec: 5 },
+        headers: { "Retry-After": "5" },
+      };
+    }
+    this.inFlight = true;
+    try {
+      return await this.handleWakePayload(body);
+    } finally {
+      this.inFlight = false;
+    }
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -43,15 +73,19 @@ export class WakeGateDO {
       return secureJson({ error: "method_not_allowed" }, 405);
     }
 
-    if (this.inFlight) {
-      return secureJson({ error: "wake_in_progress", retryAfterSec: 5 }, 429, { "Retry-After": "5" });
-    }
-    this.inFlight = true;
+    let body: unknown;
     try {
-      return await this.handleWake(request);
-    } finally {
-      this.inFlight = false;
+      body = await request.json();
+    } catch {
+      return secureJson({ error: "invalid_json" }, 400);
     }
+
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return secureJson({ error: "invalid_dispatch_payload" }, 400);
+    }
+
+    const result = await this.dispatchWake(body as Partial<VerifiedWakeDispatchBody>);
+    return secureJson(result.body, result.status, result.headers);
   }
 
   private pruneExpiredNonces(now: number): void {
@@ -112,48 +146,41 @@ export class WakeGateDO {
     }
   }
 
-  private async handleWake(request: Request): Promise<Response> {
-    let body: Partial<VerifiedWakeDispatchBody>;
-    try {
-      body = (await request.json()) as Partial<VerifiedWakeDispatchBody>;
-    } catch {
-      return secureJson({ error: "invalid_json" }, 400);
-    }
-
+  private async handleWakePayload(body: Partial<VerifiedWakeDispatchBody>): Promise<WakeDispatchRpcResult> {
     if (
       typeof body.fcmToken !== "string" ||
       typeof body.nonceHex !== "string" ||
       typeof body.e2eeDoorbellB64 !== "string"
     ) {
-      return secureJson({ error: "invalid_dispatch_payload" }, 400);
+      return { status: 400, body: { error: "invalid_dispatch_payload" } };
     }
 
     const now = Date.now();
     this.pruneExpiredNonces(now);
 
     if (this.recentNonces.has(body.nonceHex)) {
-      return secureJson({ error: "nonce_replayed" }, 409);
+      return { status: 409, body: { error: "nonce_replayed" } };
     }
 
     if (this.lastWakeAtMs > 0 && now - this.lastWakeAtMs < COOLDOWN_MS) {
       const retryAfterSec = Math.ceil((COOLDOWN_MS - (now - this.lastWakeAtMs)) / 1000);
-      return secureJson(
-        { error: "wake_cooldown_active", retryAfterSec },
-        429,
-        { "Retry-After": String(retryAfterSec) },
-      );
+      return {
+        status: 429,
+        body: { error: "wake_cooldown_active", retryAfterSec },
+        headers: { "Retry-After": String(retryAfterSec) },
+      };
     }
 
     const projectId = this.tokenProvider.resolveProjectId(this.env);
     const hasFcmConfig = Boolean(projectId && (this.env.FCM_SERVICE_ACCOUNT_JSON || this.env.FCM_ACCESS_TOKEN));
     if (!hasFcmConfig || !projectId) {
-      return secureJson({ error: "fcm_not_configured", fcmDispatched: false }, 503);
+      return { status: 503, body: { error: "fcm_not_configured", fcmDispatched: false } };
     }
 
     let accessToken = await this.tokenProvider.getAccessToken(this.env, now);
     if (!accessToken) {
       console.error(JSON.stringify({ event: "fcm_auth_failed" }));
-      return secureJson({ error: "fcm_auth_failed" }, 502);
+      return { status: 502, body: { error: "fcm_auth_failed" } };
     }
 
     const verifiedBody: VerifiedWakeDispatchBody = {
@@ -180,13 +207,13 @@ export class WakeGateDO {
           reason: fcmRes ? "upstream_http_error" : "fetch_error",
         }),
       );
-      return secureJson({ error: "fcm_delivery_failed" }, 502);
+      return { status: 502, body: { error: "fcm_delivery_failed" } };
     }
 
     await this.scheduleAlarmAtLeast(now + COOLDOWN_MS);
     this.recordNonce(body.nonceHex, now);
     this.lastWakeAtMs = now;
-    return secureJson({ status: "dispatched", fcmDispatched: true, cooldownSec: 900 }, 200);
+    return { status: 200, body: { status: "dispatched", fcmDispatched: true, cooldownSec: 900 } };
   }
 
   async alarm(): Promise<void> {

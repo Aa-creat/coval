@@ -1,3 +1,4 @@
+import { DurableObject } from "cloudflare:workers";
 import { secureJson } from "./crypto.ts";
 
 const MAX_SIGNAL_BLOB_BYTES = 16 * 1024;
@@ -9,6 +10,20 @@ const STORAGE_OFFER_KEY = "signal:offer";
 const STORAGE_ANSWER_KEY = "signal:answer";
 const STORAGE_RELAY_EXPIRES_KEY = "relay:expiresAtMs";
 const TEXT_ENCODER = new TextEncoder();
+
+export interface SignalBoxEnv {}
+
+export interface SignalRpcBody {
+  status?: string;
+  role?: string;
+  blob?: string;
+  error?: string;
+}
+
+export interface SignalRpcResult {
+  status: number;
+  body: SignalRpcBody;
+}
 
 type SignalRole = "offer" | "answer";
 type SocketMeta =
@@ -33,15 +48,16 @@ export interface DOStateLike {
   getWebSockets(): WebSocket[];
 }
 
-export class SignalBoxDO {
+export class SignalBoxDO extends DurableObject<SignalBoxEnv> {
   private readonly state: DOStateLike;
   private readonly socketMeta = new WeakMap<WebSocket, SocketMeta>();
   private slot: SignalSlot = {};
   private alarmArmed = false;
   private relayExpiresAtMs: number | null = null;
 
-  constructor(state: DOStateLike) {
-    this.state = state;
+  constructor(ctx: DOStateLike | DurableObjectState, env: SignalBoxEnv = {}) {
+    super(ctx as DurableObjectState, env);
+    this.state = ctx as unknown as DOStateLike;
   }
 
   private writeSocketMeta(ws: WebSocket, meta: SocketMeta): void {
@@ -157,6 +173,55 @@ export class SignalBoxDO {
     }
   }
 
+  async putSignal(role: string, blob: string): Promise<SignalRpcResult> {
+    if ((role !== "offer" && role !== "answer") || typeof blob !== "string" || blob.length === 0) {
+      return { status: 400, body: { error: "invalid_signal_payload" } };
+    }
+    if (blob.length > MAX_SIGNAL_BLOB_BYTES || TEXT_ENCODER.encode(blob).byteLength > MAX_SIGNAL_BLOB_BYTES) {
+      return { status: 413, body: { error: "signal_blob_too_large" } };
+    }
+
+    const payloadText = JSON.stringify({ role, blob });
+    let pushedCount = 0;
+    for (const ws of this.state.getWebSockets()) {
+      const meta = this.readSocketMeta(ws);
+      if (meta.mode === "signal" && meta.role === role) {
+        try {
+          ws.send(payloadText);
+          pushedCount++;
+          try { ws.close(1000, "signal_delivered"); } catch { }
+        } catch {
+          try { ws.close(1011, "send_failed"); } catch { }
+        }
+      }
+    }
+
+    if (pushedCount > 0) {
+      await this.deleteSignalBlob(role);
+      await this.cleanupIfIdle();
+      return { status: 200, body: { status: "pushed", role } };
+    }
+
+    await this.writeSignalBlob(role, blob);
+    await this.armSignalTtlAlarm(Date.now());
+    return { status: 200, body: { status: "stored", role } };
+  }
+
+  async getSignal(role: string): Promise<SignalRpcResult> {
+    if (role !== "offer" && role !== "answer") {
+      return { status: 400, body: { error: "invalid_role_query" } };
+    }
+
+    const blob = await this.readSignalBlob(role);
+    if (!blob) {
+      return { status: 404, body: { error: "not_found" } };
+    }
+
+    await this.deleteSignalBlob(role);
+    await this.cleanupIfIdle();
+    return { status: 200, body: { role, blob } };
+  }
+
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
 
@@ -208,66 +273,26 @@ export class SignalBoxDO {
     }
 
     if (request.method === "POST") {
-      let body: { role?: string; blob?: string };
+      let body: unknown;
       try {
-        body = (await request.json()) as { role?: string; blob?: string };
+        body = await request.json();
       } catch {
         return secureJson({ error: "invalid_json" }, 400);
       }
-
-      if (
-        (body.role !== "offer" && body.role !== "answer") ||
-        typeof body.blob !== "string" ||
-        body.blob.length === 0
-      ) {
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
         return secureJson({ error: "invalid_signal_payload" }, 400);
       }
-      if (body.blob.length > MAX_SIGNAL_BLOB_BYTES || TEXT_ENCODER.encode(body.blob).byteLength > MAX_SIGNAL_BLOB_BYTES) {
-        return secureJson({ error: "signal_blob_too_large" }, 413);
+      const parsed = body as { role?: unknown; blob?: unknown };
+      if (typeof parsed.role !== "string" || typeof parsed.blob !== "string") {
+        return secureJson({ error: "invalid_signal_payload" }, 400);
       }
-
-      const payloadText = JSON.stringify({ role: body.role, blob: body.blob });
-      let pushedCount = 0;
-      for (const ws of this.state.getWebSockets()) {
-        const meta = this.readSocketMeta(ws);
-        if (meta.mode === "signal" && meta.role === body.role) {
-          try {
-            ws.send(payloadText);
-            pushedCount++;
-            try { ws.close(1000, "signal_delivered"); } catch { }
-          } catch {
-            try { ws.close(1011, "send_failed"); } catch { }
-          }
-        }
-      }
-
-      if (pushedCount > 0) {
-        await this.deleteSignalBlob(body.role);
-        await this.cleanupIfIdle();
-        return secureJson({ status: "pushed", role: body.role }, 200);
-      }
-
-      await this.writeSignalBlob(body.role, body.blob);
-      await this.armSignalTtlAlarm(Date.now());
-
-      return secureJson({ status: "stored", role: body.role }, 200);
+      const res = await this.putSignal(parsed.role, parsed.blob);
+      return secureJson(res.body, res.status);
     }
 
     if (request.method === "GET") {
-      const role = url.searchParams.get("role");
-      if (role !== "offer" && role !== "answer") {
-        return secureJson({ error: "invalid_role_query" }, 400);
-      }
-
-      const blob = await this.readSignalBlob(role);
-      if (!blob) {
-        return secureJson({ error: "not_found" }, 404);
-      }
-
-      await this.deleteSignalBlob(role);
-      await this.cleanupIfIdle();
-
-      return secureJson({ role, blob }, 200);
+      const res = await this.getSignal(url.searchParams.get("role") ?? "");
+      return secureJson(res.body, res.status);
     }
 
     return secureJson({ error: "method_not_allowed" }, 405);

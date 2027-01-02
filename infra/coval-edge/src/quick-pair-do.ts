@@ -1,3 +1,4 @@
+import { DurableObject } from "cloudflare:workers";
 import { secureJson } from "./crypto.ts";
 import {
   QuickPairStore,
@@ -13,6 +14,8 @@ export interface QuickPairDoStorageLike {
 export interface QuickPairDoStateLike {
   storage: QuickPairDoStorageLike;
 }
+
+export interface QuickPairEnv {}
 
 export interface QuickPairDoOptions {
   nowMs?: () => number;
@@ -30,15 +33,25 @@ const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
  * (spec/edge-doorbell.md §1.2 & §2.7, Issues #173, #133, #126).
  * Ephemeral pairing keys are NEVER persisted to DO storage and are swept via alarm() + deleteAll().
  */
-export class QuickPairDurableObject {
+export class QuickPairDurableObject extends DurableObject<QuickPairEnv> {
   private readonly state: QuickPairDoStateLike;
   private readonly store = new QuickPairStore();
   private readonly nowMs: () => number;
   private readonly maxBodyBytes: number;
   private alarmAtMs = 0;
 
-  constructor(state: QuickPairDoStateLike, options: QuickPairDoOptions = {}) {
-    this.state = state;
+  constructor(
+    state: QuickPairDoStateLike | DurableObjectState,
+    envOrOptions: QuickPairEnv | QuickPairDoOptions = {},
+    maybeOptions?: QuickPairDoOptions,
+  ) {
+    const options: QuickPairDoOptions =
+      maybeOptions ??
+      ("nowMs" in envOrOptions || "maxBodyBytes" in envOrOptions
+        ? (envOrOptions as QuickPairDoOptions)
+        : {});
+    super(state as DurableObjectState, (maybeOptions ? envOrOptions : {}) as QuickPairEnv);
+    this.state = state as QuickPairDoStateLike;
     this.nowMs = options.nowMs ?? (() => Date.now());
     this.maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
   }

@@ -1,4 +1,7 @@
 import { secureJson } from "./crypto.ts";
+import type { DeviceRegistryDO } from "./device-registry-do.ts";
+
+type DeviceRegistryNamespace = DurableObjectNamespace<DeviceRegistryDO> | DurableObjectNamespace;
 
 export const DEVICE_REGISTRY_SHARD = "global";
 
@@ -72,7 +75,7 @@ export type DevicePopVerifyResult =
 
 export function validateDevicePopHeaders(
   request: Request,
-  deviceRegistryDo?: DurableObjectNamespace,
+  deviceRegistryDo?: DeviceRegistryNamespace,
 ): DevicePopHeaderCheck {
   if (!deviceRegistryDo) {
     return { ok: false, response: secureJson({ error: "device_registry_not_configured" }, 503) };
@@ -95,21 +98,18 @@ export function validateDevicePopHeaders(
   };
 }
 
-type DurableObjectNamespaceWithGetByName = DurableObjectNamespace & {
-  getByName?: (name: string) => DurableObjectStub;
-};
-
 /**
  * Uses the modern Cloudflare Workers `DurableObjectNamespace.getByName(name)` API
  * when available in `workerd`, falling back to `get(idFromName(name))` for test stubs.
  */
-export function getNamedDurableObjectStub(
-  ns: DurableObjectNamespace,
+export function getNamedDurableObjectStub<
+  T extends Rpc.DurableObjectBranded | undefined = undefined,
+>(
+  ns: DurableObjectNamespace<T>,
   name: string,
-): DurableObjectStub {
-  const modern = ns as DurableObjectNamespaceWithGetByName;
-  if (typeof modern.getByName === "function") {
-    return modern.getByName(name);
+): DurableObjectStub<T> {
+  if (typeof ns.getByName === "function") {
+    return ns.getByName(name);
   }
   return ns.get(ns.idFromName(name));
 }
@@ -118,7 +118,7 @@ export async function verifyDevicePopAuthWithIdentity(
   request: Request,
   pathname: string,
   bodyBytes: Uint8Array,
-  deviceRegistryDo?: DurableObjectNamespace,
+  deviceRegistryDo?: DeviceRegistryNamespace,
   preValidated?: ParsedDevicePopHeaders,
 ): Promise<DevicePopVerifyResult> {
   let parsed = preValidated;
@@ -193,7 +193,7 @@ export async function verifyDevicePopAuth(
   request: Request,
   pathname: string,
   bodyBytes: Uint8Array,
-  deviceRegistryDo?: DurableObjectNamespace,
+  deviceRegistryDo?: DeviceRegistryNamespace,
   preValidated?: ParsedDevicePopHeaders,
 ): Promise<Response | null> {
   const result = await verifyDevicePopAuthWithIdentity(

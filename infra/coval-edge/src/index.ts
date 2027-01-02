@@ -17,7 +17,7 @@ import {
   resetTurnCredentialsCacheForTests,
   resetTurnRateLimiterForTests,
 } from "./turn-credentials-handler.ts";
-import { WakeGateDO } from "./wake-gate-do.ts";
+import { WakeGateDO, type VerifiedWakeDispatchBody } from "./wake-gate-do.ts";
 import {
   computeSubjectHashHex,
   DEVICE_REGISTRY_SHARD,
@@ -52,10 +52,10 @@ export interface Env {
   FCM_PROJECT_ID?: string;
   FCM_ACCESS_TOKEN?: string;
   FCM_SERVICE_ACCOUNT_JSON?: string;
-  WAKE_GATE_DO: DurableObjectNamespace;
-  SIGNAL_BOX_DO: DurableObjectNamespace;
-  DEVICE_REGISTRY_DO?: DurableObjectNamespace;
-  QUICK_PAIR_DO?: DurableObjectNamespace;
+  WAKE_GATE_DO: DurableObjectNamespace<WakeGateDO>;
+  SIGNAL_BOX_DO: DurableObjectNamespace<SignalBoxDO>;
+  DEVICE_REGISTRY_DO?: DurableObjectNamespace<DeviceRegistryDO>;
+  QUICK_PAIR_DO?: DurableObjectNamespace<QuickPairDurableObject>;
 }
 
 interface TicketIssueBody {
@@ -382,15 +382,20 @@ export default {
       }
 
       const stub = getNamedDurableObjectStub(env.WAKE_GATE_DO, normalizedTarget);
+      const wakePayload: VerifiedWakeDispatchBody = {
+        fcmToken: ticket.fcmToken,
+        nonceHex: body.nonceHex.toLowerCase(),
+        e2eeDoorbellB64: body.e2eeDoorbellB64,
+      };
+      if (typeof stub.dispatchWake === "function") {
+        const rpcRes = await stub.dispatchWake(wakePayload);
+        return secureJson(rpcRes.body, rpcRes.status, rpcRes.headers);
+      }
       return stub.fetch(
         new Request(request.url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            fcmToken: ticket.fcmToken,
-            nonceHex: body.nonceHex.toLowerCase(),
-            e2eeDoorbellB64: body.e2eeDoorbellB64,
-          }),
+          body: JSON.stringify(wakePayload),
         }),
       );
     }
@@ -417,17 +422,25 @@ export default {
       if (request.method === "POST") {
         const rawText = preReadBodyText ?? (await readBoundedText(request, MAX_SIGNAL_BODY_BYTES));
         if (rawText === null) return secureJson({ error: "payload_too_large" }, 413);
-        return stub.fetch(
-          new Request(request.url, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: rawText,
-          }),
-        );
+        if (typeof stub.putSignal === "function") {
+          let parsed: unknown;
+          try { parsed = JSON.parse(rawText); } catch { return secureJson({ error: "invalid_json" }, 400); }
+          const rec = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+          if (!rec || typeof rec.role !== "string" || typeof rec.blob !== "string") {
+            return secureJson({ error: "invalid_signal_payload" }, 400);
+          }
+          const rpcRes = await stub.putSignal(rec.role, rec.blob);
+          return secureJson(rpcRes.body, rpcRes.status);
+        }
+        return stub.fetch(new Request(request.url, { method: "POST", headers: { "Content-Type": "application/json" }, body: rawText }));
+      }
+      if (request.method === "GET" && request.headers.get("upgrade")?.toLowerCase() !== "websocket" && typeof stub.getSignal === "function") {
+        const rpcRes = await stub.getSignal(url.searchParams.get("role") ?? "");
+        return secureJson(rpcRes.body, rpcRes.status);
       }
       return stub.fetch(request);
     }
 
     return secureJson({ error: "not_found" }, 404);
   },
-};
+} satisfies ExportedHandler<Env>;

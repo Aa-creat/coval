@@ -1,3 +1,4 @@
+import { DurableObject } from "cloudflare:workers";
 import {
   type AccessJwtConfig,
   type FetchLike,
@@ -72,9 +73,8 @@ const DEFAULT_MAX_BODY_BYTES = 64 * 1024;
  * Durable Object storing per-user enrolled device public keys (ES256 / PQC ML-DSA)
  * and enforcing atomic revocation, replay protection, and per-route rate limits.
  */
-export class DeviceRegistryDO {
+export class DeviceRegistryDO extends DurableObject<DeviceRegistryEnv> {
   private readonly state: DeviceRegistryStateLike;
-  private readonly env: DeviceRegistryEnv;
   private readonly storeOptions?: DeviceRegistryOptions;
   private readonly store: DeviceRegistryStore;
   private readonly nowMs: () => number;
@@ -92,12 +92,12 @@ export class DeviceRegistryDO {
   private mutationQueue: Promise<void> = Promise.resolve();
 
   constructor(
-    state: DeviceRegistryStateLike,
+    state: DeviceRegistryStateLike | DurableObjectState,
     env: DeviceRegistryEnv,
     options: DeviceRegistryDOOptions = {},
   ) {
-    this.state = state;
-    this.env = env;
+    super(state as DurableObjectState, env);
+    this.state = state as DeviceRegistryStateLike;
     this.storeOptions = options.storeOptions;
     this.store = new DeviceRegistryStore(options.storeOptions);
     this.nowMs = options.nowMs ?? (() => Date.now());
