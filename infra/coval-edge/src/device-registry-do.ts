@@ -120,37 +120,18 @@ export class DeviceRegistryDO extends DurableObject<DeviceRegistryEnv> {
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
     const method = request.method.toUpperCase();
-    if (path === "/v1/enroll") {
-      return method === "POST"
-        ? this.handleEnroll(request)
-        : secureJson({ ok: false, error: "method_not_allowed" }, 405, { Allow: "POST" });
+    const denyMethod = (allow: string) => secureJson({ ok: false, error: "method_not_allowed" }, 405, { Allow: allow });
+    if (path === "/v1/enroll") return method === "POST" ? this.handleEnroll(request) : denyMethod("POST");
+    if (path === BROWSER_ENROLL_START_PATH) return this.handleBrowserEnrollStartRoute(request);
+    if (path === BROWSER_ENROLL_COMPLETE_PATH) return this.handleBrowserEnrollCompleteRoute(request);
+    if (path === "/v1/devices/verify") return method === "POST" ? this.handleVerifyDeviceRequest(request) : denyMethod("POST");
+    if (path === "/v1/devices" || path === "/internal/devices") {
+      return method === "GET" ? this.handleListDevices(request, path === "/internal/devices") : denyMethod("GET");
     }
-    if (path === BROWSER_ENROLL_START_PATH) {
-      return this.handleBrowserEnrollStartRoute(request);
+    if (path === "/v1/devices/revoke" || path === "/internal/devices/revoke") {
+      return method === "POST" ? this.handleRevokeDevice(request, path === "/internal/devices/revoke") : denyMethod("POST");
     }
-    if (path === BROWSER_ENROLL_COMPLETE_PATH) {
-      return this.handleBrowserEnrollCompleteRoute(request);
-    }
-    if (path === "/v1/devices/verify") {
-      return method === "POST"
-        ? this.handleVerifyDeviceRequest(request)
-        : secureJson({ ok: false, error: "method_not_allowed" }, 405, { Allow: "POST" });
-    }
-    if (path === "/v1/devices") {
-      return method === "GET"
-        ? this.handleListDevices(request)
-        : secureJson({ ok: false, error: "method_not_allowed" }, 405, { Allow: "GET" });
-    }
-    if (path === "/v1/devices/revoke") {
-      return method === "POST"
-        ? this.handleRevokeDevice(request)
-        : secureJson({ ok: false, error: "method_not_allowed" }, 405, { Allow: "POST" });
-    }
-    if (path === "/internal/devices/rotate") {
-      return method === "POST"
-        ? this.handleRotateDevice(request)
-        : secureJson({ ok: false, error: "method_not_allowed" }, 405, { Allow: "POST" });
-    }
+    if (path === "/internal/devices/rotate") return method === "POST" ? this.handleRotateDevice(request) : denyMethod("POST");
     return secureJson({ ok: false, error: "not_found" }, 404);
   }
 
@@ -343,9 +324,23 @@ export class DeviceRegistryDO extends DurableObject<DeviceRegistryEnv> {
     );
   }
 
-  private async handleListDevices(request: Request): Promise<Response> {
+  private resolveAdminSubject(
+    request: Request,
+    nowMs: number,
+    isInternalVerified: boolean,
+  ): Promise<{ ok: true; subject: string } | { ok: false; response: Response }> {
+    if (!isInternalVerified) return this.authenticateAccessSubject(request, nowMs);
+    const subject = request.headers.get("x-coval-subject")?.trim() ?? "";
+    return Promise.resolve(
+      subject
+        ? { ok: true, subject }
+        : { ok: false, response: secureJson({ ok: false, error: "missing_verified_identity" }, 401) },
+    );
+  }
+
+  private async handleListDevices(request: Request, isInternalVerified = false): Promise<Response> {
     const nowMs = this.nowMs();
-    const auth = await this.authenticateAccessSubject(request, nowMs);
+    const auth = await this.resolveAdminSubject(request, nowMs, isInternalVerified);
     if (!auth.ok) return auth.response;
 
     const rate = this.adminLimiter.check(`list:${sanitizeRateKey(auth.subject, "user")}`, nowMs);
@@ -358,9 +353,9 @@ export class DeviceRegistryDO extends DurableObject<DeviceRegistryEnv> {
     return secureJson({ ok: true, subject: auth.subject, devices }, 200);
   }
 
-  private async handleRevokeDevice(request: Request): Promise<Response> {
+  private async handleRevokeDevice(request: Request, isInternalVerified = false): Promise<Response> {
     const nowMs = this.nowMs();
-    const auth = await this.authenticateAccessSubject(request, nowMs);
+    const auth = await this.resolveAdminSubject(request, nowMs, isInternalVerified);
     if (!auth.ok) return auth.response;
 
     const rate = this.adminLimiter.check(`revoke:${sanitizeRateKey(auth.subject, "user")}`, nowMs);
