@@ -62,6 +62,7 @@ object AndroidQuickPairRuntime {
     fun start(context: Context) {
         val ctx = context.applicationContext
         appContext = ctx
+        LivePeerRegistry.onAppForegrounded = { IncomingQuickPairNotifier.cancel(ctx) }
         AndroidIdentityStore.initialize(ctx)
         syncConfigIntoState(ctx)
         if (!started.compareAndSet(false, true)) return
@@ -111,6 +112,7 @@ object AndroidQuickPairRuntime {
         inFlightCancellations.clear()
         promptedRequestIds.clear()
         synchronized(promptQueueLock) { pendingPromptQueue.clear() }
+        (context ?: appContext)?.let { IncomingQuickPairNotifier.cancel(it) }
         val cfg = (context ?: appContext)?.let { EdgeRelayConfigStore.load(it.applicationContext) }
         _state.update {
             AndroidQuickPairUiState(
@@ -208,6 +210,7 @@ object AndroidQuickPairRuntime {
                 }
             }
             val currentPrompt = pickOrAdvancePrompt()
+            if (currentPrompt != null) IncomingQuickPairNotifier.notifyIfBackground(ctx, currentPrompt) else IncomingQuickPairNotifier.cancel(ctx)
             val updatedCfg = EdgeRelayConfigStore.load(ctx)
             val bumpTrust = bridged.trustChanged.get()
             _state.update { cur ->
@@ -294,7 +297,7 @@ object AndroidQuickPairRuntime {
             allowRePairPreviouslyRevoked = prompt.requiresRePairConfirmation,
             localSupportsPqc = localPqc,
         )
-        advancePromptQueue(dismissedRequestId = prompt.requestId)
+        IncomingQuickPairNotifier.cancel(ctx); advancePromptQueue(dismissedRequestId = prompt.requestId)
         if (result.state == QuickPairOrchestrationState.ACCEPTED) {
             WanAutoDialCoordinator.tryStartWanOfferAsync(ctx, prompt.callerDeviceId)
             refreshNow(ctx)
@@ -305,7 +308,7 @@ object AndroidQuickPairRuntime {
     fun rejectIncoming(context: Context, requestId: String): Boolean {
         val ctx = context.applicationContext
         val cfg = EdgeRelayConfigStore.load(ctx)
-        advancePromptQueue(dismissedRequestId = requestId)
+        IncomingQuickPairNotifier.cancel(ctx); advancePromptQueue(dismissedRequestId = requestId)
         if (cfg.baseUrl.isBlank()) return false
         val identity = AndroidIdentityStore.loadOrCreate()
         val session = buildBridgedSession(ctx).session
