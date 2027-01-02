@@ -48,7 +48,7 @@
   cmd /c 'call "D:\Program Files\Microsoft Visual Studio\18\Insiders\VC\Auxiliary\Build\vcvars64.bat" && "D:\Program Files\Microsoft Visual Studio\18\Insiders\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" --build apps/windows/build-native --clean-first'
   & "C:\Program Files\dotnet\dotnet.exe" test apps/windows/Coval.Core.Tests/Coval.Core.Tests.csproj
   & "C:\Program Files\dotnet\dotnet.exe" publish apps/windows/Coval.App/Coval.App.csproj -c Release -r win-x64 -p:Platform=x64 -p:TrimmerSingleWarn=false
-  & apps/windows/Coval.App/bin/x64/Release/net10.0-windows10.0.22621.0/win-x64/publish/Coval.App.exe --ci-smoke-test
+  & "apps/windows/Coval.App/bin/x64/Release/net10.0-windows10.0.22621.0/win-x64/publish/Coval.App.exe" --ci-smoke-test
   ```
 - **Android 构建与无线 ADB 双机部署（必须启用 `ADB_MDNS_OPENSCREEN=1`）**：
   ```pwsh
@@ -79,6 +79,11 @@
 ---
 
 ## 5. 最近会话摘要（详细归档见 [docs/PROJECT_HISTORY.md](docs/PROJECT_HISTORY.md)）
+
+- **2027-01-02（`#115` P1-1 Windows 原生构建并打包 `datachannel.dll` + `opus.dll`、零反射 Opus 编解码与 `RtcConfiguration` v0.25.0 ABI 修复 — `feat/windows-native-datachannel-and-opus`，PR #281）**：
+  - **零 Fork 上游源码原生构建与打包**：在 [CMakeLists.txt](apps/windows/native/CMakeLists.txt) 通过 `FetchContent` + SHA-256/Commit 钉扎与 Android NDK 完全一致的上游源码（`libdatachannel v0.25.0`、`MbedTLS 4.3.0`、`libopus 1.6.1`），新增 Win32 `CRITICAL_SECTION`/`CONDITION_VARIABLE` 的 [threading_alt.h](apps/windows/native/cmake/threading_alt.h) 与 [mbedtls_win32_threading.cpp](apps/windows/native/cmake/mbedtls_win32_threading.cpp) 适配 MbedTLS 4.3.0 线程回调，静态链接 MbedTLS 输出独立无外部运行时依赖的 `datachannel.dll` 与 `opus.dll`；同步在 [Coval.App.csproj](apps/windows/Coval.App/Coval.App.csproj)、[Coval.Core.Tests.csproj](apps/windows/Coval.Core.Tests/Coval.Core.Tests.csproj) 与 [release.yml](.github/workflows/release.yml) 接入自动打包与发布校验。
+  - **零反射 Opus P/Invoke 编解码与 `RtcConfiguration` ABI 修复**：新增零反射 `[LibraryImport]` 封装 [OpusNative.cs](apps/windows/Coval.Transport.WebRtc/OpusNative.cs) 与 [OpusAudioCodec.cs](apps/windows/Coval.Transport.WebRtc/OpusAudioCodec.cs)（48 kHz 立体声 20ms 低延迟编解码与丢包隐藏 PLC）；通过真实 DLL 单元测试捕获并修复 [RtcNative.cs](apps/windows/Coval.Transport.WebRtc/RtcNative.cs) `RtcConfiguration` 缺失 `libdatachannel v0.25.0` 四个字段（`CertificatePemFile` / `KeyPemFile` / `KeyPemPass` / `DisableFingerprintVerification`）引发的 `0xC0000005` 越界访问缺陷。
+  - **实测单测与裁剪冒烟**：新增 [OpusAndRtcNativeTests.cs](apps/windows/Coval.Core.Tests/OpusAndRtcNativeTests.cs) 并在 [Program.cs](apps/windows/Coval.App/Program.cs) `--ci-smoke-test` 中实测加载 `datachannel.dll` 与 `opus.dll`（含 `PublishTrimmed` 裁剪后完整通过）。
 
 - **2027-01-01（`#133` / `#116` Edge 生产级 FIPS 204 `ML-DSA-65` / `ML-DSA-87` RFC 9881 SPKI 验签器接入 — `feat/edge-real-mldsa-pqc-verifier`）**：
   - **零 501 生产默认后量子验签（`#133`）**：在 `infra/coval-edge` 引入纯 ESM 审计实现 `@noble/post-quantum`（0 漏洞、原生兼容 Node 与 Cloudflare `workerd`），新增 [pqc-ml-dsa.ts](infra/coval-edge/src/pqc-ml-dsa.ts) 实现与 Windows `.NET 10 MLDsa` / Android JCA 逐字节对齐的 RFC 9881 X.509 SPKI DER 严格编解码（`ML-DSA-65` OID `2.16.840.1.101.3.4.3.18` 1974B SPKI / 3309B 签名、`ML-DSA-87` OID `2.16.840.1.101.3.4.3.19` 2614B SPKI / 4627B 签名，拒绝跨参数集 OID、非零 unused-bits 与尾部多余字节）与 `verifyMlDsaSpkiSignature`。
