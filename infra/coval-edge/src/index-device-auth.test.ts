@@ -20,21 +20,21 @@ function toB64Url(bytes: Uint8Array): string {
   return toB64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
-function createMemoryDoNamespace(doInst: DeviceRegistryDO): DurableObjectNamespace {
+function createMemoryDoNamespace(doInst: DeviceRegistryDO): DurableObjectNamespace<DeviceRegistryDO> {
   return {
     idFromName: (name: string) => ({ toString: () => name }) as DurableObjectId,
     get: () => ({ fetch: (req: Request) => doInst.fetch(req) }) as unknown as DurableObjectStub,
-  } as unknown as DurableObjectNamespace;
+  } as unknown as DurableObjectNamespace<DeviceRegistryDO>;
 }
 
-function createStubDoNamespace(): DurableObjectNamespace {
+function createStubDoNamespace<T extends Rpc.DurableObjectBranded>(): DurableObjectNamespace<T> {
   return {
     idFromName: (name: string) => ({ toString: () => name }) as DurableObjectId,
     get: () =>
       ({
         fetch: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
       }) as unknown as DurableObjectStub,
-  } as unknown as DurableObjectNamespace;
+  } as unknown as DurableObjectNamespace<T>;
 }
 
 async function createAccessIssuer(nowMs: number) {

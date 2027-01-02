@@ -169,6 +169,28 @@ describe("coval-edge real workerd runtime integration (#126)", () => {
       headers: AUTH_HEADER,
     });
     assert.equal(get2.status, 404);
+
+    // Verify Typed RPC validation paths in real workerd (bad JSON + bad role).
+    const badJson = await worker.fetch(`${ORIGIN}/v1/signal/${RENDEZVOUS_ID}`, {
+      method: "POST",
+      headers: { ...AUTH_HEADER, "Content-Type": "application/json" },
+      body: "{not-json",
+    });
+    assert.equal(badJson.status, 400);
+    assert.equal(((await badJson.json()) as { error: string }).error, "invalid_json");
+
+    const badRole = await worker.fetch(`${ORIGIN}/v1/signal/${RENDEZVOUS_ID}?role=invalid`, {
+      headers: AUTH_HEADER,
+    });
+    assert.equal(badRole.status, 400);
+    assert.equal(((await badRole.json()) as { error: string }).error, "invalid_role_query");
+
+    const oversized = await worker.fetch(`${ORIGIN}/v1/signal/${RENDEZVOUS_ID}`, {
+      method: "POST",
+      headers: { ...AUTH_HEADER, "Content-Type": "application/json" },
+      body: JSON.stringify({ role: "offer", blob: "A".repeat(16 * 1024 + 1) }),
+    });
+    assert.equal(oversized.status, 413);
   });
 
   it("enforces websocket_required on /v1/relay/{roomId} and fail-closed Access routes on DeviceRegistryDO", async () => {

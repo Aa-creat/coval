@@ -31,15 +31,15 @@ function toB64Url(bytes: Uint8Array): string {
   return toB64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
-const createMemoryDoNamespace = (doInst: DeviceRegistryDO): DurableObjectNamespace => ({
+const createMemoryDoNamespace = (doInst: DeviceRegistryDO): DurableObjectNamespace<DeviceRegistryDO> => ({
   idFromName: (name: string) => ({ toString: () => name }) as DurableObjectId,
   get: () => ({ fetch: (req: Request) => doInst.fetch(req) }) as unknown as DurableObjectStub,
-}) as unknown as DurableObjectNamespace;
+}) as unknown as DurableObjectNamespace<DeviceRegistryDO>;
 
-const createStubDoNamespace = (): DurableObjectNamespace => ({
+const createStubDoNamespace = <T extends Rpc.DurableObjectBranded>(): DurableObjectNamespace<T> => ({
   idFromName: (name: string) => ({ toString: () => name }) as DurableObjectId,
   get: () => ({ fetch: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }) }) as unknown as DurableObjectStub,
-}) as unknown as DurableObjectNamespace;
+}) as unknown as DurableObjectNamespace<T>;
 
 async function createAccessIssuer(nowMs: number) {
   const kp = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"])) as CryptoKeyPair;

@@ -7,7 +7,7 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test src/*.test.ts",
+    "test": "node --experimental-strip-types --import ./test/cloudflare-workers-loader.mjs --test src/*.test.ts",
     "test:workerd": "node --experimental-strip-types --test test/workerd.integration.test.ts"
   },
   "overrides": {

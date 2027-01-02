@@ -1,3 +1,4 @@
+import type { DeviceRegistryDO } from "./device-registry-do.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import worker, { QuickPairDurableObject, type Env } from "./index.ts";
@@ -12,7 +13,7 @@ const CALLER_PUB = "A".repeat(44);
 const RESPONDER_PUB = "B".repeat(44);
 
 function createFakeQuickPairNamespace(nowMs: () => number): {
-  ns: DurableObjectNamespace;
+  ns: DurableObjectNamespace<QuickPairDurableObject>;
   shards: Map<string, QuickPairDurableObject>;
   seenRequests: Array<{ shard: string; path: string; subject: string | null; deviceId: string | null }>;
 } {
@@ -49,13 +50,13 @@ function createFakeQuickPairNamespace(nowMs: () => number): {
         },
       } as unknown as DurableObjectStub;
     },
-  } as unknown as DurableObjectNamespace;
+  } as unknown as DurableObjectNamespace<QuickPairDurableObject>;
   return { ns, shards, seenRequests };
 }
 
 function createStubRegistryNamespace(
   identities: Record<string, { deviceId: string; subject: string; alg: string }>,
-): DurableObjectNamespace {
+): DurableObjectNamespace<DeviceRegistryDO> {
   return {
     idFromName(name: string) {
       return name as unknown as DurableObjectId;
@@ -76,7 +77,7 @@ function createStubRegistryNamespace(
         },
       } as unknown as DurableObjectStub;
     },
-  } as unknown as DurableObjectNamespace;
+  } as unknown as DurableObjectNamespace<DeviceRegistryDO>;
 }
 
 function makePopHeaders(deviceId: string, extra: Record<string, string> = {}): Record<string, string> {
@@ -91,11 +92,10 @@ function makePopHeaders(deviceId: string, extra: Record<string, string> = {}): R
 }
 
 function makeEnv(overrides: Partial<Env> = {}): Env {
-  const unusedDo = {} as unknown as DurableObjectNamespace;
   return {
     EDGE_ISSUE_TOKEN: "f".repeat(64),
-    WAKE_GATE_DO: unusedDo,
-    SIGNAL_BOX_DO: unusedDo,
+    WAKE_GATE_DO: {} as unknown as Env["WAKE_GATE_DO"],
+    SIGNAL_BOX_DO: {} as unknown as Env["SIGNAL_BOX_DO"],
     ...overrides,
   };
 }
@@ -131,7 +131,7 @@ describe("index.ts /v1/pair/* Quick-Pair routing", () => {
           },
         } as unknown as DurableObjectStub;
       },
-    } as unknown as DurableObjectNamespace;
+    } as unknown as DurableObjectNamespace<DeviceRegistryDO>;
     const env = makeEnv({ DEVICE_REGISTRY_DO: registry });
     const res = await worker.fetch(
       new Request("https://edge.example.com/v1/pair/pending", {

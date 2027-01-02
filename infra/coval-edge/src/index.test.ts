@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { computeCallerProofHex, constantTimeEqualString, openWakeTicket, sealWakeTicket } from "./crypto.ts";
-import worker from "./index.ts";
+import worker, { type Env } from "./index.ts";
 import { SignalBoxDO } from "./signal-box-do.ts";
 import { WakeGateDO, type WakeGateStorageLike } from "./wake-gate-do.ts";
 
@@ -40,8 +40,8 @@ test("Worker enforces Bearer auth on all endpoints, validates ttlSec, and blocks
   const env = {
     K_GW_HEX,
     EDGE_ISSUE_TOKEN: ISSUE_TOKEN,
-    WAKE_GATE_DO: trackingDo,
-    SIGNAL_BOX_DO: trackingDo,
+    WAKE_GATE_DO: trackingDo as unknown as Env["WAKE_GATE_DO"],
+    SIGNAL_BOX_DO: trackingDo as unknown as Env["SIGNAL_BOX_DO"],
   };
 
   // Unauth /health and /v1/signal -> 401 and 0 DO calls
@@ -207,7 +207,7 @@ test("Worker /v1/turn-credentials returns 503 when unconfigured and formats STUN
     new Request("https://edge.coval.dev/v1/turn-credentials", {
       headers: { Authorization: `Bearer ${ISSUE_TOKEN}` },
     }),
-    { K_GW_HEX, EDGE_ISSUE_TOKEN: ISSUE_TOKEN, WAKE_GATE_DO: noopDo, SIGNAL_BOX_DO: noopDo },
+    { K_GW_HEX, EDGE_ISSUE_TOKEN: ISSUE_TOKEN, WAKE_GATE_DO: noopDo as unknown as Env["WAKE_GATE_DO"], SIGNAL_BOX_DO: noopDo as unknown as Env["SIGNAL_BOX_DO"] },
   );
   assert.equal(unconfigured.status, 503);
 
@@ -232,8 +232,8 @@ test("Worker /v1/turn-credentials returns 503 when unconfigured and formats STUN
         EDGE_ISSUE_TOKEN: ISSUE_TOKEN,
         CF_TURN_KEY_ID: "key-1",
         CF_TURN_API_TOKEN: "tok-1",
-        WAKE_GATE_DO: noopDo,
-        SIGNAL_BOX_DO: noopDo,
+        WAKE_GATE_DO: noopDo as unknown as Env["WAKE_GATE_DO"],
+        SIGNAL_BOX_DO: noopDo as unknown as Env["SIGNAL_BOX_DO"],
       },
     );
     assert.equal(res.status, 200);
@@ -258,7 +258,7 @@ test("Worker /v1/relay validates roomId and requires WebSocket upgrade", async (
     get: () => ({ fetch: async () => new Response("upgraded", { status: 200 }) }) as unknown as DurableObjectStub,
   } as unknown as DurableObjectNamespace;
 
-  const env = { K_GW_HEX, EDGE_ISSUE_TOKEN: ISSUE_TOKEN, WAKE_GATE_DO: trackingDo, SIGNAL_BOX_DO: trackingDo };
+  const env: Env = { K_GW_HEX, EDGE_ISSUE_TOKEN: ISSUE_TOKEN, WAKE_GATE_DO: trackingDo as unknown as Env["WAKE_GATE_DO"], SIGNAL_BOX_DO: trackingDo as unknown as Env["SIGNAL_BOX_DO"] };
   const badRoom = await worker.fetch(
     new Request("https://edge.coval.dev/v1/relay/short", { headers: { Authorization: `Bearer ${ISSUE_TOKEN}` } }),
     env,
@@ -294,7 +294,7 @@ test("Worker /v1/ticket/issue and /v1/wake verify ticket sealing, callerProof, e
         },
       }) as unknown as DurableObjectStub,
   } as unknown as DurableObjectNamespace;
-  const env = { K_GW_HEX, EDGE_ISSUE_TOKEN: ISSUE_TOKEN, WAKE_GATE_DO: trackingDo, SIGNAL_BOX_DO: trackingDo };
+  const env: Env = { K_GW_HEX, EDGE_ISSUE_TOKEN: ISSUE_TOKEN, WAKE_GATE_DO: trackingDo as unknown as Env["WAKE_GATE_DO"], SIGNAL_BOX_DO: trackingDo as unknown as Env["SIGNAL_BOX_DO"] };
 
   const issueRes = await worker.fetch(
     new Request("https://edge.coval.dev/v1/ticket/issue", {
