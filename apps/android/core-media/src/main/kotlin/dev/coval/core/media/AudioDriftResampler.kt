@@ -20,6 +20,12 @@ class AudioDriftResampler(private val channels: Int = 2) {
         prevFrame = ShortArray(channels)
     }
 
+    /**
+     * Resamples interleaved PCM16 samples into [outputInterleaved]. Callers should size
+     * [outputInterleaved] with [computeResampleBufferSamples] to avoid truncation; if a smaller
+     * buffer is supplied, [phase] is clamped to at least `-1.0` so subsequent calls never index
+     * out of bounds.
+     */
     fun resample(
         inputInterleaved: ShortArray,
         inputLength: Int,
@@ -61,7 +67,7 @@ class AudioDriftResampler(private val channels: Int = 2) {
             prevFrame[c] = inputInterleaved[(inFrames - 1) * channels + c]
         }
         hasPrev = true
-        phase -= inFrames
+        phase = (phase - inFrames).coerceAtLeast(-1.0)
         return outFrames * channels
     }
 
@@ -91,6 +97,10 @@ class AudioDriftResampler(private val channels: Int = 2) {
  * Estimates incoming audio stream clock drift from sender monotonic capture timestamps and
  * playback queue depth, feeding [MinRttClockSync.computeAudioResampleRatio] for smooth
  * +/-0.3% micro-resampling. Symmetric with Windows `AudioClockDriftController.cs` (#115 P1-9).
+ *
+ * The embedded [minRttSync] instance ([recordRttSample], [estimatedClockOffsetUs], [minRttUs])
+ * is a reserved integration hook for future transport-layer RTT ping/pong sampling; playback
+ * currently drives [computeResampleRatio] from arrival-offset EWMA and queue-depth error.
  */
 class AudioClockDriftController(rttWindowMs: Long = 15_000L) {
     private val lock = Any()
@@ -105,9 +115,14 @@ class AudioClockDriftController(rttWindowMs: Long = 15_000L) {
     val hasBaseline: Boolean get() = synchronized(lock) { hasBaselineFlag }
     val smoothedDriftUs: Double get() = synchronized(lock) { smoothedDriftUsVal }
     val lastResampleRatio: Double get() = synchronized(lock) { lastResampleRatioVal }
+
+    /** Reserved RTT-sync hook: estimated clock offset from [recordRttSample] feeds. */
     val estimatedClockOffsetUs: Double get() = synchronized(lock) { minRttSync.estimatedOffsetUs }
+
+    /** Reserved RTT-sync hook: sliding-window minimum RTT from [recordRttSample] feeds. */
     val minRttUs: Double get() = synchronized(lock) { minRttSync.minRttUs }
 
+    /** Reserved RTT-sync hook for transport-layer ping/pong clock offset sampling. */
     fun recordRttSample(nowMonoMs: Long, localSendUs: Long, remoteRecvUs: Long, localRecvUs: Long) {
         synchronized(lock) {
             minRttSync.recordSample(nowMonoMs, localSendUs, remoteRecvUs, localRecvUs)

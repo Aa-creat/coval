@@ -6,6 +6,12 @@ namespace Coval.Core.Media;
 /// produce a smooth +/-0.3% micro-resampling ratio for <see cref="AudioDriftResampler"/>
 /// (#115 P1-9).
 /// </summary>
+/// <remarks>
+/// The embedded <see cref="MinRttClockSync"/> instance (<see cref="RecordRttSample"/>,
+/// <see cref="EstimatedClockOffsetUs"/>, <see cref="MinRttUs"/>) is a reserved integration hook
+/// for future transport-layer RTT ping/pong sampling; playback currently drives
+/// <see cref="ComputeResampleRatio"/> from arrival-offset EWMA and queue-depth error.
+/// </remarks>
 public sealed class AudioClockDriftController
 {
     public const double DefaultChunkDurationUs = 20_000.0;
@@ -30,9 +36,14 @@ public sealed class AudioClockDriftController
     public bool HasBaseline { get { lock (_lock) return _hasBaseline; } }
     public double SmoothedDriftUs { get { lock (_lock) return _smoothedDriftUs; } }
     public double LastResampleRatio { get { lock (_lock) return _lastResampleRatio; } }
+
+    /// <summary>Reserved RTT-sync hook: estimated clock offset from <see cref="RecordRttSample"/> feeds.</summary>
     public double EstimatedClockOffsetUs { get { lock (_lock) return _minRttSync.EstimatedOffsetUs; } }
+
+    /// <summary>Reserved RTT-sync hook: sliding-window minimum RTT from <see cref="RecordRttSample"/> feeds.</summary>
     public double MinRttUs { get { lock (_lock) return _minRttSync.MinRttUs; } }
 
+    /// <summary>Reserved RTT-sync hook for transport-layer ping/pong clock offset sampling.</summary>
     public void RecordRttSample(long nowMonoMs, long localSendUs, long remoteRecvUs, long localRecvUs)
     {
         lock (_lock)

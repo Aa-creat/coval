@@ -110,6 +110,23 @@ public sealed class AudioClockSyncAndLoopbackTests
     }
 
     [Fact]
+    public void AudioDriftResampler_UndersizedOutputBufferClampsPhaseSafely()
+    {
+        var resampler = new AudioDriftResampler(channels: 2);
+        short[] chunk = new short[64 * 2];
+        for (int i = 0; i < chunk.Length; i++) chunk[i] = (short)(i * 10);
+        short[] tinyOut = new short[4 * 2];
+
+        int firstOut = resampler.Resample(chunk, 1.0, tinyOut);
+        Assert.Equal(tinyOut.Length, firstOut);
+
+        // Subsequent call must not throw IndexOutOfRangeException due to _phase < -1.0.
+        short[] normalOut = new short[WindowsAudioPlaybackEngine.ComputeResampleBufferSamples(chunk.Length, 2, 1.0)];
+        int secondOut = resampler.Resample(chunk, 1.0, normalOut);
+        Assert.True(secondOut > 0);
+    }
+
+    [Fact]
     public void WindowsAudioLoopbackCapture_ShouldRebindEndpoint_DetectsHotSwapAndInvalidation()
     {
         const string devA = "{0.0.0.00000000}.{aaaaaaaa-1111-2222-3333-444444444444}";

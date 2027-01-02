@@ -22,6 +22,8 @@ class AndroidAudioPlayer(private val peerId: String) {
     private var configuredRate = 0
     private var configuredChannels = 0
     private var writtenFrames = 0L
+    private var lastRawHeadFrames = 0L
+    private var unwrappedHeadFrames = 0L
     private var inScratch = ShortArray(0)
     private var outScratch = ShortArray(0)
     private var outByteScratch = ByteArray(0)
@@ -82,6 +84,8 @@ class AndroidAudioPlayer(private val peerId: String) {
                 resampler = AudioDriftResampler(ch)
                 clockDrift.reset()
                 writtenFrames = 0L
+                lastRawHeadFrames = 0L
+                unwrappedHeadFrames = 0L
                 configuredRate = sr
                 configuredChannels = ch
             }
@@ -92,8 +96,14 @@ class AndroidAudioPlayer(private val peerId: String) {
             val inSamples = alignedBytes / 2
             val inFrames = inSamples / ch
             val chunkDurationUs = inFrames.toDouble() * 1_000_000.0 / sr.toDouble()
-            val headFrames = runCatching { active.playbackHeadPosition.toLong() and 0xFFFF_FFFFL }.getOrDefault(writtenFrames)
-            val queuedFrames = (writtenFrames - headFrames).coerceAtLeast(0L)
+            val rawHead = runCatching { active.playbackHeadPosition.toLong() and UNSIGNED_32_MASK }.getOrNull()
+            val queuedFrames = if (rawHead != null) {
+                unwrappedHeadFrames = unwrapPlaybackHeadFrames(lastRawHeadFrames, rawHead, unwrappedHeadFrames)
+                lastRawHeadFrames = rawHead
+                (writtenFrames - unwrappedHeadFrames).coerceAtLeast(0L)
+            } else {
+                0L
+            }
             val queuedChunks = (queuedFrames / inFrames.coerceAtLeast(1)).toInt().coerceIn(0, 16)
             val localRecvMonoUs = SystemClock.elapsedRealtimeNanos() / 1_000L
 
@@ -150,11 +160,27 @@ class AndroidAudioPlayer(private val peerId: String) {
         resampler = null
         clockDrift.reset()
         writtenFrames = 0L
+        lastRawHeadFrames = 0L
+        unwrappedHeadFrames = 0L
         configuredRate = 0
         configuredChannels = 0
     }
 
     companion object {
         private const val TARGET_QUEUED_CHUNKS = 3
+        private const val UNSIGNED_32_MASK = 0xFFFF_FFFFL
+
+        /**
+         * Expands AudioTrack's 32-bit unsigned playbackHeadPosition into a monotonic 64-bit frame
+         * count so sessions running beyond ~24.85 hours at 48 kHz (2^32 frames) do not wrap.
+         */
+        internal fun unwrapPlaybackHeadFrames(
+            previousRawUnsigned32: Long,
+            currentRawUnsigned32: Long,
+            previousUnwrapped: Long,
+        ): Long {
+            val delta = (currentRawUnsigned32 - previousRawUnsigned32) and UNSIGNED_32_MASK
+            return previousUnwrapped + delta
+        }
     }
 }

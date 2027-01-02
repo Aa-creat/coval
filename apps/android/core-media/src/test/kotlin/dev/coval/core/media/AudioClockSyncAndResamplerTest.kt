@@ -92,4 +92,19 @@ class AudioClockSyncAndResamplerTest {
         assertTrue(slowSamples > fastSamples)
         assertTrue(slowSamples <= maxOut)
     }
+
+    @Test
+    fun audioDriftResampler_undersizedOutputBufferClampsPhaseSafely() {
+        val resampler = AudioDriftResampler(channels = 2)
+        val chunk = ShortArray(64 * 2) { i -> (i * 10).toShort() }
+        val tinyOut = ShortArray(4 * 2)
+
+        val firstOut = resampler.resample(chunk, chunk.size, 1.0, tinyOut)
+        assertEquals(tinyOut.size, firstOut)
+
+        // Subsequent call must not throw ArrayIndexOutOfBoundsException due to phase < -1.0.
+        val normalOut = ShortArray(AudioDriftResampler.computeResampleBufferSamples(chunk.size, 2, 1.0))
+        val secondOut = resampler.resample(chunk, chunk.size, 1.0, normalOut)
+        assertTrue(secondOut > 0)
+    }
 }
