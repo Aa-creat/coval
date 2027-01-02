@@ -21,6 +21,12 @@ public sealed class AudioDriftResampler
         _prevFrame = new short[channels];
     }
 
+    /// <summary>
+    /// Resamples interleaved PCM16 samples into <paramref name="outputInterleaved"/>. Callers should
+    /// size the output buffer with <c>ComputeResampleBufferSamples</c> to avoid truncation; if a smaller
+    /// buffer is supplied, <c>_phase</c> is clamped to at least <c>-1.0</c> so subsequent calls remain
+    /// within bounds.
+    /// </summary>
     public int Resample(ReadOnlySpan<short> inputInterleaved, double ratio, Span<short> outputInterleaved)
     {
         double clampedRatio = Math.Clamp(ratio, MinRatio, MaxRatio);
@@ -59,7 +65,7 @@ public sealed class AudioDriftResampler
             _prevFrame[c] = inputInterleaved[(inFrames - 1) * _channels + c];
         }
         _hasPrev = true;
-        _phase -= inFrames;
+        _phase = Math.Max(_phase - inFrames, -1.0);
         return outFrames * _channels;
     }
 
