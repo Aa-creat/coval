@@ -54,11 +54,23 @@ object AndroidMediaSessionHub {
         _pendingVcamRequest.value = peerId?.let { PendingVcamRequest(it, sessionId, useFront) }
     }
 
-    fun consumePendingVcamRequest() {
-        _pendingVcamRequest.value = null
+    @Volatile private var pendingCastRequestSessionId: String = ""
+
+    fun currentPendingCastSessionId(): String = pendingCastRequestSessionId
+
+    fun setPendingCastRequest(peerId: String?, sessionId: String = "") {
+        pendingCastRequestSessionId = if (peerId.isNullOrBlank()) "" else sessionId
+        _pendingCastRequestPeerId.value = peerId?.takeIf { it.isNotBlank() }
     }
 
-    fun sendVcamResponse(peerId: String, sessionId: String, accepted: Boolean, error: String? = null) {
+    fun consumePendingVcamRequest() {
+        _pendingVcamRequest.value = null
+        dev.coval.app.service.AndroidSynergyHub.getAppContext()?.let { ctx ->
+            runCatching { IncomingMediaRequestNotifier.cancelVirtualCamNotification(ctx) }
+        }
+    }
+
+    fun sendVcamResponse(peerId: String, sessionId: String, accepted: Boolean, error: String? = null, onComplete: (() -> Unit)? = null): Boolean {
         val env = buildSignalEnvelope(
             RtcSignalPayload(
                 sessionId = sessionId.ifBlank { "vcam-${System.nanoTime()}" },
@@ -67,11 +79,32 @@ object AndroidMediaSessionHub {
                 error = error
             )
         )
-        dev.coval.app.service.AndroidSynergyHub.sendRawControl(peerId, env)
+        return dev.coval.app.service.AndroidSynergyHub.sendRawControl(peerId, env, onComplete)
+    }
+
+    fun sendCastResponse(peerId: String, sessionId: String = "", accepted: Boolean, error: String? = null, onComplete: (() -> Unit)? = null): Boolean {
+        val env = buildSignalEnvelope(
+            RtcSignalPayload(
+                sessionId = sessionId.ifBlank { "cast-${System.nanoTime()}" },
+                kind = "cast_resp",
+                accepted = accepted,
+                error = error
+            )
+        )
+        return dev.coval.app.service.AndroidSynergyHub.sendRawControl(peerId, env, onComplete)
+    }
+
+    fun onPeerDisconnected(peerId: String) {
+        if (_pendingCastRequestPeerId.value == peerId) consumePendingCastRequest()
+        if (_pendingVcamRequest.value?.peerId == peerId) consumePendingVcamRequest()
     }
 
     fun consumePendingCastRequest() {
         _pendingCastRequestPeerId.value = null
+        pendingCastRequestSessionId = ""
+        dev.coval.app.service.AndroidSynergyHub.getAppContext()?.let { ctx ->
+            runCatching { IncomingMediaRequestNotifier.cancelScreenCastNotification(ctx) }
+        }
     }
 
     @Volatile private var activeCastEngine: AndroidScreenCastEngine? = null
@@ -179,7 +212,11 @@ object AndroidMediaSessionHub {
 
         when (kind) {
             "cast_request" -> {
+                pendingCastRequestSessionId = sessionId
                 _pendingCastRequestPeerId.value = peerId
+                dev.coval.app.service.AndroidSynergyHub.getAppContext()?.let { ctx ->
+                    runCatching { IncomingMediaRequestNotifier.notifyScreenCastRequest(ctx, peerId, sessionId) }
+                }
             }
             "vcam_start" -> {
                 // Explicit consent flow: NEVER auto-start Camera2 silently.
@@ -188,7 +225,11 @@ object AndroidMediaSessionHub {
                 } else {
                     payload.optString("windowId", "back") == "front"
                 }
-                _pendingVcamRequest.value = PendingVcamRequest(peerId, sessionId, useFront)
+                val req = PendingVcamRequest(peerId, sessionId, useFront)
+                _pendingVcamRequest.value = req
+                dev.coval.app.service.AndroidSynergyHub.getAppContext()?.let { ctx ->
+                    runCatching { IncomingMediaRequestNotifier.notifyVirtualCamRequest(ctx, req) }
+                }
             }
             "vcam_switch_facing" -> {
                 if (!_isVirtualCamActive.value) return
@@ -214,6 +255,9 @@ object AndroidMediaSessionHub {
                 _isVirtualCamActive.value = false
                 _vcamStopTick.value = _vcamStopTick.value + 1L
                 val ctx = dev.coval.app.service.AndroidSynergyHub.getAppContext()
+                if (ctx != null) {
+                    runCatching { IncomingMediaRequestNotifier.cancelVirtualCamNotification(ctx) }
+                }
                 if (ctx != null && dev.coval.app.service.MediaCastForegroundService.isRunning) {
                     runCatching {
                         ctx.startService(
