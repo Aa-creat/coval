@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Coval.Core.Security;
 
 namespace Coval.Core.Doorbell;
 
@@ -66,6 +67,27 @@ public sealed class EdgeBrowserEnrollClient : IDisposable
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(deviceIdentityKey);
+        using var provider = new EcdsaP256IdentityKeyProvider(deviceIdentityKey, ownsKey: false);
+        return await CompleteAsync(
+            baseUrl: baseUrl,
+            authorizationCode: authorizationCode,
+            codeVerifier: codeVerifier,
+            redirectUri: redirectUri,
+            deviceIdentity: provider,
+            deviceLabel: deviceLabel,
+            ct: ct).ConfigureAwait(false);
+    }
+
+    public async Task<EdgeEnrollOutcome> CompleteAsync(
+        string baseUrl,
+        string authorizationCode,
+        string codeVerifier,
+        string redirectUri,
+        IIdentityKeyProvider deviceIdentity,
+        string? deviceLabel = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(deviceIdentity);
         if (string.IsNullOrWhiteSpace(authorizationCode))
             throw new ArgumentException("Authorization code must not be empty.", nameof(authorizationCode));
         if (!EdgeAccessAuthFlow.IsValidCodeVerifier(codeVerifier))
@@ -74,8 +96,8 @@ public sealed class EdgeBrowserEnrollClient : IDisposable
             throw new ArgumentException("Redirect URI is not allowed.", nameof(redirectUri));
 
         Uri endpoint = BuildEndpointUrl(baseUrl, CompletePath);
-        EdgeEnrollmentRequest signed = EdgeEnrollmentCodec.CreateEs256EnrollRequest(
-            deviceIdentityKey,
+        EdgeEnrollmentRequest signed = EdgeEnrollmentCodec.CreateEnrollRequest(
+            deviceIdentity,
             _clockMs());
 
         var payload = new EdgeBrowserEnrollRequest(

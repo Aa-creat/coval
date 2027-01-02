@@ -90,6 +90,37 @@ object EdgeEnrollmentCodec {
     ): ByteArray = buildEnrollTranscriptString(deviceId, alg, timestampMs, nonceHex, spkiBytes)
         .toByteArray(Charsets.UTF_8)
 
+    fun createEnrollRequest(
+        identity: IdentityKeyProvider,
+        timestampMs: Long,
+        nonceHex: String? = null,
+    ): EdgeEnrollmentRequest {
+        val alg = identity.wireAlgorithm
+        require(isSupportedAlgorithm(alg)) { "Unsupported enrollment algorithm: $alg" }
+        val spkiBytes = identity.exportSubjectPublicKeyInfo()
+        val deviceId = computeDeviceIdFromSpki(spkiBytes)
+        require(deviceId == identity.deviceId) { "Identity provider deviceId does not match SHA-256(SPKI)." }
+        val resolvedNonce = if (nonceHex.isNullOrEmpty()) {
+            val bytes = ByteArray(16)
+            secureRandom.nextBytes(bytes)
+            toLowerHex(bytes)
+        } else {
+            nonceHex.lowercase()
+        }
+        val transcript = buildEnrollTranscriptBytes(deviceId, alg, timestampMs, resolvedNonce, spkiBytes)
+        val rawSig = identity.signData(transcript)
+        require(rawSig.isNotEmpty()) { "Identity provider returned an empty enrollment PoP signature." }
+
+        return EdgeEnrollmentRequest(
+            deviceId = deviceId,
+            alg = alg,
+            devicePubKeyB64 = Base64.getEncoder().encodeToString(spkiBytes),
+            timestampMs = timestampMs,
+            nonceHex = resolvedNonce,
+            popSignatureB64Url = base64UrlEncode(rawSig),
+        )
+    }
+
     fun createEs256EnrollRequest(
         keyPair: KeyPair,
         timestampMs: Long,
@@ -106,30 +137,11 @@ object EdgeEnrollmentCodec {
         privateKey: PrivateKey,
         timestampMs: Long,
         nonceHex: String? = null
-    ): EdgeEnrollmentRequest {
-        val deviceId = computeDeviceIdFromSpki(spkiBytes)
-        val resolvedNonce = if (nonceHex.isNullOrEmpty()) {
-            val bytes = ByteArray(16)
-            secureRandom.nextBytes(bytes)
-            toLowerHex(bytes)
-        } else {
-            nonceHex.lowercase()
-        }
-        val transcript = buildEnrollTranscriptBytes(deviceId, ALG_ES256, timestampMs, resolvedNonce, spkiBytes)
-        val signer = Signature.getInstance("SHA256withECDSA")
-        signer.initSign(privateKey)
-        signer.update(transcript)
-        val rawSig = derToIeeeP1363(signer.sign(), 32)
-
-        return EdgeEnrollmentRequest(
-            deviceId = deviceId,
-            alg = ALG_ES256,
-            devicePubKeyB64 = Base64.getEncoder().encodeToString(spkiBytes),
-            timestampMs = timestampMs,
-            nonceHex = resolvedNonce,
-            popSignatureB64Url = base64UrlEncode(rawSig)
-        )
-    }
+    ): EdgeEnrollmentRequest = createEnrollRequest(
+        identity = PrivateKeyEs256IdentityKeyProvider(privateKey, spkiBytes),
+        timestampMs = timestampMs,
+        nonceHex = nonceHex,
+    )
 
     fun verifyEnrollRequest(
         request: EdgeEnrollmentRequest?,

@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Coval.Core.Security;
 
 namespace Coval.Core.Doorbell;
 
@@ -81,28 +82,47 @@ public static class EdgeEnrollmentCodec
         ReadOnlySpan<byte> spkiBytes) =>
         Encoding.UTF8.GetBytes(BuildEnrollTranscriptString(deviceId, alg, timestampMs, nonceHex, spkiBytes));
 
+    public static EdgeEnrollmentRequest CreateEnrollRequest(
+        IIdentityKeyProvider identity,
+        long timestampMs,
+        string? nonceHex = null)
+    {
+        ArgumentNullException.ThrowIfNull(identity);
+        string alg = identity.WireAlgorithm;
+        if (!IsSupportedAlgorithm(alg))
+            throw new ArgumentException($"Unsupported enrollment algorithm: {alg}", nameof(identity));
+
+        byte[] spkiBytes = identity.ExportSubjectPublicKeyInfo();
+        string deviceId = ComputeDeviceIdFromSpki(spkiBytes);
+        if (!string.Equals(deviceId, identity.DeviceId, StringComparison.Ordinal))
+            throw new ArgumentException("Identity provider DeviceId does not match SHA-256(SPKI).", nameof(identity));
+
+        string resolvedNonce = string.IsNullOrEmpty(nonceHex)
+            ? Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant()
+            : nonceHex.ToLowerInvariant();
+
+        byte[] transcript = BuildEnrollTranscriptBytes(deviceId, alg, timestampMs, resolvedNonce, spkiBytes);
+        byte[] sig = identity.SignData(transcript);
+        if (sig is null || sig.Length == 0)
+            throw new CryptographicException("Identity provider returned an empty enrollment PoP signature.");
+
+        return new EdgeEnrollmentRequest(
+            DeviceId: deviceId,
+            Alg: alg,
+            DevicePubKeyB64: Convert.ToBase64String(spkiBytes),
+            TimestampMs: timestampMs,
+            NonceHex: resolvedNonce,
+            PopSignatureB64Url: Base64UrlEncode(sig));
+    }
+
     public static EdgeEnrollmentRequest CreateEs256EnrollRequest(
         ECDsa key,
         long timestampMs,
         string? nonceHex = null)
     {
         ArgumentNullException.ThrowIfNull(key);
-        byte[] spkiBytes = key.ExportSubjectPublicKeyInfo();
-        string deviceId = ComputeDeviceIdFromSpki(spkiBytes);
-        string resolvedNonce = string.IsNullOrEmpty(nonceHex)
-            ? Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant()
-            : nonceHex.ToLowerInvariant();
-
-        byte[] transcript = BuildEnrollTranscriptBytes(deviceId, AlgEs256, timestampMs, resolvedNonce, spkiBytes);
-        byte[] sig = key.SignData(transcript, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
-
-        return new EdgeEnrollmentRequest(
-            DeviceId: deviceId,
-            Alg: AlgEs256,
-            DevicePubKeyB64: Convert.ToBase64String(spkiBytes),
-            TimestampMs: timestampMs,
-            NonceHex: resolvedNonce,
-            PopSignatureB64Url: Base64UrlEncode(sig));
+        using var provider = new EcdsaP256IdentityKeyProvider(key, ownsKey: false);
+        return CreateEnrollRequest(provider, timestampMs, nonceHex);
     }
 
     public static EdgeEnrollmentVerifyResult VerifyEnrollRequest(

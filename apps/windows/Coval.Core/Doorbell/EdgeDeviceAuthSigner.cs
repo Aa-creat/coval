@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using Coval.Core.Security;
 
 namespace Coval.Core.Doorbell;
 
@@ -107,6 +108,39 @@ public static class EdgeDeviceAuthSigner
             $"{TranscriptPrefix}\n{method}\n{path}\n{deviceId}\n{alg}\n{timestampMs}\n{nonceHex}\n{bodyHash}");
     }
 
+    public static EdgeDeviceRequestHeaders Sign(
+        IIdentityKeyProvider identity,
+        string method,
+        string path,
+        ReadOnlySpan<byte> body,
+        long timestampMs,
+        string? nonceHex = null)
+    {
+        ArgumentNullException.ThrowIfNull(identity);
+        string alg = identity.WireAlgorithm;
+        if (!EdgeEnrollmentCodec.IsSupportedAlgorithm(alg))
+            throw new ArgumentException($"Unsupported algorithm: {alg}", nameof(identity));
+
+        byte[] spki = identity.ExportSubjectPublicKeyInfo();
+        string deviceId = EdgeEnrollmentCodec.ComputeDeviceIdFromSpki(spki);
+        if (!string.Equals(deviceId, identity.DeviceId, StringComparison.Ordinal))
+            throw new ArgumentException("Identity provider DeviceId does not match SHA-256(SPKI).", nameof(identity));
+
+        string nonce = nonceHex ?? GenerateNonceHex();
+        string canonical = BuildCanonicalString(
+            method, path, deviceId, alg, timestampMs, nonce, body);
+        byte[] sig = identity.SignData(Encoding.UTF8.GetBytes(canonical));
+        if (sig is null || sig.Length == 0)
+            throw new CryptographicException("Identity provider returned an empty PoP request signature.");
+
+        return new EdgeDeviceRequestHeaders(
+            deviceId,
+            alg,
+            timestampMs,
+            nonce,
+            ToBase64Url(sig));
+    }
+
     public static EdgeDeviceRequestHeaders SignEs256(
         ECDsa key,
         string method,
@@ -116,21 +150,8 @@ public static class EdgeDeviceAuthSigner
         string? nonceHex = null)
     {
         ArgumentNullException.ThrowIfNull(key);
-        byte[] spki = key.ExportSubjectPublicKeyInfo();
-        string deviceId = EdgeEnrollmentCodec.ComputeDeviceIdFromSpki(spki);
-        string nonce = nonceHex ?? GenerateNonceHex();
-        string canonical = BuildCanonicalString(
-            method, path, deviceId, EdgeEnrollmentCodec.AlgEs256, timestampMs, nonce, body);
-        byte[] sig = key.SignData(
-            Encoding.UTF8.GetBytes(canonical),
-            HashAlgorithmName.SHA256,
-            DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
-        return new EdgeDeviceRequestHeaders(
-            deviceId,
-            EdgeEnrollmentCodec.AlgEs256,
-            timestampMs,
-            nonce,
-            ToBase64Url(sig));
+        using var provider = new EcdsaP256IdentityKeyProvider(key, ownsKey: false);
+        return Sign(provider, method, path, body, timestampMs, nonceHex);
     }
 
     public static EdgeDeviceAuthVerifyResult Verify(
