@@ -200,7 +200,7 @@ object AndroidQuickPairRuntime {
                 if (latestCfg.accountEmail != subject || !latestCfg.isDeviceEnrolled) {
                     runCatching { EdgeRelayConfigStore.save(ctx, latestCfg.copy(accountEmail = subject, isDeviceEnrolled = true)) }
                 }
-            } else if (sameServer && result.directory.statusCode in setOf(401, 403) && latestCfg.isDeviceEnrolled) {
+            } else if (sameServer && latestCfg.isDeviceEnrolled && ((result.directory.statusCode == 401 && result.directory.error == "device_not_enrolled") || (result.directory.statusCode == 403 && result.directory.error == "device_revoked"))) {
                 runCatching { EdgeRelayConfigStore.save(ctx, latestCfg.copy(isDeviceEnrolled = false)) }
             }
 
