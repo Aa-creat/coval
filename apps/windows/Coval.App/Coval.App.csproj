@@ -15,7 +15,6 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\coval.ico</ApplicationIcon>
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
-    <SatelliteResourceLanguages>zh-Hans;zh-CN;en-US</SatelliteResourceLanguages>
   </PropertyGroup>
 
   <ItemGroup>
@@ -44,14 +43,4 @@
     <ProjectReference Include="..\Coval.Platform.Windows\Coval.Platform.Windows.csproj" />
     <ProjectReference Include="..\Coval.Capabilities\Coval.Capabilities.csproj" />
   </ItemGroup>
-
-  <Target Name="PruneUnusedWinAppSdkLocales" AfterTargets="Build;Publish">
-    <ItemGroup>
-      <_LocaleResourceFiles Include="$(OutDir)**\*.mui;$(OutDir)**\*.resources.dll" Condition="Exists('$(OutDir)')" />
-      <_LocaleResourceFiles Include="$(PublishDir)**\*.mui;$(PublishDir)**\*.resources.dll" Condition="'$(PublishDir)' != '' And Exists('$(PublishDir)')" />
-      <_LocaleDirsToRemove Include="@(_LocaleResourceFiles->'%(RootDir)%(Directory)')"
-                           Condition="'%(RecursiveDir)' != '' And $([System.Text.RegularExpressions.Regex]::IsMatch('%(RootDir)%(Directory)', '(?i)[\\/][a-z]{2,3}(-[a-z0-9]{2,8}){0,2}[\\/]$')) And !$([System.Text.RegularExpressions.Regex]::IsMatch('%(RootDir)%(Directory)', '(?i)[\\/](zh-CN|zh-Hans|en-US|app|bin|x64|win-x64|publish)[\\/]$'))" />
-    </ItemGroup>
-    <RemoveDir Directories="@(_LocaleDirsToRemove)" />
-  </Target>
 </Project>
