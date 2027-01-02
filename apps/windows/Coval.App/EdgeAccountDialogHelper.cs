@@ -114,6 +114,11 @@ internal static class EdgeAccountDialogHelper
                 EdgeRelaySettings latest = EdgeSettingsStore.Load();
                 string? pfxPath = EdgeDoorbellClient.ResolveClientCertPath(AppLocalState.GetDataDir());
                 EdgeRequestPopSigner? popSigner = WindowsQuickPairRuntime.CreateOptionalPopSigner();
+                if (popSigner is null && string.IsNullOrWhiteSpace(latest.IssueToken))
+                {
+                    statusText.Text = "本机尚未完成账号登录绑定，请先点击下方「一键浏览器登录授权」后再测试连通。";
+                    return;
+                }
                 using EdgeDoorbellClient client = EdgeDoorbellClient.CreateWithOptionalPfx(pfxPath, popSigner: popSigner, popCacheIdentity: WindowsQuickPairRuntime.ActiveDeviceId);
                 (bool ok, int code) = await client.CheckHealthDetailedAsync(uri!, latest.IssueToken);
                 statusText.Text = ok

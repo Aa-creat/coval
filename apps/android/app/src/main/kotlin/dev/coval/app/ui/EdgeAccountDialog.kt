@@ -184,6 +184,10 @@ fun EdgeAccountDialog(onDismiss: () -> Unit) {
                                 statusText = "请先填写有效的 https:// 服务地址"
                                 return@OutlinedButton
                             }
+                            if (!qpState.isDeviceEnrolled && savedToken.isBlank()) {
+                                statusText = "本机尚未完成账号登录绑定，请先点击下方「一键浏览器登录授权」后再测试连接。"
+                                return@OutlinedButton
+                            }
                             busy = true
                             statusText = "正在测试连接…"
                             scope.launch {
