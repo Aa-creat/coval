@@ -5,7 +5,6 @@ export type MlDsaAlgorithm = "ML-DSA-65" | "ML-DSA-87";
 
 interface MlDsaSpec {
   readonly alg: MlDsaAlgorithm;
-  readonly oidBytes: Uint8Array;
   readonly spkiPrefix: Uint8Array;
   readonly rawPublicKeyBytes: number;
   readonly spkiTotalBytes: number;
@@ -21,24 +20,24 @@ interface MlDsaSpec {
 const ML_DSA_65_OID = new Uint8Array([0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12]);
 const ML_DSA_87_OID = new Uint8Array([0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x13]);
 
-const ML_DSA_65_SPKI_PREFIX = new Uint8Array([
-  0x30, 0x82, 0x07, 0xb2, // SEQUENCE (1970 bytes)
-  0x30, 0x0b, // SEQUENCE (11 bytes) — AlgorithmIdentifier
-  0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12, // OID 2.16.840.1.101.3.4.3.18
-  0x03, 0x82, 0x07, 0xa1, 0x00, // BIT STRING (1953 bytes, 0 unused bits)
-]);
+function buildMlDsaSpkiPrefix(oid: Uint8Array, rawPublicKeyBytes: number): Uint8Array {
+  const algSeqLen = 2 + oid.byteLength;
+  const bitStringLen = 1 + rawPublicKeyBytes;
+  const outerSeqLen = 2 + algSeqLen + 4 + bitStringLen;
+  return new Uint8Array([
+    0x30, 0x82, (outerSeqLen >> 8) & 0xff, outerSeqLen & 0xff,
+    0x30, algSeqLen,
+    0x06, oid.byteLength, ...oid,
+    0x03, 0x82, (bitStringLen >> 8) & 0xff, bitStringLen & 0xff, 0x00,
+  ]);
+}
 
-const ML_DSA_87_SPKI_PREFIX = new Uint8Array([
-  0x30, 0x82, 0x0a, 0x32, // SEQUENCE (2610 bytes)
-  0x30, 0x0b, // SEQUENCE (11 bytes) — AlgorithmIdentifier
-  0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x13, // OID 2.16.840.1.101.3.4.3.19
-  0x03, 0x82, 0x0a, 0x21, 0x00, // BIT STRING (2593 bytes, 0 unused bits)
-]);
+const ML_DSA_65_SPKI_PREFIX = buildMlDsaSpkiPrefix(ML_DSA_65_OID, 1952);
+const ML_DSA_87_SPKI_PREFIX = buildMlDsaSpkiPrefix(ML_DSA_87_OID, 2592);
 
 const ML_DSA_SPECS: Record<MlDsaAlgorithm, MlDsaSpec> = {
   "ML-DSA-65": {
     alg: "ML-DSA-65",
-    oidBytes: ML_DSA_65_OID,
     spkiPrefix: ML_DSA_65_SPKI_PREFIX,
     rawPublicKeyBytes: 1952,
     spkiTotalBytes: ML_DSA_65_SPKI_PREFIX.byteLength + 1952,
@@ -47,7 +46,6 @@ const ML_DSA_SPECS: Record<MlDsaAlgorithm, MlDsaSpec> = {
   },
   "ML-DSA-87": {
     alg: "ML-DSA-87",
-    oidBytes: ML_DSA_87_OID,
     spkiPrefix: ML_DSA_87_SPKI_PREFIX,
     rawPublicKeyBytes: 2592,
     spkiTotalBytes: ML_DSA_87_SPKI_PREFIX.byteLength + 2592,
