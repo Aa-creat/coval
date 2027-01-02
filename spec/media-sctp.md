@@ -62,6 +62,18 @@ Windows 与 Android 双端发送器与注入器必须严格遵循以下单一 `I
 | `heartbeat` | — | 按键或拖拽按住期间每 `250ms` 发送一次保活心跳；接收端 `800ms` 超时触发死人开关自动释放 |
 | `release_all` | — | 紧急释放所有按住的按键与鼠标按钮 |
 
+### 2.5 同端口 `"CVMD"` 二进制媒体流帧格式（含 Opus 音频复用）
+局域网/USB mTLS（端口 `47820`）复用同端口 `"CVMD"` 魔数头后的连续定长帧头 `[4B payloadLen BE][1B flags][2B width BE][2B height BE][8B captureMonoUs BE][payload]`：
+
+| `flags` 位掩码 | 语义 | `width` / `height` 约定 |
+| :--- | :--- | :--- |
+| `0x30` (`CodecMask`) | 视频编码器：`0x00` H.264、`0x10` HEVC、`0x20` AV1（配合 `0x01` IDR / `0x02` CSD） | 视频宽 / 高（像素） |
+| `0x40` (`FlagVirtualCamNv12`) | 手机虚拟摄像头 NV12 原始帧 | 宽 / 高（像素） |
+| `0x08` (`FlagAudioOpus`) | **20 ms 48 kHz 立体声 Opus 压缩音频帧**（`OPUS_APPLICATION_RESTRICTED_LOWDELAY`，64 kbps，启用带内 FEC 与 5% 丢包预期；相比裸 PCM16 节省约 24 倍带宽） | `width = sampleRate`（默认 `48000`），`height = channels`（`1` 或 `2`） |
+| `0x80` (`FlagAudioPcm`) | 兼容/兜底未压缩 16-bit 小端交错 PCM 音频帧（仅在原生 `libopus` 不可用或旧端通信时使用） | `width = sampleRate`，`height = channels` |
+
+接收端必须同时支持解码 `FlagAudioOpus`（`0x08`，经本机 `libopus` 解码为 PCM16 后送入 `AudioDriftResampler` 晶振漂移同步播放）与回退 `FlagAudioPcm`（`0x80`）。
+
 ---
 
 ## 3. 免提权双防 LPE 虚拟摄像头握手协议（`Coval.VirtualCamSource.dll`）

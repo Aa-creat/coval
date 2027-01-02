@@ -5,6 +5,7 @@ using Coval.Core.Security;
 using Coval.Core.Session;
 using Coval.Core.Transport;
 using Coval.Platform.Windows;
+using Coval.Transport.WebRtc;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -88,6 +89,7 @@ internal static class Phase3MediaUiHelper
         int lastW = 0, lastH = 0;
         byte lastCodec = 0xFF;
         using var audioPlayer = new WindowsAudioPlaybackEngine { IsMuted = _incomingAudioMuted };
+        using var opusDecoder = new CvmdAudioOpusDecoder();
         try
         {
             while (!ct.IsCancellationRequested)
@@ -97,7 +99,10 @@ internal static class Phase3MediaUiHelper
                 if (CvmdStreamProtocol.IsAudioFrame(frame.Value.Flags))
                 {
                     audioPlayer.IsMuted = _incomingAudioMuted;
-                    audioPlayer.EnqueuePcm16(frame.Value.Payload, frame.Value.Width, frame.Value.Height, frame.Value.CaptureMonoUs);
+                    byte[] pcm = frame.Value.Payload;
+                    if (CvmdStreamProtocol.IsAudioOpusFrame(frame.Value.Flags)
+                        && !opusDecoder.TryDecodeToPcm16Bytes(frame.Value.Payload, frame.Value.Width, frame.Value.Height, out pcm)) continue;
+                    audioPlayer.EnqueuePcm16(pcm, frame.Value.Width, frame.Value.Height, frame.Value.CaptureMonoUs);
                     continue;
                 }
                 if (CvmdStreamProtocol.IsVirtualCamFrame(frame.Value.Flags))

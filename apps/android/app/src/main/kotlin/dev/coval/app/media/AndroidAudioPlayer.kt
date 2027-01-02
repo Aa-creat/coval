@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.SystemClock
 import dev.coval.core.media.AudioClockDriftController
 import dev.coval.core.media.AudioDriftResampler
+import dev.coval.core.media.OpusAudioDecoderSession
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -17,6 +18,7 @@ import java.nio.ByteOrder
 class AndroidAudioPlayer(private val peerId: String) {
     private val lock = Any()
     private val clockDrift = AudioClockDriftController()
+    private val opusDecoder = OpusAudioDecoderSession()
     private var track: AudioTrack? = null
     private var resampler: AudioDriftResampler? = null
     private var configuredRate = 0
@@ -35,7 +37,14 @@ class AndroidAudioPlayer(private val peerId: String) {
 
     private val listener: (CvmdVideoFrame) -> Unit = { frame ->
         if (!released && !muted && frame.peerId == peerId && frame.payload.isNotEmpty()) {
-            playPcm16(frame.payload, frame.width, frame.height, frame.captureMonoUs)
+            val pcm = if (CvmdMediaTransport.isAudioOpusFrame(frame.flags)) {
+                opusDecoder.decodeToPcm16Bytes(frame.payload, frame.width, frame.height)
+            } else {
+                frame.payload
+            }
+            if (pcm != null && pcm.isNotEmpty()) {
+                playPcm16(pcm, frame.width, frame.height, frame.captureMonoUs)
+            }
         }
     }
 
@@ -148,6 +157,7 @@ class AndroidAudioPlayer(private val peerId: String) {
         if (released) return
         released = true
         CvmdMediaTransport.removeAudioListener(listener)
+        opusDecoder.close()
         synchronized(lock) { releaseTrackLocked() }
     }
 

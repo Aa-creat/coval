@@ -103,4 +103,15 @@ object CovalRtcNative {
         outPacket: ByteArray
     ): Int
     external fun nativeOpusDestroyEncoder(encoderHandle: Long)
+
+    external fun nativeOpusCreateDecoder(sampleRate: Int, channels: Int): Long
+    external fun nativeOpusDecodePcm16(
+        decoderHandle: Long,
+        packet: ByteArray?,
+        packetLen: Int,
+        outPcm: ShortArray,
+        maxFrameSamplesPerChannel: Int,
+        decodeFec: Boolean
+    ): Int
+    external fun nativeOpusDestroyDecoder(decoderHandle: Long)
 }

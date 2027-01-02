@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Coval.Core\Coval.Core.csproj" />
+    <ProjectReference Include="..\Coval.Transport.WebRtc\Coval.Transport.WebRtc.csproj" />
     <InternalsVisibleTo Include="Coval.Core.Tests" />
   </ItemGroup>
 </Project>

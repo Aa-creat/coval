@@ -59,6 +59,7 @@ FetchContent_MakeAvailable(libdatachannel)
 
 add_library(coval_rtc SHARED
     coval_rtc_jni.cpp
+    coval_opus_jni.cpp
 )
 
 target_include_directories(coval_rtc PRIVATE

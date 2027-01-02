@@ -5,6 +5,7 @@ using Coval.Core.Media;
 using Coval.Core.Security;
 using Coval.Core.Session;
 using Coval.Core.Transport;
+using Coval.Transport.WebRtc;
 
 namespace Coval.Platform.Windows;
 
@@ -45,6 +46,7 @@ public sealed partial class WindowsScreenCastSender : IDisposable
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
     private WindowsAudioLoopbackCapture? _audioCapture;
+    private CvmdAudioOpusEncoder? _opusEncoder;
     private readonly ReaderWriterLockSlim _handleLock = new();
     private nint _encHandle;
     private int _maxLongEdge;
@@ -152,10 +154,17 @@ public sealed partial class WindowsScreenCastSender : IDisposable
 
             if (_enableAudio)
             {
+                _opusEncoder = CvmdAudioOpusEncoder.TryCreate();
                 _audioCapture = new WindowsAudioLoopbackCapture((pcm, sr, ch, monoUs) =>
                 {
                     while (_audioQueue.Count >= 16) _audioQueue.TryDequeue(out _);
-                    _audioQueue.Enqueue(CvmdStreamProtocol.CreateAudioPcmFrame(sr, ch, monoUs, pcm));
+                    CvmdVideoFrame audioFrame = _opusEncoder is not null
+                        && sr == _opusEncoder.SampleRate
+                        && ch == _opusEncoder.Channels
+                        && _opusEncoder.TryEncodePcm16Bytes(pcm, out byte[] opusPacket)
+                            ? CvmdStreamProtocol.CreateAudioOpusFrame(sr, ch, monoUs, opusPacket)
+                            : CvmdStreamProtocol.CreateAudioPcmFrame(sr, ch, monoUs, pcm);
+                    _audioQueue.Enqueue(audioFrame);
                 });
                 _audioCapture.Start();
             }
@@ -227,6 +236,8 @@ public sealed partial class WindowsScreenCastSender : IDisposable
         {
             _audioCapture?.Dispose();
             _audioCapture = null;
+            _opusEncoder?.Dispose();
+            _opusEncoder = null;
             while (_audioQueue.TryDequeue(out _)) { }
             nint toDestroy;
             _handleLock.EnterWriteLock();

@@ -36,6 +36,7 @@ data class CvmdVideoFrame(
 object CvmdMediaTransport {
     private val MAGIC = CvmdWireCodec.MAGIC_BYTES
     const val FLAG_AUDIO_PCM = 0x80
+    const val FLAG_AUDIO_OPUS = 0x08
     const val FLAG_VIRTUAL_CAM_NV12 = 0x40
     const val FLAG_VIRTUAL_MIC_PCM = 0x04
     const val OWNER_SCREEN_CAST = "screen_cast"
@@ -51,7 +52,11 @@ object CvmdMediaTransport {
         @Volatile var senderThread: Thread? = null
     }
 
-    fun isAudioFrame(flags: Int): Boolean = (flags and FLAG_AUDIO_PCM) != 0
+    fun isAudioFrame(flags: Int): Boolean = (flags and (FLAG_AUDIO_PCM or FLAG_AUDIO_OPUS)) != 0
+
+    fun isAudioOpusFrame(flags: Int): Boolean = (flags and FLAG_AUDIO_OPUS) != 0
+
+    fun isAudioPcmFrame(flags: Int): Boolean = (flags and FLAG_AUDIO_PCM) != 0 && (flags and FLAG_AUDIO_OPUS) == 0
 
     fun isVirtualCamOrMic(flags: Int): Boolean =
         (flags and (FLAG_VIRTUAL_CAM_NV12 or FLAG_VIRTUAL_MIC_PCM)) != 0

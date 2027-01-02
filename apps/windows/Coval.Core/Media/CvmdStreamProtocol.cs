@@ -22,13 +22,18 @@ public static class CvmdStreamProtocol
     public const byte CodecHevc = 0x10;
     public const byte CodecAv1 = 0x20;
     public const byte FlagAudioPcm = 0x80;
+    public const byte FlagAudioOpus = 0x08;
     public const byte FlagVirtualCamNv12 = 0x40;
     public const byte FlagVirtualMicPcm = 0x04;
     public static readonly byte[] MagicBytes = "CVMD"u8.ToArray();
 
     public static byte GetCodecFlag(byte flags) => (byte)(flags & CodecMask);
 
-    public static bool IsAudioFrame(byte flags) => (flags & FlagAudioPcm) != 0;
+    public static bool IsAudioFrame(byte flags) => (flags & (FlagAudioPcm | FlagAudioOpus)) != 0;
+
+    public static bool IsAudioOpusFrame(byte flags) => (flags & FlagAudioOpus) != 0;
+
+    public static bool IsAudioPcmFrame(byte flags) => (flags & FlagAudioPcm) != 0 && (flags & FlagAudioOpus) == 0;
 
     public static bool IsVirtualCamFrame(byte flags) => (flags & FlagVirtualCamNv12) != 0;
 
@@ -41,6 +46,14 @@ public static class CvmdStreamProtocol
             Math.Clamp(channels, 1, 2),
             captureMonoUs,
             pcm16Bytes);
+
+    public static CvmdVideoFrame CreateAudioOpusFrame(int sampleRate, int channels, long captureMonoUs, byte[] opusPacketBytes) =>
+        new(
+            FlagAudioOpus,
+            Math.Clamp(sampleRate, 8000, 65535),
+            Math.Clamp(channels, 1, 2),
+            captureMonoUs,
+            opusPacketBytes);
 
     public static CvmdVideoFrame CreateVirtualCamNv12Frame(int width, int height, long captureMonoUs, byte[] nv12Bytes) =>
         new(
