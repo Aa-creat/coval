@@ -14,6 +14,12 @@
     </PackageReference>
   </ItemGroup>
   <ItemGroup>
+    <Content Include="..\build-native\datachannel.dll" Link="datachannel.dll" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\build-native\datachannel.dll')" />
+    <Content Include="..\build-native\Release\datachannel.dll" Link="datachannel.dll" CopyToOutputDirectory="PreserveNewest" Condition="!Exists('..\build-native\datachannel.dll') And Exists('..\build-native\Release\datachannel.dll')" />
+    <Content Include="..\build-native\opus.dll" Link="opus.dll" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\build-native\opus.dll')" />
+    <Content Include="..\build-native\Release\opus.dll" Link="opus.dll" CopyToOutputDirectory="PreserveNewest" Condition="!Exists('..\build-native\opus.dll') And Exists('..\build-native\Release\opus.dll')" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\Coval.Core\Coval.Core.csproj" />
     <ProjectReference Include="..\Coval.Transport.WebRtc\Coval.Transport.WebRtc.csproj" />
     <ProjectReference Include="..\Coval.Capabilities\Coval.Capabilities.csproj" />
