@@ -90,6 +90,29 @@ class EdgeDeviceKeyRotationOrchestrator(
         label: String? = null,
         reason: String? = null,
         onPeerRotationSigned: ((IdentityRotationPayload) -> Unit)? = null,
+    ): EdgeRotateDeviceOutcome = rotate(
+        baseUrl = baseUrl,
+        oldKey = PrivateKeyEs256IdentityKeyProvider(oldPrivateKey, oldSpkiBytes),
+        stageNewKey = {
+            val (newPrivateKey, newSpkiBytes) = stageNewKey()
+            PrivateKeyEs256IdentityKeyProvider(newPrivateKey, newSpkiBytes)
+        },
+        commitStagedKey = commitStagedKey,
+        rollbackStagedKey = rollbackStagedKey,
+        label = label,
+        reason = reason,
+        onPeerRotationSigned = onPeerRotationSigned,
+    )
+
+    fun rotate(
+        baseUrl: String,
+        oldKey: IdentityKeyProvider,
+        stageNewKey: () -> IdentityKeyProvider,
+        commitStagedKey: () -> Unit,
+        rollbackStagedKey: () -> Unit,
+        label: String? = null,
+        reason: String? = null,
+        onPeerRotationSigned: ((IdentityRotationPayload) -> Unit)? = null,
     ): EdgeRotateDeviceOutcome {
         if (!inFlight.compareAndSet(false, true)) {
             return EdgeRotateDeviceOutcome(
@@ -102,13 +125,11 @@ class EdgeDeviceKeyRotationOrchestrator(
         var staged = false
         var remoteAccepted = false
         try {
-            val (newPrivateKey, newSpkiBytes) = stageNewKey()
+            val newProvider = stageNewKey()
             staged = true
 
-            val oldProvider = PrivateKeyEs256IdentityKeyProvider(oldPrivateKey, oldSpkiBytes)
-            val newProvider = PrivateKeyEs256IdentityKeyProvider(newPrivateKey, newSpkiBytes)
             val request = EdgeDeviceRotationCodec.createSignedRequest(
-                oldKey = oldProvider,
+                oldKey = oldKey,
                 newKey = newProvider,
                 timestampMs = clockMs(),
                 label = label,
@@ -116,7 +137,7 @@ class EdgeDeviceKeyRotationOrchestrator(
             )
 
             val outerPopSigner: EdgeRequestPopSigner = { method, path, body ->
-                EdgeDeviceAuthSigner.signEs256(oldPrivateKey, oldSpkiBytes, method, path, body, clockMs())
+                EdgeDeviceAuthSigner.sign(oldKey, method, path, body, clockMs())
             }
 
             val outcome = directoryClient.rotateDeviceKey(
@@ -136,7 +157,7 @@ class EdgeDeviceKeyRotationOrchestrator(
                     val nonceBytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
                     val nonceHex = nonceBytes.joinToString("") { "%02x".format(it) }
                     IdentityRotationCoordinator.createSignedRotation(
-                        oldProvider = oldProvider,
+                        oldProvider = oldKey,
                         newProvider = newProvider,
                         issuedAtMs = clockMs(),
                         nonceHex = nonceHex,

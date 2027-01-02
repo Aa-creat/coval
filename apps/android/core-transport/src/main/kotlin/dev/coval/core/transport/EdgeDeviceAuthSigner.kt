@@ -104,6 +104,34 @@ object EdgeDeviceAuthSigner {
         return "$TRANSCRIPT_PREFIX\n$method\n$path\n$deviceId\n$alg\n$timestampMs\n$nonceHex\n$bodyHash"
     }
 
+    fun sign(
+        identity: IdentityKeyProvider,
+        method: String,
+        path: String,
+        body: ByteArray,
+        timestampMs: Long,
+        nonceHex: String? = null,
+    ): EdgeDeviceRequestHeaders {
+        val alg = identity.wireAlgorithm
+        require(EdgeEnrollmentCodec.isSupportedAlgorithm(alg)) { "Unsupported algorithm: $alg" }
+        val spkiBytes = identity.exportSubjectPublicKeyInfo()
+        val deviceId = EdgeEnrollmentCodec.computeDeviceIdFromSpki(spkiBytes)
+        require(deviceId == identity.deviceId) { "Identity provider deviceId does not match SHA-256(SPKI)." }
+        val nonce = nonceHex ?: generateNonceHex()
+        val canonical = buildCanonicalString(
+            method, path, deviceId, alg, timestampMs, nonce, body,
+        )
+        val sig = identity.signData(canonical.toByteArray(Charsets.UTF_8))
+        require(sig.isNotEmpty()) { "Identity provider returned an empty PoP request signature." }
+        return EdgeDeviceRequestHeaders(
+            deviceId = deviceId,
+            alg = alg,
+            timestampMs = timestampMs,
+            nonceHex = nonce,
+            signatureB64Url = Base64.getUrlEncoder().withoutPadding().encodeToString(sig),
+        )
+    }
+
     fun signEs256(
         privateKey: PrivateKey,
         spkiBytes: ByteArray,
@@ -112,24 +140,14 @@ object EdgeDeviceAuthSigner {
         body: ByteArray,
         timestampMs: Long,
         nonceHex: String? = null,
-    ): EdgeDeviceRequestHeaders {
-        val deviceId = EdgeEnrollmentCodec.computeDeviceIdFromSpki(spkiBytes)
-        val nonce = nonceHex ?: generateNonceHex()
-        val canonical = buildCanonicalString(
-            method, path, deviceId, EdgeEnrollmentCodec.ALG_ES256, timestampMs, nonce, body,
-        )
-        val signer = Signature.getInstance("SHA256withECDSA")
-        signer.initSign(privateKey)
-        signer.update(canonical.toByteArray(Charsets.UTF_8))
-        val p1363 = derToIeeeP1363(signer.sign(), 32)
-        return EdgeDeviceRequestHeaders(
-            deviceId = deviceId,
-            alg = EdgeEnrollmentCodec.ALG_ES256,
-            timestampMs = timestampMs,
-            nonceHex = nonce,
-            signatureB64Url = Base64.getUrlEncoder().withoutPadding().encodeToString(p1363),
-        )
-    }
+    ): EdgeDeviceRequestHeaders = sign(
+        identity = PrivateKeyEs256IdentityKeyProvider(privateKey, spkiBytes),
+        method = method,
+        path = path,
+        body = body,
+        timestampMs = timestampMs,
+        nonceHex = nonceHex,
+    )
 
     fun verify(
         headers: EdgeDeviceRequestHeaders,

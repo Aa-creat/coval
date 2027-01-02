@@ -35,6 +35,39 @@ public sealed class EdgeDeviceKeyRotationOrchestrator
     {
         ArgumentNullException.ThrowIfNull(oldKey);
         ArgumentNullException.ThrowIfNull(stageNewKey);
+        using var oldProvider = new EcdsaP256IdentityKeyProvider(oldKey, ownsKey: false);
+        return await RotateAsync(
+            baseUrl: baseUrl,
+            oldKey: oldProvider,
+            stageNewKey: () =>
+            {
+                ECDsa stagedKey = stageNewKey()
+                    ?? throw new InvalidOperationException("Staged candidate key must not be null.");
+                return new EcdsaP256IdentityKeyProvider(stagedKey, ownsKey: true);
+            },
+            commitStagedKey: commitStagedKey,
+            rollbackStagedKey: rollbackStagedKey,
+            label: label,
+            reason: reason,
+            ct: ct,
+            onPeerRotationSigned: onPeerRotationSigned,
+            disposeStagedKey: true).ConfigureAwait(false);
+    }
+
+    public async Task<EdgeRotateDeviceOutcome> RotateAsync(
+        string baseUrl,
+        IIdentityKeyProvider oldKey,
+        Func<IIdentityKeyProvider> stageNewKey,
+        Action commitStagedKey,
+        Action rollbackStagedKey,
+        string? label = null,
+        string? reason = null,
+        CancellationToken ct = default,
+        Action<IdentityRotationPayload>? onPeerRotationSigned = null,
+        bool disposeStagedKey = true)
+    {
+        ArgumentNullException.ThrowIfNull(oldKey);
+        ArgumentNullException.ThrowIfNull(stageNewKey);
         ArgumentNullException.ThrowIfNull(commitStagedKey);
         ArgumentNullException.ThrowIfNull(rollbackStagedKey);
 
@@ -48,24 +81,22 @@ public sealed class EdgeDeviceKeyRotationOrchestrator
 
         bool staged = false;
         bool remoteAccepted = false;
-        ECDsa? newKey = null;
+        IIdentityKeyProvider? newKey = null;
         try
         {
             newKey = stageNewKey() ?? throw new InvalidOperationException("Staged candidate key must not be null.");
             staged = true;
 
             long nowMs = _clockMs();
-            using var oldProvider = new EcdsaP256IdentityKeyProvider(oldKey, ownsKey: false);
-            using var newProvider = new EcdsaP256IdentityKeyProvider(newKey, ownsKey: false);
             EdgeRotateDeviceRequest request = EdgeDeviceRotationCodec.CreateSignedRequest(
-                oldKey: oldProvider,
-                newKey: newProvider,
+                oldKey: oldKey,
+                newKey: newKey,
                 timestampMs: nowMs,
                 label: label,
                 reason: reason);
 
             EdgeRequestPopSigner outerPopSigner = (method, path, body) =>
-                EdgeDeviceAuthSigner.SignEs256(oldKey, method, path, body, _clockMs());
+                EdgeDeviceAuthSigner.Sign(oldKey, method, path, body, _clockMs());
 
             EdgeRotateDeviceOutcome outcome = await _directoryClient.RotateDeviceKeyAsync(
                 baseUrl: baseUrl,
@@ -88,8 +119,8 @@ public sealed class EdgeDeviceKeyRotationOrchestrator
                 {
                     string peerNonceHex = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
                     peerRotation = IdentityRotationCoordinator.CreateSignedRotation(
-                        oldProvider: oldProvider,
-                        newProvider: newProvider,
+                        oldProvider: oldKey,
+                        newProvider: newKey,
                         issuedAtMs: _clockMs(),
                         nonceHex: peerNonceHex);
                 }
@@ -123,7 +154,10 @@ public sealed class EdgeDeviceKeyRotationOrchestrator
         }
         finally
         {
-            newKey?.Dispose();
+            if (disposeStagedKey)
+            {
+                newKey?.Dispose();
+            }
             Volatile.Write(ref _inFlight, 0);
         }
     }

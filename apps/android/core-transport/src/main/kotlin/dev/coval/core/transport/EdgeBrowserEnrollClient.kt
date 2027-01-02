@@ -51,6 +51,25 @@ class EdgeBrowserEnrollClient(
         spkiBytes: ByteArray,
         deviceLabel: String? = null,
     ): EdgeDirectoryEnrollOutcome {
+        require(spkiBytes.isNotEmpty()) { "spkiBytes must not be empty." }
+        return complete(
+            baseUrl = baseUrl,
+            authorizationCode = authorizationCode,
+            codeVerifier = codeVerifier,
+            redirectUri = redirectUri,
+            identity = PrivateKeyEs256IdentityKeyProvider(privateKey, spkiBytes),
+            deviceLabel = deviceLabel,
+        )
+    }
+
+    fun complete(
+        baseUrl: String,
+        authorizationCode: String,
+        codeVerifier: String,
+        redirectUri: String,
+        identity: IdentityKeyProvider,
+        deviceLabel: String? = null,
+    ): EdgeDirectoryEnrollOutcome {
         require(authorizationCode.isNotBlank()) { "Authorization code must not be empty." }
         require(EdgeAccessAuthFlow.isValidCodeVerifier(codeVerifier)) {
             "Code verifier does not conform to RFC 7636."
@@ -58,12 +77,10 @@ class EdgeBrowserEnrollClient(
         require(EdgeAccessAuthFlow.isAllowedRedirectUri(redirectUri)) {
             "Redirect URI is not allowed."
         }
-        require(spkiBytes.isNotEmpty()) { "spkiBytes must not be empty." }
 
         val endpoint = buildEndpointUrl(baseUrl, COMPLETE_PATH)
-        val signed = EdgeEnrollmentCodec.createEs256EnrollRequest(
-            spkiBytes = spkiBytes,
-            privateKey = privateKey,
+        val signed = EdgeEnrollmentCodec.createEnrollRequest(
+            identity = identity,
             timestampMs = clockMs(),
         )
         val trimmedLabel = deviceLabel?.trim()?.takeIf { it.isNotEmpty() }
