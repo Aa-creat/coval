@@ -80,61 +80,34 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
     var activePage by rememberSaveable(activePeer?.deviceId) { mutableStateOf(FeatureSecondaryPage.NONE) }
     var activeOverlay by rememberSaveable { mutableStateOf(FeatureOverlayCard.NONE) }
 
-    var rootFolders by remember { mutableStateOf<List<RemoteVfsEntry>>(emptyList()) }
-    var galleryPhotos by remember { mutableStateOf<List<RemoteVfsEntry>>(emptyList()) }
-    var recentFiles by remember { mutableStateOf<List<RemoteVfsEntry>>(emptyList()) }
+    var vfsSummary by remember { mutableStateOf(PeerVfsSummaryState()) }
+    val rootFolders = vfsSummary.rootFolders
+    val galleryPhotos = vfsSummary.galleryPhotos
+    val recentFiles = vfsSummary.recentFiles
 
     LaunchedEffect(activePeer?.deviceId) {
         val peer = activePeer
         if (peer == null) {
-            rootFolders = emptyList(); galleryPhotos = emptyList(); recentFiles = emptyList()
+            vfsSummary = PeerVfsSummaryState()
             return@LaunchedEffect
         }
-        withContext(Dispatchers.IO) {
-            val root = AndroidSynergyHub.requestRemoteVfsListBlocking(peer.deviceId, "/").orEmpty()
-            val dirs = root.filter { it.isDirectory && !it.name.startsWith(".") && !it.name.startsWith("$") }
-            val imgExts = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif")
-            val ignoredRecentExts = setOf("lnk", "url", "ini", "tmp", "db")
-            val photos = buildList {
-                for (path in listOf("/DCIM/Camera", "/DCIM/Screenshots", "/Pictures/Screenshots", "/Pictures")) {
-                    addAll(AndroidSynergyHub.requestRemoteVfsListBlocking(peer.deviceId, path).orEmpty()
-                        .filter { !it.isDirectory && it.name.substringAfterLast('.', "").lowercase() in imgExts })
-                }
-            }.distinctBy { it.posixPath }.sortedByDescending { it.modifiedMs }
-            val recent = buildList {
-                addAll(root.filter { !it.isDirectory && !it.name.startsWith(".") && it.name.substringAfterLast('.', "").lowercase() !in ignoredRecentExts })
-                for (path in listOf("/Download", "/Documents", "/Desktop", "/DCIM/Camera", "/Pictures")) {
-                    addAll(AndroidSynergyHub.requestRemoteVfsListBlocking(peer.deviceId, path).orEmpty()
-                        .filter { !it.isDirectory && !it.name.startsWith(".") && it.name.substringAfterLast('.', "").lowercase() !in ignoredRecentExts })
-                }
-            }.distinctBy { it.posixPath }.sortedByDescending { it.modifiedMs }.take(24)
-            rootFolders = dirs
-            galleryPhotos = photos
-            recentFiles = recent
+        PeerVfsSummaryLoader.loadProgressive(peer.deviceId) { updated ->
+            vfsSummary = updated
         }
     }
 
     val openPeerFiles: () -> Unit = {
         activePeer?.let { p ->
-            if (!openSystemFilesForPeer(context, p.deviceId)) {
-                feedbackBanner = "请打开系统「文件」应用并在侧边栏选择「${p.deviceName}」"
-            }
+            if (!openSystemFilesForPeer(context, p.deviceId)) feedbackBanner = "请打开系统「文件」应用并在侧边栏选择「${p.deviceName}」"
         }
-        Unit
     }
     val openRemoteFile: (RemoteVfsEntry) -> Unit = { entry ->
         activePeer?.let { p ->
-            if (!openRemoteFileDirectly(context, p.deviceId, entry)) {
-                feedbackBanner = "未找到可打开「${entry.name}」的应用"
-            }
+            if (!openRemoteFileDirectly(context, p.deviceId, entry)) feedbackBanner = "未找到可打开「${entry.name}」的应用"
         }
-        Unit
     }
     val openRemoteFolder: (RemoteVfsEntry) -> Unit = { folder ->
-        activePeer?.let { p ->
-            if (!openSystemFolderForPeer(context, p.deviceId, folder.posixPath)) openPeerFiles()
-        }
-        Unit
+        activePeer?.let { p -> if (!openSystemFolderForPeer(context, p.deviceId, folder.posixPath)) openPeerFiles() }
     }
 
     when (activePage) {
@@ -332,14 +305,17 @@ fun FeaturesTab(isExpandedScreen: Boolean = false) {
                 }
             }
 
+            val photosSubtitle = when { activePeer == null -> "未连接设备"; vfsSummary.loadingPhotos -> "正在加载相册..."; else -> "共 ${galleryPhotos.size} 张照片" }
+            val filesSubtitle = when { activePeer == null -> "未连接设备"; vfsSummary.loadingFolders -> "正在加载目录..."; else -> "${rootFolders.size} 个目录" }
+            val recentSubtitle = when { activePeer == null -> "未连接设备"; vfsSummary.loadingRecent -> "正在加载最近文件..."; recentFiles.isEmpty() -> "暂无最近文件"; else -> "${recentFiles.size} 个最近文件" }
             val tileItems = listOf(
-                HubTileSpec("相册", if (activePeer == null) "未连接设备" else "共 ${galleryPhotos.size} 张照片", Icons.Rounded.PhotoLibrary, "进入") {
+                HubTileSpec("相册", photosSubtitle, Icons.Rounded.PhotoLibrary, "进入") {
                     if (activePeer != null) activePage = FeatureSecondaryPage.GALLERY else feedbackBanner = "请先连接设备"
                 },
-                HubTileSpec("文件", if (activePeer == null) "未连接设备" else "${rootFolders.size} 个目录", Icons.Rounded.Folder, "悬浮展开") {
+                HubTileSpec("文件", filesSubtitle, Icons.Rounded.Folder, "悬浮展开") {
                     if (activePeer != null) activeOverlay = FeatureOverlayCard.FILES else feedbackBanner = "请先连接设备"
                 },
-                HubTileSpec("最近", if (recentFiles.isEmpty()) "暂无最近文件" else "${recentFiles.size} 个最近文件", Icons.Rounded.History, "悬浮展开") {
+                HubTileSpec("最近", recentSubtitle, Icons.Rounded.History, "悬浮展开") {
                     activeOverlay = FeatureOverlayCard.RECENT
                 }
             )
