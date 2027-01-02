@@ -29,8 +29,70 @@ export function isDeviceRegistryPublicPath(pathname: string): boolean {
   );
 }
 
+export function isDeviceSelfManagedPath(pathname: string): boolean {
+  return pathname === "/v1/devices" || pathname === "/v1/devices/revoke";
+}
+
 export function isDeviceRotationPath(pathname: string): boolean {
   return pathname === "/v1/devices/rotate";
+}
+
+export function handleVerifiedDeviceRegistryRoute(
+  pathname: string,
+  request: Request,
+  deviceRegistryDo: DeviceRegistryNamespace | undefined,
+  verifiedDevice: VerifiedDeviceIdentity | null,
+  bodyText: string | null,
+): Response | Promise<Response> {
+  const expectedMethod = pathname === "/v1/devices" ? "GET" : "POST";
+  if (request.method !== expectedMethod) {
+    return secureJson({ ok: false, error: "method_not_allowed" }, 405, { Allow: expectedMethod });
+  }
+  if (!deviceRegistryDo) {
+    return secureJson({ error: "device_registry_not_configured" }, 503);
+  }
+  if (!verifiedDevice || !verifiedDevice.subject || !verifiedDevice.deviceId) {
+    return secureJson({ error: "missing_verified_identity" }, 401);
+  }
+  const internalPath =
+    pathname === "/v1/devices"
+      ? "/internal/devices"
+      : pathname === "/v1/devices/revoke"
+        ? "/internal/devices/revoke"
+        : "/internal/devices/rotate";
+  return forwardVerifiedDeviceRegistryRequest(
+    deviceRegistryDo,
+    internalPath,
+    expectedMethod,
+    verifiedDevice,
+    request,
+    bodyText,
+  );
+}
+
+export function forwardVerifiedDeviceRegistryRequest(
+  deviceRegistryDo: DeviceRegistryNamespace,
+  internalPath: "/internal/devices" | "/internal/devices/revoke" | "/internal/devices/rotate",
+  method: "GET" | "POST",
+  verifiedDevice: VerifiedDeviceIdentity,
+  request: Request,
+  bodyText: string | null,
+): Promise<Response> {
+  const sanitizedHeaders = new Headers();
+  sanitizedHeaders.set("X-Coval-Subject", verifiedDevice.subject);
+  sanitizedHeaders.set("X-Coval-Device-Id", verifiedDevice.deviceId);
+  const contentType = request.headers.get("content-type");
+  if (contentType) sanitizedHeaders.set("Content-Type", contentType);
+  const cfIp = request.headers.get("cf-connecting-ip");
+  if (cfIp) sanitizedHeaders.set("CF-Connecting-IP", cfIp);
+  const stub = getNamedDurableObjectStub(deviceRegistryDo, DEVICE_REGISTRY_SHARD);
+  return stub.fetch(
+    new Request(`https://localhost${internalPath}`, {
+      method,
+      headers: sanitizedHeaders,
+      body: method === "POST" ? (bodyText ?? "") : undefined,
+    }),
+  );
 }
 
 function toStandardBase64(bytes: Uint8Array): string {

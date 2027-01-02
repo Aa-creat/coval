@@ -22,9 +22,11 @@ import {
   computeSubjectHashHex,
   DEVICE_REGISTRY_SHARD,
   getNamedDurableObjectStub,
+  handleVerifiedDeviceRegistryRoute,
   hasDevicePopHeaders,
   isDeviceRegistryPublicPath,
   isDeviceRotationPath,
+  isDeviceSelfManagedPath,
   validateDevicePopHeaders,
   verifyDevicePopAuthWithIdentity,
   type VerifiedDeviceIdentity,
@@ -154,7 +156,11 @@ export default {
     const url = new URL(request.url);
 
     // Access-authenticated device enrollment & management routes (handled by DeviceRegistryDO).
-    if (isDeviceRegistryPublicPath(url.pathname)) {
+    // When /v1/devices or /v1/devices/revoke carries per-device PoP headers, fall through to PoP auth.
+    if (
+      isDeviceRegistryPublicPath(url.pathname) &&
+      !(isDeviceSelfManagedPath(url.pathname) && hasDevicePopHeaders(request))
+    ) {
       if (!env.DEVICE_REGISTRY_DO) {
         return secureJson({ error: "device_registry_not_configured" }, 503);
       }
@@ -208,30 +214,13 @@ export default {
       return secureJson({ ok: true }, 200);
     }
 
-    if (isDeviceRotationPath(url.pathname)) {
-      if (request.method !== "POST") {
-        return secureJson({ ok: false, error: "method_not_allowed" }, 405, { Allow: "POST" });
-      }
-      if (!env.DEVICE_REGISTRY_DO) {
-        return secureJson({ error: "device_registry_not_configured" }, 503);
-      }
-      if (!verifiedDevice || !verifiedDevice.subject || !verifiedDevice.deviceId) {
-        return secureJson({ error: "missing_verified_identity" }, 401);
-      }
-      const sanitizedHeaders = new Headers();
-      sanitizedHeaders.set("X-Coval-Subject", verifiedDevice.subject);
-      sanitizedHeaders.set("X-Coval-Device-Id", verifiedDevice.deviceId);
-      const contentType = request.headers.get("content-type");
-      if (contentType) sanitizedHeaders.set("Content-Type", contentType);
-      const cfIp = request.headers.get("cf-connecting-ip");
-      if (cfIp) sanitizedHeaders.set("CF-Connecting-IP", cfIp);
-      const stub = getNamedDurableObjectStub(env.DEVICE_REGISTRY_DO, DEVICE_REGISTRY_SHARD);
-      return stub.fetch(
-        new Request("https://localhost/internal/devices/rotate", {
-          method: "POST",
-          headers: sanitizedHeaders,
-          body: preReadBodyText ?? "",
-        }),
+    if (isDeviceRotationPath(url.pathname) || isDeviceSelfManagedPath(url.pathname)) {
+      return handleVerifiedDeviceRegistryRoute(
+        url.pathname,
+        request,
+        env.DEVICE_REGISTRY_DO,
+        verifiedDevice,
+        preReadBodyText,
       );
     }
 
