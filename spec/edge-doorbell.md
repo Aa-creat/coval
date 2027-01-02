@@ -67,6 +67,7 @@
 - **PoP 签名原文与服务端校验**：
   - 签名原文（UTF-8）：`coval-enroll-v5|{deviceId}|{alg}|{timestampMs}|{nonceHex}|{sha256Hex(spkiBytes)}`；
   - 服务端按 `alg` 使用 `devicePubKeyB64` 解码后的 SPKI 公钥验证 `popSignatureB64Url`（不假设固定 64 字节签名长度），并核对 `deviceId == sha256Hex(spkiBytes)`、`|now - timestampMs| <= 60_000` 及 `nonceHex` 未重放；
+  - **后量子 FIPS 204（ML-DSA-65 / ML-DSA-87）RFC 9881 SPKI 规范**：`DeviceRegistryDO` 生产默认内置 FIPS 204 验签器（`pqc-ml-dsa.ts`），严格校验无参数 DER `AlgorithmIdentifier` 与零未用位 `BIT STRING`：`ML-DSA-65`（OID `2.16.840.1.101.3.4.3.18`，SPKI 1974 字节、原始公钥 1952 字节、签名 3309 字节）与 `ML-DSA-87`（OID `2.16.840.1.101.3.4.3.19`，SPKI 2614 字节、原始公钥 2592 字节、签名 4627 字节），与 Windows `.NET 10 MLDsa` 及 Android JCA 逐字节对齐；
   - **错误码语义**：`401`（缺少或无效 Cloudflare Access JWT）、`400`（请求体畸形、字段缺失或不支持的 `alg`）、`403`（PoP 验签失败或 `deviceId` 与公钥指纹不匹配）、`409`（`nonceHex` 重放或时间戳超窗）。
 - 校验通过后由 Edge 签发可按 `deviceId` 独立吊销的 `DeviceEdgeCert`（含 `alg`、变长公钥与签发方签名）。
 
@@ -106,7 +107,7 @@
 - **双签名原文（UTF-8）**：`coval-device-rotate-v1|{oldDeviceId}|{newDeviceId}|{newAlg}|{timestampMs}|{nonceHex}|{newDeviceId}`。
 - **原子状态迁移与失败语义**：
   1. 校验 `oldDeviceId == 已鉴权设备`、`oldDeviceId != newDeviceId`、`newDeviceId == sha256Hex(newSpkiBytes)`、`|now - timestampMs| <= 60_000` 及 `newDeviceId` 未被占用；
-  2. 分别使用旧公钥与新公钥验证 `oldPopSignatureB64Url` 与 `newPopSignatureB64Url`（支持 `ES256` 原生 WebCrypto 及 `ML-DSA-65`/`ML-DSA-87` 可插拔 `pqcVerifier`）；
+  2. 分别使用旧公钥与新公钥验证 `oldPopSignatureB64Url` 与 `newPopSignatureB64Url`（支持 `ES256` 原生 WebCrypto 及 `ML-DSA-65`/`ML-DSA-87` 生产默认 FIPS 204 验签器，测试可注入覆盖或显式 `null` 禁用）；
   3. 在单次 `enqueueMutation` 事务中将旧设备标记为 `revoked`（保留审计记录且永不复活）并写入新设备记录（继承原 `subject` 与默认 `label`）；持久化失败时内存态完整回滚并返回 `500 storage_persist_failed`；成功后旧密钥立即失效（后续 PoP 请求返回 `403 device_revoked`），新密钥立即可用于全部 Edge 端点。
 
 ### 2.9 浏览器一键登录 PKCE 回调注册（`GET /v1/auth/enroll/start` & `POST /v1/auth/enroll/complete`，#116）
