@@ -127,10 +127,12 @@ object WanAutoDialCoordinator {
                                     }.toString()
                                     if (!existingP2p.sendControl(ping)) existingP2p.close()
                                 } else if (existing == null || !existing.isOpen) {
-                                    if (p2pDialPolicy.canAttempt(p.deviceId, nowMono) && !p2pInFlight.contains(p.deviceId)) {
-                                        pollIncomingOfferAsync(appCtx, p.deviceId)
-                                    } else {
-                                        ensureRelayConnectedAsync(appCtx, p.deviceId, p.deviceName)
+                                    if (!p2pInFlight.contains(p.deviceId)) {
+                                        if (p2pDialPolicy.canAttempt(p.deviceId, nowMono)) {
+                                            pollIncomingOfferAsync(appCtx, p.deviceId)
+                                        } else {
+                                            ensureRelayConnectedAsync(appCtx, p.deviceId, p.deviceName)
+                                        }
                                     }
                                 } else {
                                     anyWanOpen = true

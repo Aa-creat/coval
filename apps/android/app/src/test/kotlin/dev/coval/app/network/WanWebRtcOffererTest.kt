@@ -147,6 +147,13 @@ class WanWebRtcOffererTest {
         assertEquals(original, decoded)
         assertNull(WanSignalCodec.decode("{\"type\":\"offer\",\"sdp\":\"\"}"))
         assertNull(WanSignalCodec.decode("not-json"))
+        assertNull(WanSignalCodec.decode("$encoded trailing"))
+        assertNull(WanSignalCodec.decode("""{"type":"offer","sdp":"v=0","extra":undefined}"""))
+        assertNull(WanSignalCodec.decode("""{"type":"offer","sdp":"v=0","candidates":[invalid]}"""))
+        assertEquals(
+            WanSignalPayload(type = "offer", sdp = "v=0", candidates = emptyList()),
+            WanSignalCodec.decode("""{"type":"offer","sdp":"v=0","extra":null,"candidates":[]}   """)
+        )
     }
 
     @Test

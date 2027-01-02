@@ -36,6 +36,7 @@ object WanSignalCodec {
     fun decode(json: String): WanSignalPayload? {
         val parser = MiniJsonParser(json)
         val root = parser.parseObject() ?: return null
+        if (!parser.isAtEnd()) return null
         val type = root["type"] as? String ?: ""
         val sdp = root["sdp"] as? String ?: ""
         if (sdp.isBlank()) return null
@@ -72,8 +73,15 @@ object WanSignalCodec {
         append('"')
     }
 
+    private val PARSE_ERROR = Any()
+
     private class MiniJsonParser(private val src: String) {
         private var pos = 0
+
+        fun isAtEnd(): Boolean {
+            skipWs()
+            return pos == src.length
+        }
 
         fun parseObject(): Map<String, Any?>? {
             skipWs()
@@ -88,6 +96,7 @@ object WanSignalCodec {
                 if (pos >= src.length || src[pos] != ':') return null
                 pos++
                 val value = parseValue()
+                if (value === PARSE_ERROR) return null
                 map[key] = value
                 skipWs()
                 if (pos < src.length && src[pos] == ',') { pos++; continue }
@@ -104,7 +113,9 @@ object WanSignalCodec {
             skipWs()
             if (pos < src.length && src[pos] == ']') { pos++; return list }
             while (pos < src.length) {
-                list.add(parseValue())
+                val value = parseValue()
+                if (value === PARSE_ERROR) return null
+                list.add(value)
                 skipWs()
                 if (pos < src.length && src[pos] == ',') { pos++; continue }
                 if (pos < src.length && src[pos] == ']') { pos++; return list }
@@ -115,15 +126,15 @@ object WanSignalCodec {
 
         private fun parseValue(): Any? {
             skipWs()
-            if (pos >= src.length) return null
+            if (pos >= src.length) return PARSE_ERROR
             return when (src[pos]) {
-                '{' -> parseObject()
-                '[' -> parseArray()
-                '"' -> parseString()
-                't' -> if (src.startsWith("true", pos)) { pos += 4; true } else null
-                'f' -> if (src.startsWith("false", pos)) { pos += 5; false } else null
-                'n' -> if (src.startsWith("null", pos)) { pos += 4; null } else null
-                else -> parseNumber()
+                '{' -> parseObject() ?: PARSE_ERROR
+                '[' -> parseArray() ?: PARSE_ERROR
+                '"' -> parseString() ?: PARSE_ERROR
+                't' -> if (src.startsWith("true", pos)) { pos += 4; true } else PARSE_ERROR
+                'f' -> if (src.startsWith("false", pos)) { pos += 5; false } else PARSE_ERROR
+                'n' -> if (src.startsWith("null", pos)) { pos += 4; null } else PARSE_ERROR
+                else -> parseNumber() ?: PARSE_ERROR
             }
         }
 
