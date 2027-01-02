@@ -55,6 +55,9 @@ object AndroidSasCoordinator {
                 pairSecretHex = entry.pairSecretHex
             )
         )
+        AndroidTrustStore.appContextOrNull()?.let { ctx ->
+            dev.coval.app.network.IncomingQuickPairNotifier.notifySasIfBackground(ctx, entry.peerName, entry.sasCode)
+        }
     }
 
     fun hasPending(peerId: String): Boolean = pendingSas.containsKey(peerId)
@@ -66,6 +69,7 @@ object AndroidSasCoordinator {
             synchronized(current) { current.closed.set(true) }
             if (LivePeerRegistry.pendingSas?.peerDeviceId == peerId) {
                 LivePeerRegistry.clearSasPrompt()
+                AndroidTrustStore.appContextOrNull()?.let { dev.coval.app.network.IncomingQuickPairNotifier.cancelSas(it) }
             }
         }
     }
@@ -92,6 +96,7 @@ object AndroidSasCoordinator {
             }
         }
         LivePeerRegistry.clearSasPrompt()
+        dev.coval.app.network.IncomingQuickPairNotifier.cancelSas(context)
         LivePeerRegistry.updatePairingState("已确认，等待对方确认「${entry.peerName}」")
         if (shouldSend) {
             val appCtx = context.applicationContext

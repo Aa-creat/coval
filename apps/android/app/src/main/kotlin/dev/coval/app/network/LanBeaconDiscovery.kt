@@ -88,7 +88,9 @@ object LivePeerRegistry {
         connectedIds.add(deviceId)
         peerLinkKinds[deviceId] = linkKind
         lastPairingStatus = status
-        pendingSas = null
+        if (pendingSas?.peerDeviceId == deviceId && !dev.coval.app.service.AndroidSasCoordinator.hasPending(deviceId)) {
+            pendingSas = null
+        }
         notifyChanged()
     }
 

@@ -386,7 +386,7 @@ public sealed class MainHubWindow : Window
                 pairBtn.Click += (_, _) =>
                 {
                     dialog.Hide();
-                    _ = _lanEngine.DialPeerAsync(peer.IpAddress, peer.ControlPort);
+                    _ = _lanEngine.DialPeerAsync(peer.IpAddress, peer.ControlPort, allowRevokedForPairing: true);
                 };
                 Grid.SetColumn(info, 0);
                 Grid.SetColumn(pairBtn, 1);
@@ -427,7 +427,7 @@ public sealed class MainHubWindow : Window
                 string[] parts = manualBox.Text.Trim().Split(':');
                 string host = parts[0].Trim();
                 int port = parts.Length > 1 && int.TryParse(parts[1].Trim(), out int p) ? p : LanHubEngine.DefaultControlPort;
-                if (!string.IsNullOrEmpty(host)) _ = _lanEngine.DialPeerAsync(host, port);
+                if (!string.IsNullOrEmpty(host)) _ = _lanEngine.DialPeerAsync(host, port, allowRevokedForPairing: true);
             }
         }
         catch { }
