@@ -35,6 +35,8 @@ class WanWebRtcSession private constructor(
     private val peerName: String,
     private val pcId: Int,
     @Volatile private var ctrlDcId: Int,
+    private val videoDcId: Int,
+    private val audioDcId: Int,
     private val backoff: WanBackoffScheduler,
     private val onClosed: (String) -> Unit
 ) : Closeable {
@@ -135,6 +137,8 @@ class WanWebRtcSession private constructor(
             runCatching { CovalRtcNative.unregisterDataChannelCallback(dc) }
             runCatching { CovalRtcNative.nativeCloseDataChannel(dc) }
         }
+        if (videoDcId >= 0) runCatching { CovalRtcNative.nativeCloseDataChannel(videoDcId) }
+        if (audioDcId >= 0) runCatching { CovalRtcNative.nativeCloseDataChannel(audioDcId) }
         runCatching { CovalRtcNative.unregisterPeerCallback(pcId) }
         runCatching { CovalRtcNative.nativeClosePeerConnection(pcId) }
         onClosed(peerId)
@@ -145,6 +149,36 @@ class WanWebRtcSession private constructor(
 
     companion object {
         private const val TAG = "CovalWanP2p"
+
+        internal fun activateOpenedSession(
+            peerId: String,
+            peerName: String,
+            pcId: Int,
+            ctrlDcId: Int,
+            videoDcId: Int = -1,
+            audioDcId: Int = -1,
+            earlyMessages: ConcurrentLinkedQueue<ByteArray>,
+            earlyClosed: AtomicBoolean,
+            backoff: WanBackoffScheduler,
+            onClosed: (String) -> Unit
+        ): WanWebRtcSession = WanWebRtcSession(
+            peerId = peerId,
+            peerName = peerName,
+            pcId = pcId,
+            ctrlDcId = ctrlDcId,
+            videoDcId = videoDcId,
+            audioDcId = audioDcId,
+            backoff = backoff,
+            onClosed = onClosed
+        ).also {
+            it.attachCallbacks(earlyMessages, earlyClosed)
+            if (it.isOpen) {
+                if (!UsbHandshakeRunner.hasActiveClient(peerId) && !AndroidPeerServer.hasActiveInbound(peerId)) {
+                    LivePeerRegistry.markConnected(peerId, "已通过 P2P 直连「$peerName」", linkKind = "跨网 P2P")
+                }
+                Log.i(TAG, "P2P WebRTC CONNECTED peer=${peerId.take(8)}")
+            }
+        }
 
         private fun isNativeReady(): Boolean =
             runCatching {
@@ -299,15 +333,16 @@ class WanWebRtcSession private constructor(
                 return null
             }
 
-            return WanWebRtcSession(peerId, peerName, pcId, resolvedDcId, backoff, onClosed).also {
-                it.attachCallbacks(earlyMessages, earlyClosed)
-                if (it.isOpen) {
-                    if (!UsbHandshakeRunner.hasActiveClient(peerId) && !AndroidPeerServer.hasActiveInbound(peerId)) {
-                        LivePeerRegistry.markConnected(peerId, "已通过 P2P 直连「$peerName」", linkKind = "跨网 P2P")
-                    }
-                    Log.i(TAG, "P2P WebRTC CONNECTED peer=${peerId.take(8)}")
-                }
-            }
+            return activateOpenedSession(
+                peerId = peerId,
+                peerName = peerName,
+                pcId = pcId,
+                ctrlDcId = resolvedDcId,
+                earlyMessages = earlyMessages,
+                earlyClosed = earlyClosed,
+                backoff = backoff,
+                onClosed = onClosed
+            )
         }
     }
 }
