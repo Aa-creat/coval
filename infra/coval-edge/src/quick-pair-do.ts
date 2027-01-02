@@ -45,12 +45,14 @@ export class QuickPairDurableObject extends DurableObject<QuickPairEnv> {
     envOrOptions: QuickPairEnv | QuickPairDoOptions = {},
     maybeOptions?: QuickPairDoOptions,
   ) {
+    const isOptionsArg =
+      maybeOptions === undefined &&
+      envOrOptions !== null &&
+      typeof envOrOptions === "object" &&
+      ("nowMs" in envOrOptions || "maxBodyBytes" in envOrOptions);
     const options: QuickPairDoOptions =
-      maybeOptions ??
-      ("nowMs" in envOrOptions || "maxBodyBytes" in envOrOptions
-        ? (envOrOptions as QuickPairDoOptions)
-        : {});
-    super(state as DurableObjectState, (maybeOptions ? envOrOptions : {}) as QuickPairEnv);
+      maybeOptions ?? (isOptionsArg ? (envOrOptions as QuickPairDoOptions) : {});
+    super(state as DurableObjectState, (isOptionsArg ? {} : envOrOptions) as QuickPairEnv);
     this.state = state as QuickPairDoStateLike;
     this.nowMs = options.nowMs ?? (() => Date.now());
     this.maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;

@@ -184,6 +184,13 @@ describe("coval-edge real workerd runtime integration (#126)", () => {
     });
     assert.equal(badRole.status, 400);
     assert.equal(((await badRole.json()) as { error: string }).error, "invalid_role_query");
+
+    const oversized = await worker.fetch(`${ORIGIN}/v1/signal/${RENDEZVOUS_ID}`, {
+      method: "POST",
+      headers: { ...AUTH_HEADER, "Content-Type": "application/json" },
+      body: JSON.stringify({ role: "offer", blob: "A".repeat(16 * 1024 + 1) }),
+    });
+    assert.equal(oversized.status, 413);
   });
 
   it("enforces websocket_required on /v1/relay/{roomId} and fail-closed Access routes on DeviceRegistryDO", async () => {

@@ -265,3 +265,21 @@ test("Worker routes /v1/wake and HTTP /v1/signal/* via Typed RPC without stub.fe
   assert.equal(wsRelayRes.status, 200);
   assert.equal(signalFetchCalls, 2);
 });
+
+test("QuickPairDurableObject forwards env to super(ctx, env) on 2-arg runtime construction", () => {
+  const runtimeEnv = { MARKER: "cf-binding" };
+  const qp = new QuickPairDurableObject(
+    { storage: { setAlarm: async () => {} } },
+    runtimeEnv as unknown as Record<string, never>,
+  );
+  assert.equal((qp as unknown as { env: unknown }).env, runtimeEnv);
+});
+
+test("WakeGateDO.dispatchWake rejects null, array, and non-object payloads with 400", async () => {
+  const gate = new WakeGateDO({ storage: { setAlarm: async () => {} } }, {});
+  for (const invalid of [null, undefined, [], "raw-string", 123]) {
+    const res = await gate.dispatchWake(invalid as never);
+    assert.equal(res.status, 400);
+    assert.equal(res.body.error, "invalid_dispatch_payload");
+  }
+});

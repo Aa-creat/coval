@@ -148,6 +148,9 @@ export class WakeGateDO extends DurableObject<WakeGateEnv> {
 
   private async handleWakePayload(body: Partial<VerifiedWakeDispatchBody>): Promise<WakeDispatchRpcResult> {
     if (
+      !body ||
+      typeof body !== "object" ||
+      Array.isArray(body) ||
       typeof body.fcmToken !== "string" ||
       typeof body.nonceHex !== "string" ||
       typeof body.e2eeDoorbellB64 !== "string"
