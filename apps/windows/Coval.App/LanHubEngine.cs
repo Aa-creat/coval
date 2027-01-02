@@ -285,7 +285,7 @@ internal sealed class LanHubEngine : IDisposable
     {
         string? sasCode = await LanPeerSasHelper.HandleResponderSasAsync(_identity, _sessionMgr, transport, commitEnv, peerName, onFinalized, ct);
         if (sasCode is null) return false;
-        if (!_trustStore.IsTrusted(peerId)) SasVerificationRequested?.Invoke(peerId, peerName, sasCode);
+        SasVerificationRequested?.Invoke(peerId, peerName, sasCode);
         return true;
     }
 
@@ -339,7 +339,7 @@ internal sealed class LanHubEngine : IDisposable
                 long now = MonotonicClock.NowMs();
                 await transport.SendControlAsync(new ControlEnvelope(5, $"pc-ping-{now}", null, now, "ping", firstPing.RootElement.Clone()), connCts.Token);
                 Task heartbeatTask = RunActiveHeartbeatSenderAsync(transport, connCts.Token);
-                await RunControlLoopAsync(transport, peerId, peerName, session.RemoteManifest.Platform, host, port, session.Descriptor.RemoteBootId, myToken, allowSas: false, startHeartbeatImmediately: true, connCts, () => heartbeatTask, async () => { try { await heartbeatTask; } catch { } }, newId => connectedPeerId = newId);
+                await RunControlLoopAsync(transport, peerId, peerName, session.RemoteManifest.Platform, host, port, session.Descriptor.RemoteBootId, myToken, allowSas: true, startHeartbeatImmediately: true, connCts, () => heartbeatTask, async () => { try { await heartbeatTask; } catch { } }, newId => connectedPeerId = newId);
             }
         }
         catch (Exception ex) { if (connectedPeerId is null) SetStatus($"未能连接到 {host}（{ex.GetType().Name}）"); }

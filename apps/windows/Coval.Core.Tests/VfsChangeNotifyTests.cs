@@ -166,8 +166,25 @@ public sealed class VfsChangeNotifyTests
         Assert.Equal(5, fakeFs.ListCallCount);
     }
 
+    [Fact]
+    public void WinFspDeviceVolume_FailedListIsNotCached_AndSubsequentListRecovers()
+    {
+        var fakeFs = new FakeRemoteFsClient { FailFirstCalls = 2 };
+        using var vol = new WinFspDeviceVolume("peer-fail", "Tablet", "Y:", fakeFs);
+
+        Assert.False(vol.TryGetOrFetchDirEntries("\\", "/", out var failedEntries));
+        Assert.Empty(failedEntries);
+        Assert.Equal(2, fakeFs.ListCallCount);
+
+        // Next call must hit remote again (failed empty list was never cached) and succeed.
+        Assert.True(vol.TryGetOrFetchDirEntries("\\", "/", out var recovered));
+        Assert.Single(recovered);
+        Assert.Equal(3, fakeFs.ListCallCount);
+    }
+
     private sealed class FakeRemoteFsClient : IRemoteFsClient
     {
+        public int FailFirstCalls { get; set; }
         public int ListCallCount { get; private set; }
         public List<(string PeerId, string Path)> InvalidatedPaths { get; } = [];
 
@@ -176,6 +193,8 @@ public sealed class VfsChangeNotifyTests
         public Task<VfsListResultPayload?> ListAsync(string peerId, string posixPath, CancellationToken ct = default)
         {
             ListCallCount++;
+            if (ListCallCount <= FailFirstCalls)
+                return Task.FromResult<VfsListResultPayload?>(null);
             return Task.FromResult<VfsListResultPayload?>(new VfsListResultPayload(
                 posixPath,
                 true,

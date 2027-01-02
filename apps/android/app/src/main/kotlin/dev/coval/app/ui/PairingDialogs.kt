@@ -32,7 +32,8 @@ fun AddDeviceDialog(
     onManualHostChange: (String) -> Unit,
     onSelectNearbyPeer: (DiscoveredPeer) -> Unit,
     onConnectManualHost: (String, Int) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    sameAccountSection: @Composable () -> Unit = {}
 ) {
     DisposableEffect(Unit) {
         LivePeerRegistry.setStrangerDiscoveryActive(true)
@@ -99,6 +100,7 @@ fun AddDeviceDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                sameAccountSection()
             }
         },
         confirmButton = {

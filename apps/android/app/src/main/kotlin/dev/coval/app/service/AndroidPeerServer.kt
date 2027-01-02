@@ -191,11 +191,13 @@ class AndroidPeerServer(
                     UsbHandshakeRunner.clearUserDisconnected(peerId)
                     AndroidTrustStore.saveOrUpdate(context, dev.coval.app.security.TrustedPeer(peerId, peerName, remotePlatform, remoteHost, 47820))
                     if (isMobilePeer && UsbHandshakeRunner.hasActiveClient(peerId)) {
-                        if (shouldKeepExistingOutbound(localDeviceId, peerId)) {
-                            // Spec §2.2 / SessionArbitrator: lower deviceId keeps its outbound connection; close duplicate inbound.
+                        val outboundAgeMs = UsbHandshakeRunner.outboundAgeMs(peerId)
+                        val isRecentSimultaneousDial = outboundAgeMs != null && outboundAgeMs in 0..5_000L
+                        if (isRecentSimultaneousDial && shouldKeepExistingOutbound(localDeviceId, peerId)) {
+                            // Spec §2.2 / SessionArbitrator: tie-break only simultaneous dials within 5s.
                             return@use
                         } else {
-                            // Register inbound before closing outbound so outbound finally never wipes CVDT.
+                            // Register inbound before closing stale outbound so outbound finally never wipes CVDT.
                             activeInboundClients.put(peerId, conn)?.let { old -> runCatching { old.close() } }
                             UsbHandshakeRunner.closeOutboundSilently(peerId)
                         }
