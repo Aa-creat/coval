@@ -94,18 +94,33 @@ class WanWebRtcSession private constructor(
         runCatching {
             val env = JSONObject(String(payload, Charsets.UTF_8))
             val type = env.optString("type")
-            if (type == "ping") {
-                val pong = JSONObject().apply {
-                    put("v", 5)
-                    put("id", "p2p-pong-${System.nanoTime()}")
-                    put("replyTo", env.optString("id"))
-                    put("monoMs", SystemClock.elapsedRealtime())
-                    put("type", "pong")
-                    put("payload", JSONObject().put("origin", "android-p2p"))
-                }.toString()
-                sendControl(pong)
-            } else if (type != "pong") {
-                AndroidSynergyHub.handleIncomingControl(peerId, peerName, env, senderFn)
+            val appCtx = dev.coval.app.security.AndroidTrustStore.appContextOrNull()
+            val isTrusted = appCtx?.let { dev.coval.app.security.AndroidTrustStore.isTrusted(it, peerId) } ?: false
+            when (dev.coval.core.transport.WanSessionControlPolicy.classifyInboundEnvelope(type, isTrusted)) {
+                dev.coval.core.transport.WanInboundControlAction.DROP_UNTRUSTED -> close()
+                dev.coval.core.transport.WanInboundControlAction.HANDLE_REMOTE_UNPAIR -> {
+                    appCtx?.let { dev.coval.app.service.AndroidSasCoordinator.handleRemoteUnpair(it, peerId) }
+                    close()
+                }
+                dev.coval.core.transport.WanInboundControlAction.HANDLE_REMOTE_DISCONNECT -> {
+                    UsbHandshakeRunner.markRemoteDisconnected(peerId)
+                    close()
+                }
+                dev.coval.core.transport.WanInboundControlAction.HANDLE_PING -> {
+                    val pong = JSONObject().apply {
+                        put("v", 5)
+                        put("id", "p2p-pong-${System.nanoTime()}")
+                        put("replyTo", env.optString("id"))
+                        put("monoMs", SystemClock.elapsedRealtime())
+                        put("type", "pong")
+                        put("payload", JSONObject().put("origin", "android-p2p"))
+                    }.toString()
+                    sendControl(pong)
+                }
+                dev.coval.core.transport.WanInboundControlAction.IGNORE_PONG -> Unit
+                dev.coval.core.transport.WanInboundControlAction.FORWARD_TO_SYNERGY -> {
+                    AndroidSynergyHub.handleIncomingControl(peerId, peerName, env, senderFn)
+                }
             }
         }
     }

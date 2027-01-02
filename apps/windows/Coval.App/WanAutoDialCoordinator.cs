@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using Coval.Core.Doorbell;
 using Coval.Core.Protocol;
+using Coval.Core.Security;
 using Coval.Core.Session;
 using Coval.Core.Transport;
 using Coval.Platform.Windows;
@@ -94,10 +95,28 @@ internal static class WanAutoDialCoordinator
         return "局域网";
     }
 
+    public static Func<string, bool>? IsPeerTrustedCheck { get; set; }
+    public static Action<string>? OnRemoteUnpairReceived { get; set; }
+
     public static void CloseWanSession(string peerId)
     {
         if (ActiveP2pSessions.TryRemove(peerId, out WanWebRtcSession? p2p)) p2p.Dispose();
         if (ActiveRelays.TryRemove(peerId, out ActiveWanRelay? old)) old.Dispose();
+    }
+
+    public static async Task SendControlAndCloseWanSessionAsync(string peerId, string frameType, string reason)
+    {
+        ControlEnvelope env = WanSessionControlPolicy.BuildPeerControlEnvelope(frameType, reason, MonotonicClock.NowMs());
+        var tasks = new List<Task>(2);
+        if (ActiveP2pSessions.TryGetValue(peerId, out WanWebRtcSession? p2p))
+            tasks.Add(Task.Run(async () => { using var cts = new CancellationTokenSource(800); try { await p2p.SendControlAsync(env, cts.Token).ConfigureAwait(false); } catch { } }));
+        if (ActiveRelays.TryGetValue(peerId, out ActiveWanRelay? relay))
+        {
+            string json = JsonSerializer.Serialize(env, CovalJsonContext.Default.ControlEnvelope);
+            tasks.Add(Task.Run(async () => { using var cts = new CancellationTokenSource(800); try { await SendEncryptedPlaintextAsync(relay, json, cts.Token).ConfigureAwait(false); } catch { } }));
+        }
+        if (tasks.Count > 0) await Task.WhenAll(tasks).ConfigureAwait(false);
+        CloseWanSession(peerId);
     }
 
     public static void CloseAllWanSessions()
@@ -316,7 +335,14 @@ internal static class WanAutoDialCoordinator
                 if (env is null) continue;
                 Volatile.Write(ref relay.LastRxMonoMs, MonotonicClock.NowMs());
 
-                if (!relay.PeerConfirmedOnline)
+                bool isTrusted = IsPeerTrustedCheck?.Invoke(peerId) ?? (AppLocalState.ActiveTrustStore?.IsTrusted(peerId) ?? false);
+                WanInboundControlAction action = WanSessionControlPolicy.ClassifyInboundEnvelope(env.Type, isTrusted);
+                if (action == WanInboundControlAction.DropUntrusted)
+                {
+                    LogWan($"WSS relay dropping frame from untrusted/revoked peer={peerId[..8]}");
+                    return;
+                }
+                if (!relay.PeerConfirmedOnline && action is not (WanInboundControlAction.HandleRemoteUnpair or WanInboundControlAction.HandleRemoteDisconnect))
                 {
                     relay.PeerConfirmedOnline = true;
                     senderRegistered = true;
@@ -325,14 +351,25 @@ internal static class WanAutoDialCoordinator
                     onWanConnected(peerId, peerDisplayName);
                     onStatus($"已跨网连接「{peerDisplayName}」");
                 }
-                if (env.Type == "ping")
+                if (action == WanInboundControlAction.HandlePing)
                 {
                     using JsonDocument pongDoc = JsonDocument.Parse("{\"origin\":\"windows-wan\"}");
                     long nowMs = MonotonicClock.NowMs();
                     string pongJson = JsonSerializer.Serialize(new ControlEnvelope(5, $"wan-pong-{nowMs}", env.Id, nowMs, "pong", pongDoc.RootElement.Clone()), CovalJsonContext.Default.ControlEnvelope);
                     await SendEncryptedPlaintextAsync(relay, pongJson, relay.Cts.Token).ConfigureAwait(false);
                 }
-                else if (env.Type != "pong")
+                else if (action == WanInboundControlAction.HandleRemoteUnpair)
+                {
+                    LogWan($"WSS relay received remote unpair peer={peerId[..8]}");
+                    OnRemoteUnpairReceived?.Invoke(peerId);
+                    return;
+                }
+                else if (action == WanInboundControlAction.HandleRemoteDisconnect)
+                {
+                    LogWan($"WSS relay received remote disconnect peer={peerId[..8]}");
+                    return;
+                }
+                else if (action == WanInboundControlAction.ForwardToSynergy)
                 {
                     await synergyHub.HandleIncomingControlAsync(peerId, peerDisplayName, wanSender, env, relay.Cts.Token).ConfigureAwait(false);
                 }

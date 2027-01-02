@@ -54,6 +54,7 @@ internal sealed class LanHubEngine : IDisposable
         _peerDirectory = new LanPeerDirectory(identity.DeviceId, UiLayoutHelpers.LoadPeerEndpoints(), DefaultControlPort);
         _bleClient = new WindowsBleDoorbellClient(() => _trustStore.ListTrusted().Select(p => p.DeviceId).ToList(), () => IsDeepStandby, () => EdgeSettingsStore.Load().LocalStandbyListenerEnabled, _identity.DeviceId, peerId => WanAutoDialCoordinator.TryDerivePairKey32(_identity.DeviceId, peerId, _trustStore));
         (_localLanIp, _subnetBroadcastIp) = AppLocalState.ResolvePhysicalLanIpv4();
+        WanAutoDialCoordinator.IsPeerTrustedCheck = _trustStore.IsTrusted; WanAutoDialCoordinator.OnRemoteUnpairReceived = HandleRemoteUnpair;
         NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
     }
 
@@ -83,7 +84,7 @@ internal sealed class LanHubEngine : IDisposable
     public async Task DisconnectPeerAsync(string deviceId, string displayName)
     {
         lock (_userDisconnectedPeers) { _userDisconnectedPeers.Add(deviceId); }
-        WanAutoDialCoordinator.CloseWanSession(deviceId);
+        await WanAutoDialCoordinator.SendControlAndCloseWanSessionAsync(deviceId, "disconnect", "user_disconnect");
         await CloseActivePeerLinkAsync(deviceId, sendDisconnectFrame: true);
         _synergyHub.ForceUnmountPeer(deviceId);
         SetStatus($"已断开与「{displayName}」的连接");
@@ -100,11 +101,11 @@ internal sealed class LanHubEngine : IDisposable
     public void OnPeerRevoked(string deviceId, string displayName)
     {
         lock (_userDisconnectedPeers) { _userDisconnectedPeers.Add(deviceId); }
-        WanAutoDialCoordinator.CloseWanSession(deviceId);
+        _ = WanAutoDialCoordinator.SendControlAndCloseWanSessionAsync(deviceId, "unpair", "user_unpair");
         _ = CloseActivePeerLinkAsync(deviceId, sendDisconnectFrame: true, frameType: "unpair", reason: "user_unpair");
-        _synergyHub.ForceUnmountPeer(deviceId);
-        SetStatus($"已取消与「{displayName}」的配对");
+        _synergyHub.ForceUnmountPeer(deviceId); SetStatus($"已取消与「{displayName}」的配对");
     }
+    private void HandleRemoteUnpair(string peerId) { _trustStore.Revoke(peerId); AppLocalState.SaveTrustStore(_trustStore); WanAutoDialCoordinator.CloseWanSession(peerId); _ = CloseActivePeerLinkAsync(peerId, sendDisconnectFrame: false); _synergyHub.ForceUnmountPeer(peerId); StateChanged?.Invoke(); }
 
     private Task CloseActivePeerLinkAsync(string deviceId, bool sendDisconnectFrame, string frameType = "disconnect", string reason = "user_disconnect")
     {
@@ -381,7 +382,7 @@ internal sealed class LanHubEngine : IDisposable
                 if (allowSas && env.Type == "sas_commit") { if (!await HandleSasPairingAsync(transport, env, peerId, peerName, onSasFinalized, connCt)) break; }
                 else if (env.Type == "pairing_confirm") { if (!LanPeerSasHelper.TryAcceptRemotePairingConfirm(peerId, peerName, env, _trustStore, () => AppLocalState.SaveTrustStore(_trustStore))) { await LanPeerSasHelper.RejectLocalSasAsync(peerId, "sas_mismatch"); break; } }
                 else if (env.Type == "pairing_reject") { LanPeerSasHelper.ClearPendingSas(peerId, transport); break; }
-                else if (env.Type == "unpair") { _trustStore.Revoke(peerId); AppLocalState.SaveTrustStore(_trustStore); WanAutoDialCoordinator.CloseWanSession(peerId); _synergyHub.ForceUnmountPeer(peerId); break; }
+                else if (env.Type == "unpair") { HandleRemoteUnpair(peerId); break; }
                 else if (env.Type == PeerCryptoControlHandler.IdentityRotateEnvelopeType && _trustStore.IsTrusted(peerId))
                 {
                     var rot = _sessionMgr.HandleIdentityRotateEnvelope(env, peerId, currentSpkiDer, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), MonotonicClock.NowMs(), () => AppLocalState.SaveTrustStore(_trustStore));

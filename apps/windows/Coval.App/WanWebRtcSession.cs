@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Coval.Core.Doorbell;
 using Coval.Core.Protocol;
+using Coval.Core.Security;
 using Coval.Core.Session;
 using Coval.Core.Transport;
 using Coval.Platform.Windows;
@@ -262,7 +263,7 @@ internal sealed class WanWebRtcSession : IDisposable
         _synergyHub.RegisterWanSender(_peerId, _wanSender);
     }
 
-    private async Task SendControlAsync(ControlEnvelope env, CancellationToken ct)
+    internal async Task SendControlAsync(ControlEnvelope env, CancellationToken ct)
     {
         if (Volatile.Read(ref _disposed) != 0 || !_rtc.IsControlOpen) return;
         byte[] utf8 = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(env, CovalJsonContext.Default.ControlEnvelope));
@@ -293,14 +294,26 @@ internal sealed class WanWebRtcSession : IDisposable
         {
             ControlEnvelope? env = JsonSerializer.Deserialize(payload, CovalJsonContext.Default.ControlEnvelope);
             if (env is null) return;
-            if (env.Type == "ping")
+            bool isTrusted = WanAutoDialCoordinator.IsPeerTrustedCheck?.Invoke(_peerId) ?? (AppLocalState.ActiveTrustStore?.IsTrusted(_peerId) ?? false);
+            WanInboundControlAction action = WanSessionControlPolicy.ClassifyInboundEnvelope(env.Type, isTrusted);
+            if (action == WanInboundControlAction.DropUntrusted) { NotifyClosed(); return; }
+            if (action == WanInboundControlAction.HandlePing)
             {
                 using JsonDocument pongDoc = JsonDocument.Parse("{\"origin\":\"windows-p2p\"}");
                 long nowMs = MonotonicClock.NowMs();
                 var pong = new ControlEnvelope(5, $"p2p-pong-{nowMs}", env.Id, nowMs, "pong", pongDoc.RootElement.Clone());
                 _ = SendControlAsync(pong, _cts.Token);
             }
-            else if (env.Type != "pong")
+            else if (action == WanInboundControlAction.HandleRemoteUnpair)
+            {
+                WanAutoDialCoordinator.OnRemoteUnpairReceived?.Invoke(_peerId);
+                NotifyClosed();
+            }
+            else if (action == WanInboundControlAction.HandleRemoteDisconnect)
+            {
+                NotifyClosed();
+            }
+            else if (action == WanInboundControlAction.ForwardToSynergy)
             {
                 _ = _synergyHub.HandleIncomingControlAsync(_peerId, _peerDisplayName, _wanSender, env, _cts.Token);
             }

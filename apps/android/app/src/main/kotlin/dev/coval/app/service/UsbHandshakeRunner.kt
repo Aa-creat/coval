@@ -103,7 +103,7 @@ object UsbHandshakeRunner {
     private fun disconnectOrUnpair(peerDeviceId: String, frameType: String, reason: String) {
         userDisconnectedPeers.add(peerDeviceId)
         AndroidSasCoordinator.clearPending(peerDeviceId)
-        dev.coval.app.network.WanAutoDialCoordinator.closeRelay(peerDeviceId)
+        dev.coval.app.network.WanAutoDialCoordinator.sendControlAndCloseRelay(peerDeviceId, frameType, reason)
         CvdtDataClientPool.unregisterEndpoint(peerDeviceId)
         val outbound = activeClients.remove(peerDeviceId)
         executor.execute {
