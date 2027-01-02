@@ -38,6 +38,14 @@ add_library(Coval.ScreenEnc SHARED
 target_compile_definitions(Coval.ScreenEnc PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(Coval.ScreenEnc PRIVATE ole32 gdi32 user32 d3d11 dxgi mfplat mfuuid wmcodecdspuuid)
 
+# Pure C++ /MT thin GUI launcher (keeps root directory clean: Coval.exe + app/)
+add_executable(Coval WIN32
+    launcher/CovalLauncher.cpp
+    launcher/CovalLauncher.rc
+)
+target_compile_definitions(Coval PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(Coval PRIVATE user32)
+
 # 2. libopus 1.6.1 (shared opus.dll /MT, 48 kHz stereo 20ms In-band FEC, pinned SHA-256)
 # Declared before MbedTLS so opus never inherits MbedTLS-only include dirs or user-config macros.
 set(OPUS_BUILD_SHARED_LIBRARY ON CACHE BOOL "" FORCE)
