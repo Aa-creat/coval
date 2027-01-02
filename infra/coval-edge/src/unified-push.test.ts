@@ -39,8 +39,13 @@ test("parseSafeUnifiedPushEndpoint accepts public HTTPS UnifiedPush URLs and rej
   assert.equal(isUnifiedPushToken(`unifiedpush:${sampleEndpoint}`), true);
   assert.equal(isUnifiedPushToken("fcm-opaque-device-token-1234"), false);
 
+  const validPort443 = parseSafeUnifiedPushEndpoint(`${HTTPS}push.coval.test:443/up_coval_test_topic`);
+  assert.equal(validPort443.ok, true);
+
   const rejected = [
     `${HTTP}push.coval.test/up_insecure`,
+    `${HTTPS}push.coval.test:8443/up`,
+    `${HTTPS}push.coval.test:8080/up`,
     `${HTTPS}localhost/up`,
     `${HTTPS}sub.localhost/up`,
     `${HTTPS}127.0.0.1/up`,
@@ -66,13 +71,20 @@ test("WakeGateDO dispatches UnifiedPush wake without FCM credentials and enforce
   const { state, alarms } = makeMemoryState();
   const wakeGate = new WakeGateDO(state, {});
 
-  const sentCalls: Array<{ url: string; method: string; headers: Headers; body: Record<string, string> }> = [];
+  const sentCalls: Array<{
+    url: string;
+    method: string;
+    redirect: string | undefined;
+    headers: Headers;
+    body: Record<string, string>;
+  }> = [];
   const origFetch = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     sentCalls.push({
       url,
       method: init?.method ?? "GET",
+      redirect: init?.redirect,
       headers: new Headers(init?.headers),
       body: JSON.parse(String(init?.body ?? "{}")) as Record<string, string>,
     });
@@ -105,6 +117,7 @@ test("WakeGateDO dispatches UnifiedPush wake without FCM credentials and enforce
     assert.equal(sentCalls.length, 1);
     assert.equal(sentCalls[0].url, targetEndpoint);
     assert.equal(sentCalls[0].method, "POST");
+    assert.equal(sentCalls[0].redirect, "manual");
     assert.equal(sentCalls[0].headers.get("ttl"), "60");
     assert.equal(sentCalls[0].headers.get("urgency"), "high");
     assert.equal(sentCalls[0].body.type, "coval_wake_v5");
@@ -139,9 +152,13 @@ test("WakeGateDO does not burn nonce or cooldown when UnifiedPush upstream retur
   let attempt = 0;
 
   const origFetch = globalThis.fetch;
-  globalThis.fetch = (async () => {
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    assert.equal(init?.redirect, "manual");
     attempt++;
     if (attempt === 1) {
+      return new Response("redirect", { status: 302, headers: { Location: `${HTTPS}127.0.0.1/ssrf` } });
+    }
+    if (attempt === 2) {
       return new Response("upstream down", { status: 503 });
     }
     return new Response("ok", { status: 200 });
@@ -149,6 +166,14 @@ test("WakeGateDO does not burn nonce or cooldown when UnifiedPush upstream retur
 
   try {
     const retryEndpoint = `${HTTPS}push.coval.test/up_coval_retry`;
+    const redirectBlocked = await wakeGate.dispatchWake({
+      fcmToken: retryEndpoint,
+      nonceHex: "cc".repeat(16),
+      e2eeDoorbellB64: "AQIDBA==",
+    });
+    assert.equal(redirectBlocked.status, 502);
+    assert.equal(redirectBlocked.body.error, "unifiedpush_delivery_failed");
+
     const first = await wakeGate.dispatchWake({
       fcmToken: retryEndpoint,
       nonceHex: "cc".repeat(16),

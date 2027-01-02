@@ -10,6 +10,7 @@ export interface UnifiedPushEndpointResult {
 
 const UNIFIED_PUSH_PREFIX = "unifiedpush:";
 const MAX_ENDPOINT_LENGTH = 512;
+const UNIFIED_PUSH_TIMEOUT_MS = 5_000;
 const IPV4_LITERAL_RE = /^\d{1,3}(\.\d{1,3}){3}$/;
 const HEX_OR_OCTAL_IP_RE = /^(0x[0-9a-f]+|\d+)$/i;
 
@@ -60,6 +61,9 @@ export function parseSafeUnifiedPushEndpoint(rawToken: string): UnifiedPushEndpo
   }
 
   if (parsed.protocol !== "https:") {
+    return { ok: false, error: "invalid_unifiedpush_endpoint" };
+  }
+  if (parsed.port !== "" && parsed.port !== "443") {
     return { ok: false, error: "invalid_unifiedpush_endpoint" };
   }
   if (parsed.username !== "" || parsed.password !== "") {
@@ -114,9 +118,13 @@ export async function dispatchUnifiedPushWake(
   body: UnifiedPushDispatchBody,
   nowMs: number,
 ): Promise<Response | null> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), UNIFIED_PUSH_TIMEOUT_MS);
   try {
     return await fetch(endpointUrl, {
       method: "POST",
+      redirect: "manual",
+      signal: controller.signal,
       headers: {
         "Content-Type": "application/json; charset=utf-8",
         TTL: "60",
@@ -130,5 +138,7 @@ export async function dispatchUnifiedPushWake(
     });
   } catch {
     return null;
+  } finally {
+    clearTimeout(timeoutId);
   }
 }

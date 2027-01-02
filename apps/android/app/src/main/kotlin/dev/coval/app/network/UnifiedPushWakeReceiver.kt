@@ -7,6 +7,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.security.SecureRandom
 
 /**
  * Local persistence for the active UnifiedPush distributor and HTTPS push endpoint.
@@ -22,8 +24,12 @@ object UnifiedPushRegistrationStore {
     fun getOrCreateToken(context: Context): String {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val existing = prefs.getString(KEY_TOKEN, null)?.trim()
-        if (!existing.isNullOrEmpty()) return existing
-        val token = UnifiedPushProtocol.DEFAULT_INSTANCE_TOKEN
+        if (!existing.isNullOrEmpty() && existing != UnifiedPushProtocol.DEFAULT_INSTANCE_TOKEN) {
+            return existing
+        }
+        val bytes = ByteArray(16)
+        SecureRandom().nextBytes(bytes)
+        val token = bytes.joinToString(separator = "") { "%02x".format(it) }
         prefs.edit().putString(KEY_TOKEN, token).apply()
         return token
     }
@@ -149,7 +155,12 @@ class UnifiedPushWakeReceiver : BroadcastReceiver() {
         val action = intent?.action ?: return
         val expectedToken = UnifiedPushRegistrationStore.getOrCreateToken(context)
         val incomingToken = intent.getStringExtra(UnifiedPushProtocol.EXTRA_TOKEN)?.trim()
-        if (incomingToken != null && incomingToken != expectedToken) {
+        if (incomingToken.isNullOrEmpty() ||
+            !MessageDigest.isEqual(
+                incomingToken.toByteArray(StandardCharsets.UTF_8),
+                expectedToken.toByteArray(StandardCharsets.UTF_8),
+            )
+        ) {
             return
         }
 

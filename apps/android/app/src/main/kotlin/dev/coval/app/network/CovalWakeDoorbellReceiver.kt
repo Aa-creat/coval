@@ -53,8 +53,16 @@ class CovalWakeDoorbellReceiver : BroadcastReceiver() {
             val trustedPeers = AndroidTrustStore.loadAll(context)
             if (trustedPeers.isEmpty()) return false
 
-            val candidateKeys = LinkedHashMap<String, ByteArray>(trustedPeers.size)
-            for (peer in trustedPeers) {
+            val trimmedExplicitPeerId = explicitPeerId?.trim()?.takeIf { it.isNotEmpty() }
+            val filteredPeers = if (trimmedExplicitPeerId != null) {
+                trustedPeers.filter { it.deviceId == trimmedExplicitPeerId }
+            } else {
+                trustedPeers
+            }
+            if (filteredPeers.isEmpty()) return false
+
+            val candidateKeys = LinkedHashMap<String, ByteArray>(filteredPeers.size)
+            for (peer in filteredPeers) {
                 val key = WanAutoDialCoordinator.derivePairKey32OrNull(localId, peer.deviceId, context)
                 if (key != null && key.size == 32) {
                     candidateKeys[peer.deviceId] = key
