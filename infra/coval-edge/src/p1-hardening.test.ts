@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { FcmAccessTokenProvider } from "./fcm-auth.ts";
-import worker, { resetTurnRateLimiterForTests } from "./index.ts";
+import worker, { type Env,  resetTurnRateLimiterForTests } from "./index.ts";
 import { SignalBoxDO } from "./signal-box-do.ts";
 import { WakeGateDO } from "./wake-gate-do.ts";
 
@@ -147,8 +147,8 @@ test("Worker /v1/turn-credentials enforces sliding-window rate limit", async () 
   const env = {
     K_GW_HEX,
     EDGE_ISSUE_TOKEN: ISSUE_TOKEN,
-    WAKE_GATE_DO: noopDo,
-    SIGNAL_BOX_DO: noopDo,
+    WAKE_GATE_DO: noopDo as unknown as Env["WAKE_GATE_DO"],
+    SIGNAL_BOX_DO: noopDo as unknown as Env["SIGNAL_BOX_DO"],
   };
   for (let i = 0; i < 20; i++) {
     const res = await worker.fetch(
@@ -228,8 +228,8 @@ test("Worker /v1/turn-credentials refreshes LRU order for active IPs on capacity
   const env = {
     K_GW_HEX,
     EDGE_ISSUE_TOKEN: ISSUE_TOKEN,
-    WAKE_GATE_DO: noopDo,
-    SIGNAL_BOX_DO: noopDo,
+    WAKE_GATE_DO: noopDo as unknown as Env["WAKE_GATE_DO"],
+    SIGNAL_BOX_DO: noopDo as unknown as Env["SIGNAL_BOX_DO"],
   };
   const hit = (ip: string) =>
     worker.fetch(

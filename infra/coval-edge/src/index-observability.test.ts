@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import worker from "./index.ts";
+import worker, { type Env } from "./index.ts";
 
 const K_GW_HEX = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 const ISSUE_TOKEN = "a".repeat(64);
@@ -18,8 +18,8 @@ test("Worker /v1/turn-credentials emits structured JSON logs on upstream 502 and
     EDGE_ISSUE_TOKEN: ISSUE_TOKEN,
     CF_TURN_KEY_ID: "turn-key-id-secret",
     CF_TURN_API_TOKEN: "turn-api-token-super-secret",
-    WAKE_GATE_DO: {} as DurableObjectNamespace,
-    SIGNAL_BOX_DO: {} as DurableObjectNamespace,
+    WAKE_GATE_DO: {} as Env["WAKE_GATE_DO"],
+    SIGNAL_BOX_DO: {} as Env["SIGNAL_BOX_DO"],
   };
 
   try {
