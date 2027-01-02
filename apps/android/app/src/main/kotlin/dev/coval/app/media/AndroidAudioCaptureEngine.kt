@@ -29,6 +29,7 @@ class AndroidAudioCaptureEngine(
     private val audioSource: Int = MediaRecorder.AudioSource.VOICE_COMMUNICATION,
     private val projection: MediaProjection? = null,
     private val onPacketReady: (ByteArray) -> Unit = {},
+    private val onOpusFrame: ((sampleRate: Int, channels: Int, captureMonoUs: Long, opusBytes: ByteArray) -> Unit)? = null,
     private val onRawPcm16: ((sampleRate: Int, channels: Int, captureMonoUs: Long, pcmBytes: ByteArray) -> Unit)? = null
 ) {
     private val running = AtomicBoolean(false)
@@ -76,25 +77,31 @@ class AndroidAudioCaptureEngine(
                     if (filled < pcm.size || !running.get()) continue
                     val captureUs = SystemClock.elapsedRealtimeNanos() / 1000L
 
-                    if (onRawPcm16 != null) {
-                        val raw = ByteArray(pcm.size * 2)
-                        ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(pcm)
-                        onRawPcm16.invoke(sampleRate, channels, captureUs, raw)
-                    }
-
+                    var sentOpusOverCvmd = false
                     if (encHandle != 0L) {
                         val encodedLen = CovalRtcNative.nativeOpusEncodePcm16(encHandle, pcm, frameSamplesPerChannel, opusOut)
                         if (encodedLen > 0) {
+                            val opusPacket = opusOut.copyOf(encodedLen)
+                            if (onOpusFrame != null) {
+                                onOpusFrame.invoke(sampleRate, channels, captureUs, opusPacket)
+                                sentOpusOverCvmd = true
+                            }
                             val fid = frameSeq.getAndIncrement()
                             val frags = MediaFragmenter.fragment(
                                 streamEpoch = 1,
                                 frameId = fid,
                                 flags = MediaFragmentFlags.OPUS_FEC,
                                 captureMonoUs = captureUs,
-                                payload = opusOut.copyOf(encodedLen)
+                                payload = opusPacket
                             )
                             frags.forEach(onPacketReady)
                         }
+                    }
+
+                    if (!sentOpusOverCvmd && onRawPcm16 != null) {
+                        val raw = ByteArray(pcm.size * 2)
+                        ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(pcm)
+                        onRawPcm16.invoke(sampleRate, channels, captureUs, raw)
                     }
                 }
             } finally {

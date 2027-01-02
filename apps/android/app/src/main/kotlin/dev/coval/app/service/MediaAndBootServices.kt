@@ -332,6 +332,16 @@ class MediaCastForegroundService : Service() {
             dev.coval.app.media.AndroidAudioCaptureEngine(
                 projection = projection,
                 onPacketReady = { pkt -> AndroidMediaSessionHub.sendAudioFragment(peerId, pkt) },
+                onOpusFrame = { sr, ch, ts, opus ->
+                    dev.coval.app.media.CvmdMediaTransport.enqueueFrame(
+                        peerId,
+                        dev.coval.app.media.CvmdMediaTransport.FLAG_AUDIO_OPUS,
+                        sr,
+                        ch,
+                        ts,
+                        opus
+                    )
+                },
                 onRawPcm16 = { sr, ch, ts, raw ->
                     dev.coval.app.media.CvmdMediaTransport.enqueueFrame(
                         peerId,

@@ -6,7 +6,6 @@
 #include <sys/socket.h>
 
 #include <rtc/rtc.h>
-#include <opus.h>
 
 #include <mutex>
 #include <shared_mutex>
@@ -53,8 +52,6 @@ struct CbSnapshot {
     jobject target = nullptr;
     jmethodID mid = nullptr;
 };
-
-struct OpusEncoderHandle { OpusEncoder* enc; int channels; };
 
 inline void ClearJniException(JNIEnv* env) { if (env->ExceptionCheck()) env->ExceptionClear(); }
 
@@ -254,12 +251,6 @@ Java_dev_coval_core_media_CovalRtcNative_nativeRegisterLocalIpNetwork(
     }
 }
 
-extern "C" JNIEXPORT jstring JNICALL
-Java_dev_coval_core_media_CovalRtcNative_nativeOpusVersion(JNIEnv* env, jobject /*thiz*/) {
-    const char* ver = opus_get_version_string();
-    return env->NewStringUTF(ver ? ver : "unknown");
-}
-
 extern "C" JNIEXPORT jint JNICALL
 Java_dev_coval_core_media_CovalRtcNative_nativeCreatePeerConnection(
     JNIEnv* env,
@@ -394,48 +385,4 @@ Java_dev_coval_core_media_CovalRtcNative_nativeClosePeerConnection(
     int rc = rtcClosePeerConnection(pcId);
     rtcDeletePeerConnection(pcId);
     return rc;
-}
-
-extern "C" JNIEXPORT jlong JNICALL
-Java_dev_coval_core_media_CovalRtcNative_nativeOpusCreateEncoder(
-    JNIEnv* /*env*/, jobject /*thiz*/, jint sampleRate, jint channels, jint bitrateBps) {
-    if (channels < 1 || channels > 2) return 0;
-    int err = OPUS_OK;
-    OpusEncoder* enc = opus_encoder_create(sampleRate, channels, OPUS_APPLICATION_RESTRICTED_LOWDELAY, &err);
-    if (!enc || err != OPUS_OK) return 0;
-    opus_encoder_ctl(enc, OPUS_SET_BITRATE(bitrateBps));
-    opus_encoder_ctl(enc, OPUS_SET_INBAND_FEC(1));
-    opus_encoder_ctl(enc, OPUS_SET_PACKET_LOSS_PERC(5));
-    return reinterpret_cast<jlong>(new OpusEncoderHandle{ enc, static_cast<int>(channels) });
-}
-
-extern "C" JNIEXPORT jint JNICALL
-Java_dev_coval_core_media_CovalRtcNative_nativeOpusEncodePcm16(
-    JNIEnv* env, jobject /*thiz*/, jlong encoderHandle, jshortArray pcm, jint frameSamplesPerChannel, jbyteArray outPacket) {
-    if (encoderHandle == 0 || !pcm || !outPacket || frameSamplesPerChannel <= 0) return -1;
-    auto* h = reinterpret_cast<OpusEncoderHandle*>(encoderHandle);
-    jsize outLen = env->GetArrayLength(outPacket);
-    int64_t requiredSamples = static_cast<int64_t>(frameSamplesPerChannel) * h->channels;
-    if (outLen <= 0 || requiredSamples > static_cast<int64_t>(env->GetArrayLength(pcm))) return -1;
-    jshort* pcmPtr = env->GetShortArrayElements(pcm, nullptr);
-    jbyte* outPtr = env->GetByteArrayElements(outPacket, nullptr);
-    if (!pcmPtr || !outPtr) {
-        if (pcmPtr) env->ReleaseShortArrayElements(pcm, pcmPtr, JNI_ABORT);
-        if (outPtr) env->ReleaseByteArrayElements(outPacket, outPtr, JNI_ABORT);
-        return -1;
-    }
-    int encoded = opus_encode(h->enc, reinterpret_cast<const opus_int16*>(pcmPtr), frameSamplesPerChannel, reinterpret_cast<unsigned char*>(outPtr), outLen);
-    env->ReleaseShortArrayElements(pcm, pcmPtr, JNI_ABORT);
-    env->ReleaseByteArrayElements(outPacket, outPtr, 0);
-    return encoded;
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_dev_coval_core_media_CovalRtcNative_nativeOpusDestroyEncoder(
-    JNIEnv* /*env*/, jobject /*thiz*/, jlong encoderHandle) {
-    if (encoderHandle != 0) {
-        auto* h = reinterpret_cast<OpusEncoderHandle*>(encoderHandle);
-        if (h->enc) opus_encoder_destroy(h->enc);
-        delete h;
-    }
 }
