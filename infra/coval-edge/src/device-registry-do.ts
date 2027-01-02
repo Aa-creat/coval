@@ -35,6 +35,7 @@ import {
   executeDeviceRotation,
   parseRotateDevicePayload,
 } from "./device-rotation.ts";
+import { verifyMlDsaSpkiSignature } from "./pqc-ml-dsa.ts";
 import {
   FixedWindowRateLimiter,
   type FixedWindowRateLimiterOptions,
@@ -58,7 +59,7 @@ export interface DeviceRegistryDOOptions {
   nowMs?: () => number;
   jwksCache?: JwksCache;
   fetcher?: FetchLike;
-  pqcVerifier?: PqcPopVerifier;
+  pqcVerifier?: PqcPopVerifier | null;
   storeOptions?: DeviceRegistryOptions;
   enrollRateLimit?: FixedWindowRateLimiterOptions;
   verifyRateLimit?: FixedWindowRateLimiterOptions;
@@ -103,7 +104,7 @@ export class DeviceRegistryDO extends DurableObject<DeviceRegistryEnv> {
     this.nowMs = options.nowMs ?? (() => Date.now());
     this.jwksCache = options.jwksCache;
     this.fetcher = options.fetcher;
-    this.pqcVerifier = options.pqcVerifier;
+    this.pqcVerifier = options.pqcVerifier === undefined ? verifyMlDsaSpkiSignature : (options.pqcVerifier ?? undefined);
     const verifyOpts = options.verifyRateLimit ?? { windowMs: 60_000, maxRequests: 120, maxKeys: 4096 };
     this.enrollLimiter = new FixedWindowRateLimiter(
       options.enrollRateLimit ?? { windowMs: 60_000, maxRequests: 20, maxKeys: 2048 },
