@@ -5,7 +5,7 @@ import {
   sealWakeTicket,
   secureJson,
 } from "./crypto.ts";
-import { verifyWakeCallerProof } from "./wake-proof.ts";
+import { parseOptionalWakeProofAlg, verifyWakeCallerProof } from "./wake-proof.ts";
 import { DeviceRegistryDO } from "./device-registry-do.ts";
 import { verifyEdgeMtlsClientAuth } from "./mtls-guard.ts";
 import { QuickPairDurableObject } from "./quick-pair-do.ts";
@@ -64,6 +64,7 @@ interface TicketIssueBody {
   fcmToken: string;
   targetDeviceId: string;
   callerAuthPubHash: string;
+  callerAuthAlg?: unknown;
   ttlSec?: unknown;
 }
 
@@ -297,12 +298,16 @@ export default {
         rawTtl = body.ttlSec;
       }
 
+      const algCheck = parseOptionalWakeProofAlg(body.callerAuthAlg);
+      if (!algCheck.ok) return secureJson({ error: "unsupported_algorithm" }, 400);
+
       const ttlSec = Math.min(Math.max(Math.floor(rawTtl), 60), MAX_TTL_SEC);
       const expMs = Date.now() + ttlSec * 1000;
       const wakeTicket = await sealWakeTicket(env.K_GW_HEX, {
         fcmToken: body.fcmToken,
         targetDeviceId: body.targetDeviceId.toLowerCase(),
         callerAuthPubHash: body.callerAuthPubHash.toLowerCase(),
+        ...(algCheck.alg !== undefined ? { callerAuthAlg: algCheck.alg } : {}),
         expMs,
       });
 
@@ -364,9 +369,7 @@ export default {
       if (
         (body.alg !== undefined && typeof body.alg !== "string") ||
         (body.callerPubKeyB64 !== undefined && typeof body.callerPubKeyB64 !== "string")
-      ) {
-        return secureJson({ error: "invalid_request_fields" }, 400);
-      }
+      ) return secureJson({ error: "invalid_request_fields" }, 400);
 
       const proofResult = await verifyWakeCallerProof({
         callerAuthPubHash: ticket.callerAuthPubHash,
@@ -374,12 +377,11 @@ export default {
         timestampMs: body.timestampMs,
         nonceHex: body.nonceHex.toLowerCase(),
         callerProofHex: body.callerProofHex,
+        expectedAlg: ticket.callerAuthAlg,
         alg: body.alg,
         callerPubKeyB64: body.callerPubKeyB64,
       });
-      if (!proofResult.ok) {
-        return secureJson({ error: proofResult.error ?? "forbidden" }, proofResult.status);
-      }
+      if (!proofResult.ok) return secureJson({ error: proofResult.error ?? "forbidden" }, proofResult.status);
 
       const stub = getNamedDurableObjectStub(env.WAKE_GATE_DO, normalizedTarget);
       const wakePayload: VerifiedWakeDispatchBody = {
@@ -391,13 +393,7 @@ export default {
         const rpcRes = await stub.dispatchWake(wakePayload);
         return secureJson(rpcRes.body, rpcRes.status, rpcRes.headers);
       }
-      return stub.fetch(
-        new Request(request.url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(wakePayload),
-        }),
-      );
+      return stub.fetch(new Request(request.url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(wakePayload) }));
     }
 
     if (url.pathname.startsWith("/v1/relay/")) {

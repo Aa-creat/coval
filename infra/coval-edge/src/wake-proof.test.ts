@@ -139,6 +139,7 @@ describe("wake-proof (POST /v1/wake algorithm agility: HMAC-SHA256, ES256, ML-DS
       fcmToken: "fcm-token-pqc-test",
       targetDeviceId: TARGET_DEVICE_ID,
       callerAuthPubHash: callerHash,
+      callerAuthAlg: "ML-DSA-87",
       expMs: now + 300_000,
     });
     const msg = TEXT_ENCODER.encode(buildWakeTranscript(TARGET_DEVICE_ID, now, NONCE_HEX, "ML-DSA-87"));
@@ -161,6 +162,32 @@ describe("wake-proof (POST /v1/wake algorithm agility: HMAC-SHA256, ES256, ML-DS
       } as unknown as Env["WAKE_GATE_DO"],
       SIGNAL_BOX_DO: {} as Env["SIGNAL_BOX_DO"],
     } as Env;
+
+    // Downgrade attack: forging HMAC-SHA256 with the public SPKI hash must be rejected on an ML-DSA-87 ticket.
+    const forgedHmac = await computeCallerProofHex(callerHash, TARGET_DEVICE_ID, now, NONCE_HEX);
+    for (const downgradeAlg of [undefined, "HMAC-SHA256"] as const) {
+      const downgradeRes = await worker.fetch(
+        new Request("https://localhost/v1/wake", {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer test-bearer-token",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            targetDeviceId: TARGET_DEVICE_ID,
+            wakeTicket,
+            timestampMs: now,
+            nonceHex: NONCE_HEX,
+            ...(downgradeAlg !== undefined ? { alg: downgradeAlg } : {}),
+            callerProofHex: forgedHmac,
+            e2eeDoorbellB64: "AQIDBAUGBwg=",
+          }),
+        }),
+        env,
+      );
+      assert.equal(downgradeRes.status, 403);
+      assert.equal(dispatched, false);
+    }
 
     const payloadJson = JSON.stringify({
       targetDeviceId: TARGET_DEVICE_ID,
@@ -187,5 +214,81 @@ describe("wake-proof (POST /v1/wake algorithm agility: HMAC-SHA256, ES256, ML-DS
     );
     assert.equal(res.status, 200);
     assert.equal(dispatched, true);
+  });
+
+  it("binds callerAuthAlg in POST /v1/ticket/issue and blocks HMAC downgrade on ES256 tickets", async () => {
+    const kp = (await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"],
+    )) as CryptoKeyPair;
+    const spki = new Uint8Array((await crypto.subtle.exportKey("spki", kp.publicKey)) as ArrayBuffer);
+    const callerHash = await sha256Hex(spki);
+
+    const env = {
+      K_GW_HEX,
+      EDGE_ISSUE_TOKEN: "test-bearer-token",
+      WAKE_GATE_DO: {} as Env["WAKE_GATE_DO"],
+      SIGNAL_BOX_DO: {} as Env["SIGNAL_BOX_DO"],
+    } as Env;
+
+    const badAlgRes = await worker.fetch(
+      new Request("https://localhost/v1/ticket/issue", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer test-bearer-token",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          fcmToken: "fcm-token-es256",
+          targetDeviceId: TARGET_DEVICE_ID,
+          callerAuthPubHash: callerHash,
+          callerAuthAlg: "RS256",
+        }),
+      }),
+      env,
+    );
+    assert.equal(badAlgRes.status, 400);
+
+    const issueRes = await worker.fetch(
+      new Request("https://localhost/v1/ticket/issue", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer test-bearer-token",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          fcmToken: "fcm-token-es256",
+          targetDeviceId: TARGET_DEVICE_ID,
+          callerAuthPubHash: callerHash,
+          callerAuthAlg: "ES256",
+        }),
+      }),
+      env,
+    );
+    assert.equal(issueRes.status, 200);
+    const { wakeTicket } = (await issueRes.json()) as { wakeTicket: string };
+
+    const now = Date.now();
+    const forgedHmac = await computeCallerProofHex(callerHash, TARGET_DEVICE_ID, now, NONCE_HEX);
+    const downgradeRes = await worker.fetch(
+      new Request("https://localhost/v1/wake", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer test-bearer-token",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          targetDeviceId: TARGET_DEVICE_ID,
+          wakeTicket,
+          timestampMs: now,
+          nonceHex: NONCE_HEX,
+          callerProofHex: forgedHmac,
+          e2eeDoorbellB64: "AQIDBAUGBwg=",
+        }),
+      }),
+      env,
+    );
+    assert.equal(downgradeRes.status, 403);
   });
 });

@@ -16,12 +16,21 @@ export const SUPPORTED_WAKE_ALGS = new Set<string>([
   "ML-DSA-87",
 ]);
 
+export function parseOptionalWakeProofAlg(
+  raw: unknown,
+): { ok: true; alg?: WakeProofAlg } | { ok: false } {
+  if (raw === undefined) return { ok: true };
+  if (typeof raw !== "string" || !SUPPORTED_WAKE_ALGS.has(raw)) return { ok: false };
+  return { ok: true, alg: raw as WakeProofAlg };
+}
+
 export interface WakeProofVerifyParams {
   callerAuthPubHash: string;
   targetDeviceId: string;
   timestampMs: number;
   nonceHex: string;
   callerProofHex: string;
+  expectedAlg?: string;
   alg?: string;
   callerPubKeyB64?: string;
 }
@@ -53,6 +62,11 @@ export async function verifyWakeCallerProof(
   const alg = params.alg === undefined ? "HMAC-SHA256" : params.alg;
   if (!SUPPORTED_WAKE_ALGS.has(alg)) {
     return { ok: false, status: 400, error: "unsupported_algorithm" };
+  }
+  if (params.expectedAlg !== undefined) {
+    if (!SUPPORTED_WAKE_ALGS.has(params.expectedAlg) || alg !== params.expectedAlg) {
+      return { ok: false, status: 403, error: "forbidden" };
+    }
   }
 
   if (alg === "HMAC-SHA256") {
