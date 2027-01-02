@@ -97,7 +97,7 @@ internal static class Phase3MediaUiHelper
                 if (CvmdStreamProtocol.IsAudioFrame(frame.Value.Flags))
                 {
                     audioPlayer.IsMuted = _incomingAudioMuted;
-                    audioPlayer.EnqueuePcm16(frame.Value.Payload, frame.Value.Width, frame.Value.Height);
+                    audioPlayer.EnqueuePcm16(frame.Value.Payload, frame.Value.Width, frame.Value.Height, frame.Value.CaptureMonoUs);
                     continue;
                 }
                 if (CvmdStreamProtocol.IsVirtualCamFrame(frame.Value.Flags))

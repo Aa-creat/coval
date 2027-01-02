@@ -1,12 +1,13 @@
 using System.Buffers;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Coval.Core.Media;
 
 namespace Coval.Platform.Windows;
 
 /// <summary>
-/// Zero-reflection Win32 waveOut PCM16 low-latency playback engine with +/-0.3% AudioDriftResampler
-/// clock drift compensation for incoming screencast audio streams.
+/// Zero-reflection Win32 waveOut PCM16 low-latency playback engine with MinRttClockSync-driven
+/// +/-0.3% AudioDriftResampler clock drift compensation for incoming screencast audio streams.
 /// </summary>
 public sealed unsafe partial class WindowsAudioPlaybackEngine : IDisposable
 {
@@ -14,9 +15,11 @@ public sealed unsafe partial class WindowsAudioPlaybackEngine : IDisposable
     private const uint WhdrDone = 0x00000001;
     private const uint WhdrPrepared = 0x00000002;
     private const int RingSize = 8;
+    private const int TargetQueuedChunks = 3;
     private const int MaxResidentScratchSamples = 16_384;
 
     private readonly object _lock = new();
+    private readonly AudioClockDriftController _clockDrift = new();
     private nint _hWaveOut;
     private int _sampleRate;
     private int _channels;
@@ -34,6 +37,8 @@ public sealed unsafe partial class WindowsAudioPlaybackEngine : IDisposable
         get => _muted;
         set => _muted = value;
     }
+
+    public double LastResampleRatio => _clockDrift.LastResampleRatio;
 
     public static int AlignPcm16ByteLength(int byteLength, int channels)
     {
@@ -55,7 +60,7 @@ public sealed unsafe partial class WindowsAudioPlaybackEngine : IDisposable
         return (int)maxFramesD * channels;
     }
 
-    public void EnqueuePcm16(ReadOnlySpan<byte> pcmBytes, int sampleRate, int channels)
+    public void EnqueuePcm16(ReadOnlySpan<byte> pcmBytes, int sampleRate, int channels, long captureMonoUs = 0)
     {
         if (_disposed || _muted) return;
         int sr = Math.Clamp(sampleRate <= 0 ? 48_000 : sampleRate, 8_000, 96_000);
@@ -63,6 +68,10 @@ public sealed unsafe partial class WindowsAudioPlaybackEngine : IDisposable
         int alignedBytes = AlignPcm16ByteLength(pcmBytes.Length, ch);
         if (alignedBytes < ch * sizeof(short)) return;
         pcmBytes = pcmBytes[..alignedBytes];
+
+        long localRecvMonoUs = Stopwatch.GetTimestamp() * 1_000_000L / Stopwatch.Frequency;
+        int inputFrames = alignedBytes / (ch * sizeof(short));
+        double chunkDurationUs = inputFrames * 1_000_000.0 / sr;
 
         lock (_lock)
         {
@@ -73,12 +82,12 @@ public sealed unsafe partial class WindowsAudioPlaybackEngine : IDisposable
             }
 
             int queued = CountQueuedLocked();
-            double ratio = queued switch
-            {
-                >= 5 => 1.0025,
-                <= 1 => 0.9975,
-                _ => 1.0
-            };
+            double ratio = _clockDrift.ComputeResampleRatio(
+                captureMonoUs,
+                localRecvMonoUs,
+                queued,
+                TargetQueuedChunks,
+                chunkDurationUs);
 
             ReadOnlySpan<short> inSamples = MemoryMarshal.Cast<byte, short>(pcmBytes);
             int maxOutSamples = ComputeResampleBufferSamples(inSamples.Length, ch, ratio);
@@ -160,6 +169,7 @@ public sealed unsafe partial class WindowsAudioPlaybackEngine : IDisposable
         _sampleRate = sampleRate;
         _channels = channels;
         _resampler = new AudioDriftResampler(channels);
+        _clockDrift.Reset();
         _buffers = new byte[RingSize][];
         _bufHandles = new GCHandle[RingSize];
         _headers = (WaveHdr*)NativeMemory.AllocZeroed((nuint)RingSize, (nuint)sizeof(WaveHdr));
@@ -233,6 +243,7 @@ public sealed unsafe partial class WindowsAudioPlaybackEngine : IDisposable
         _buffers = [];
         _resampleScratch = [];
         _resampler = null;
+        _clockDrift.Reset();
     }
 
     public void Dispose()
