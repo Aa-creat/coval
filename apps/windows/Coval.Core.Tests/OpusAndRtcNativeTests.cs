@@ -73,15 +73,15 @@ public sealed class OpusAndRtcNativeTests
     [Fact]
     public void RtcPeerSession_WhenDatachannelBundled_InitializesAndCreatesPeerConnection()
     {
-        if (!RtcPeerSession.TryInitializeRuntime())
+        if (!RtcPeerSession.IsNativeLibraryAvailable)
         {
             return;
         }
 
-        Assert.True(RtcPeerSession.TryInitializeRuntime());
+        Assert.True(RtcPeerSession.IsNativeLibraryAvailable);
 
-        using var session = RtcPeerSession.Create(iceServers: null);
-        session.CreateCovalDataChannels();
+        using var session = new RtcPeerSession("test-peer", "test-session");
+        Assert.True(session.TryOpenAsOfferer());
         Assert.False(session.IsControlOpen);
         Assert.Equal(0, session.GetControlBufferedBytes());
     }

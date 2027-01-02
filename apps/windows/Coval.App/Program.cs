@@ -79,14 +79,17 @@ public static class Program
             throw new InvalidOperationException("Invalid SCTP settings profile.");
         }
 
-        if (!RtcPeerSession.TryInitializeRuntime())
+        if (!RtcPeerSession.IsNativeLibraryAvailable)
         {
             throw new InvalidOperationException("Native datachannel.dll failed to load or initialize under PublishTrimmed.");
         }
 
-        using (var rtcSmoke = RtcPeerSession.Create(iceServers: null))
+        using (var rtcSmoke = new RtcPeerSession("smoke-peer", "smoke-session"))
         {
-            rtcSmoke.CreateCovalDataChannels();
+            if (!rtcSmoke.TryOpenAsOfferer())
+            {
+                throw new InvalidOperationException("Native datachannel.dll offerer creation failed under PublishTrimmed.");
+            }
         }
 
         if (!OpusAudioCodec.TryLoadNativeLibrary())
